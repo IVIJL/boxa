@@ -629,7 +629,7 @@ def retired_codex_delegate_notice(
                     "never start."
                 ),
                 (
-                    "  Codex delegation now runs as a Job inside the "
+                    "  An external Codex CLI run is now a Job inside the "
                     "Container: 'boxa-job start --codex'"
                 ),
                 "  (a Container command; see docs/jobs.md and ADR 0037).",

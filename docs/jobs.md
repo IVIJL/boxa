@@ -16,6 +16,30 @@ design and `CONTEXT.md` for the canonical glossary.
 refuses to run without a **Container identity**, because a **Job key** is
 scoped to one **Project**.
 
+## What is and is not a Job
+
+- **Native delegation is not a Job.** When a task or workflow allows
+  delegation, the agent uses the native subagent tools of its own environment.
+  A native subagent is not an external Codex CLI process and never goes
+  through `boxa-job` on its own account; nothing here orders more delegation.
+- **An external Codex CLI run is a Codex job.** Whenever Claude, Codex, or
+  another orchestrator launches the external Codex CLI, it does so with
+  `boxa-job start --codex`, with model and effort as the authorized workflow
+  names them. This is what Jobs were made for: the wrapping subagent cannot
+  report "done" while Codex is still running, and the run survives the shell
+  and the agent session.
+- **Ordinary commands run directly.** A plain Job (no `--codex`) is for a
+  command that must outlive the shell or the agent session: an export, a long
+  migration, a multi-hour build. A single tool call reaching its timeout is not
+  a reason by itself; the agent calls the tool again. Ordinary commands inside
+  an external Codex run need no Job either, and a running Codex Job is never
+  told to wait for its own completion before it may run a shell command.
+- **Starting is not finishing.** Whoever started a Job owns `wait` →
+  `result` → checking the required outputs. A jobId, a wrapping subagent's
+  message, or the end of the wrapping shell is not completion. Success is
+  `done`, exit 0, and the requested outputs verified; every other state stays
+  visible and needs a decision.
+
 ## Commands
 
 ```
@@ -157,10 +181,24 @@ Keys do not lock the checkout, and concurrency is never silent:
    and any record that cannot be read back. `interrupted` is terminal and does
    not count.
 
-The ack is a traceable decision, not a lock. The orchestrating agent, not a
-subagent, decides parallelism and owns write conflicts: one agent on file X and
-another on file Y, or a read-only second run. A subagent acks only what the
-orchestrator asked for.
+The ack is a traceable decision, not a lock, and not proof that the work is
+independent. The orchestrating agent, not a subagent, decides parallelism and
+owns write conflicts: one agent on file X and another on file Y, or a read-only
+second run. A subagent acks only what the orchestrator asked for. Jobs are
+planned sequentially by default; a `needs-ack` is answered with a precise
+`--ack-concurrent` only when the orchestrator, inside an authorized workflow,
+deliberately planned that parallel work and has judged the shared files and
+resources. Concurrency that the workflow already authorized does not need a
+fresh user confirmation just because the gate asked; otherwise the caller
+waits for the blocking Jobs. A stale ack is answered with the current list;
+an `ack-not-needed` refusal (nothing runs any more) is answered by repeating
+without `--ack-concurrent`. Nothing is queued: a refused `start` runs
+nothing until it is repeated. A refused workload is never started outside
+Jobs instead (another Bash call, `&`, `nohup`, `setsid`, tmux) or under a
+different key. Independent reading and planning while waiting stay allowed.
+
+The gate counts the registered Jobs of this Project only. Native subagents,
+Codex processes that are not Jobs, and other boxes are outside it.
 
 ## Codex jobs
 
@@ -171,10 +209,12 @@ boxa-job reply <threadId> --key review-02 --model gpt-5.6 --effort high \
     "Now fix the first finding only."
 ```
 
-- One subagent is one Codex thread is one running Job. `reply` into a thread
-  whose Job is unfinished is refused `thread-busy` (exit 12), whatever key it
-  uses. Steering is `cancel` and then `reply`: there is no way to inject a
-  message into a turn in flight.
+- One Codex thread has at most one running Job. `reply` into a thread whose
+  Job is unfinished is refused `thread-busy` (exit 12), whatever key it uses
+  and whatever `--ack-concurrent` it carries: the ack answers the Project-wide
+  concurrency question, not this one. Steering is `cancel` and then `reply`:
+  there is no way to inject a message into a turn in flight. The usual shape
+  is one delegating agent per thread, but the CLI checks threads, not agents.
 - `--model` and `--effort` are required and are never taken from
   `~/.codex/config.toml`. The record keeps what was requested, what the stream
   reported as used, and the Codex version captured at start.
@@ -206,12 +246,15 @@ skill that waits on a Job:
   its internal state checks never involve a model.
 - `wait` returning `running` with exit 10 only means "call again". Call it
   again immediately.
-- Write no running commentary between waits, and do not re-analyse the request
-  between waits. An unchanged run yields only a short status and the jobId: no
-  request text, model, paths, or logs repeated.
+- Do not re-analyse the request between waits. Between waits, write only what
+  the parent harness requires for progress updates: an unchanged run yields a
+  short status and the jobId, no request text, model, paths, or logs repeated.
+  Size each `wait --timeout` to the tool-call limit of that harness (hard
+  cap 570 s).
 - Read logs only on demand or for diagnosis, never as a progress display.
 - No early return to save tokens. A subagent that returns while its Job runs
-  has answered nothing.
+  has answered nothing. A Job that survived a session end still has to be
+  found again (`boxa-job list`, the key) and verified by someone.
 - Frugality never hides a problem: `failed`, `orphaned`,
   `exited-with-survivors`, `interrupted`, and `finished-unknown` stay distinct
   in the short output, and each needs a decision.
@@ -329,6 +372,9 @@ with the Project by `boxa remove` or `boxa stop --clean`.
 - A Container restart resumes nothing. Every non-terminal record whose
   Container run id is not the current one becomes `interrupted` lazily on the
   next CLI call, with reason `container-restart`; its logs and its key stay.
+  This differs from a shell or agent session ending: a live Job survives
+  those, and a later session finds it still running. After a Container
+  restart the old run is evidence, never "the same process continuing".
 - `start` and `reply` sweep first: the bulky artefacts (`events.jsonl`,
   `stdout`, `stderr`, `last.md`, the heartbeat, `worker.err`) of terminal Jobs
   older than 14 days are deleted and the Job record is kept, so `result` still

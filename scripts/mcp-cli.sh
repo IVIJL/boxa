@@ -102,8 +102,9 @@ Mental model and common flow:
   To reuse a prepared entry elsewhere, activate it there or deliberately mark
   it --everywhere.
 
-Codex delegation (no longer an MCP entry):
-  Codex delegation runs as a Job inside the Container: 'boxa-job start --codex'
+External Codex CLI runs (no longer an MCP entry):
+  An agent launches the external Codex CLI as a Job inside the Container:
+  'boxa-job start --codex'
   (see docs/jobs.md). Current Codex releases removed the 'codex mcp-server'
   subcommand the old 'codex-delegate' catalog entry ran, so such an entry can
   never start; ADR 0037 retired it. 'boxa mcp status' and 'boxa doctor' report

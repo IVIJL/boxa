@@ -870,7 +870,7 @@ class HelpContractTests(unittest.TestCase):
 
     def test_help_states_the_one_thread_one_job_rule_and_steering(self) -> None:
         text = jobs_cli.build_parser().format_help()
-        self.assertIn("ONE subagent = ONE Codex thread = ONE running Job", text)
+        self.assertIn("ONE Codex thread = ONE running Job", text)
         self.assertIn("thread-busy", text)
         self.assertIn("cancel", text)
         self.assertIn("no-terminal-event", text)

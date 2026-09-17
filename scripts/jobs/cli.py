@@ -1716,10 +1716,10 @@ available now:
 codex jobs (the contract a delegating skill codes against):
   start --key K --codex --model M --effort E [--cwd DIR] "prompt"
   reply <jobId|threadId> --key K --model M --effort E "prompt"
-  * ONE subagent = ONE Codex thread = ONE running Job at a time. `reply` into
-    a thread whose Job is unfinished is refused `thread-busy` (exit 12),
-    whatever key it uses. STEERING IS `cancel` THEN `reply`: there is no way
-    to inject a message into a turn in flight.
+  * ONE Codex thread = ONE running Job at a time. `reply` into a thread
+    whose Job is unfinished is refused `thread-busy` (exit 12), whatever key
+    or --ack-concurrent it uses. STEERING IS `cancel` THEN `reply`: there is
+    no way to inject a message into a turn in flight.
   * --model and --effort are required and are never taken from
     ~/.codex/config.toml; the record keeps what was requested, what the
     stream said was used, and the Codex version captured at start.

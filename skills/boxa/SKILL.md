@@ -1,6 +1,6 @@
 ---
 name: boxa
-description: Boxa dev environment guide — invoke when the user mentions the boxa CLI, boxa Containers, MCP catalog or MCP activation, trusted MCP execution, the SSH gate, Forge gate, dev URLs (*.test, *.sslip.io), Allow-for windows, the Allowlist, Agent-browser session lifecycle, ports, mkcert HTTPS, Container identity, Jobs and the boxa-job CLI (long-running commands, Codex delegation), or anything about why network/host behaviour differs from a plain shell.
+description: Boxa dev environment guide — invoke when the user mentions the boxa CLI, boxa Containers, MCP catalog or MCP activation, trusted MCP execution, the SSH gate, Forge gate, dev URLs (*.test, *.sslip.io), Allow-for windows, the Allowlist, Agent-browser session lifecycle, ports, mkcert HTTPS, Container identity, Jobs and the boxa-job CLI (external Codex CLI runs, commands that must outlive a shell or agent session), or anything about why network/host behaviour differs from a plain shell.
 user-invocable: false
 ---
 
@@ -65,20 +65,24 @@ persisted address and status. See ADR 0023.
 
 Use the upstream `agent-browser` CLI (shadowed by a boxa wrapper that auto-connects to CDP — see § Agent-browser below). Session start/stop is the user's job on the host.
 
-### Run long work as a Job (`boxa-job`)
+### Jobs (`boxa-job`): external Codex CLI and session-surviving commands
 
 `boxa-job` is a Container command (ADR 0037, full guide in `docs/jobs.md`). A **Job** is a command whose lifetime, state, and result belong to the Container, not to your shell call, your subagent, or your session.
 
-**Use it for** any command that may outlive one shell call (long builds, test suites, migrations, multi-minute scripts) and for all Codex delegation. `codex mcp-server` no longer exists; there is no MCP path any more.
+Three kinds of work, three different answers:
+
+1. **Native delegation.** When the task or workflow allows delegation, use the native subagent tools of the current environment. This rule does not order more delegation by itself. A native subagent is not an external Codex CLI process and does not belong in `boxa-job` by default.
+2. **External Codex CLI.** Whenever Claude, Codex, or any other orchestrator launches the external Codex CLI, launch it through `boxa-job start --codex` with the model and effort the authorized workflow names. This does not replace native delegation where native delegation is preferred; it covers the case where an external Codex run must be owned by the Container so that a wrapping subagent cannot report "done" while Codex is still running.
+3. **Ordinary commands.** Run them directly and read their result with the usual tools. Use a plain `boxa-job` (no `--codex`) only when the process has to outlive the shell or the agent session (an export, a long migration, a multi-hour build). A single tool call hitting its timeout or yielding is not a reason on its own. Inside an external Codex run, ordinary commands do not need a Job either: a running Codex Job must never be told to wait for its own completion before it may run a shell command.
 
 Start, wait in a loop, then take the result:
 
 ```sh
-boxa-job start --key build-01 -- make -j4 all          # returns a jobId at once
-boxa-job wait <jobId>                                  # blocks up to 540 s
-# exit 10 means "still running": call wait again immediately
-boxa-job result <jobId>                                # state, exit code, timings
-boxa-job log <jobId> --tail 40                         # only on demand
+boxa-job start --key export-01 -- ./scripts/export.sh          # returns a jobId at once
+boxa-job wait <jobId>                                          # blocks up to 540 s
+# exit 10 means "still running": call wait again
+boxa-job result <jobId>                                        # state, exit code, timings
+boxa-job log <jobId> --tail 40                                 # only on demand
 ```
 
 A Codex job, with model and effort always explicit:
@@ -91,11 +95,13 @@ boxa-job reply <threadId> --key review-02 --model gpt-5.6 --effort high "Now fix
 
 Rules that matter more than the flags:
 
-- **One subagent = one Codex thread = one Job at a time.** A `reply` into a thread whose Job is unfinished is refused `thread-busy` (exit 12). Steering is `cancel` and then `reply`; a turn in flight cannot be interrupted with a message.
-- **Wait frugally.** Block in `wait`, call it again on exit 10, write no commentary between waits, do not re-analyse the request between waits, and read logs only on demand or for diagnosis. Never return early while the Job runs: that answers nothing. On completion, evaluate the result and hand the main agent a summary with the evidence.
-- **Distinct bad states stay visible.** `failed`, `orphaned`, `exited-with-survivors`, `interrupted`, and `finished-unknown` each need a decision; do not report them as "done".
-- **The Job key stops duplicates, not parallel work.** The same key and the same request attaches to the running Job instead of starting a second one.
-- **Ack only what the orchestrator asked for.** Starting beside other running Jobs is refused with `needs-ack` (exit 11) and a list. Repeat the call with `--ack-concurrent <ids>` only when the orchestrating agent deliberately asked for parallel work; otherwise wait for the other Job instead.
+- **Sequential by default; concurrency is an acknowledged decision.** Plan Jobs one after another. A `start` beside other unfinished Jobs of this Project is refused `needs-ack` (exit 11) with the current list of blocking jobIds; nothing is queued. If the orchestrator, inside an authorized workflow, deliberately planned independent parallel work and has judged the shared files and resources, repeat the same `start` with `--ack-concurrent` naming exactly that list. An already authorized concurrency does not need a fresh user confirmation just because the gate asked. Otherwise wait for the blocking Jobs to finish. A list that changed in the meantime makes the ack stale: read the new list and decide again. An empty list with reason `ack-not-needed` means nothing is running any more: repeat the `start` without `--ack-concurrent`. The gate applies to the Jobs of this Project only, not to native subagents, other boxes, or Codex processes outside Jobs.
+- **No bypass.** A workload the gate refused is not started outside Jobs through another Bash call, `&`, `nohup`, `setsid`, tmux, or under a different key; the key stops duplicates and is not a way around the ack. Independent ordinary reading, searching, and planning while waiting stay allowed; this is not a ban on shell commands.
+- **One active Job per Codex thread.** A `reply` into a thread whose Job is unfinished is refused `thread-busy` (exit 12), whatever key it uses and whatever ack it carries. Wait for the Job, or use an authorized `cancel` and only then `reply`. This is a different condition from the Project-wide concurrency ack.
+- **Completion is the starter's job.** The agent or subagent that started a Job owns `wait` → `result` → checking the required outputs. A returned jobId, a wrapping subagent's message, or the end of the wrapping shell is not completion. `wait` exit 10 means keep waiting; success means `done`, exit 0, and the requested outputs verified. `failed`, `orphaned`, `exited-with-survivors`, `interrupted`, and `finished-unknown` each need a decision and are never reported as "done".
+- **Wait frugally, within the harness rules.** Block in `wait` (`--timeout SECONDS`, default 540, hard cap 570; keep it under the tool-call limit of your harness), call it again on exit 10, do not re-analyse the request between waits, and read logs only on demand or for diagnosis, never as a progress display. Keep in-between messages to what the parent harness requires for progress updates (a short status and the jobId), no more. Never return early while the Job runs: that answers nothing. On completion, evaluate the result and hand the main agent a summary with the evidence.
+- **Survival is not completion.** A live Job outlives the shell and the agent session; a later session finds it by jobId or key and still has to verify success. A Container restart resumes nothing: the old run is marked `interrupted` with its evidence kept, and must not be presented as the same process continuing. An orphaned or unclear state is resolved with `adopt` or `cancel` (see `docs/jobs.md`), not by waiting forever.
+- **The Job key stops duplicates, not parallel work.** The same key and the same request attaches to the running Job instead of starting a second one; a different key still meets the ack.
 
 ## On host
 
@@ -204,12 +210,14 @@ Activation writes only Boxa's host-owned store and secret-free runtime snapshot.
 
 Run all `boxa mcp ...` commands on the host. When operating inside a Container, inspect local prerequisites if useful, then give the user the exact host commands.
 
-#### Codex delegation is not an MCP entry any more
+#### External Codex CLI runs are not an MCP entry any more
 
 Do not add `codex mcp-server` to the catalog. Current Codex releases removed
-that subcommand, so such an entry can never start; ADR 0037 retired it. Codex
-delegation runs as a **Job** inside the Container instead: `boxa-job start
---codex` (see § Jobs and `docs/jobs.md`).
+that subcommand, so such an entry can never start; ADR 0037 retired it. An
+external Codex CLI run launched from an agent is a **Job** inside the Container
+instead: `boxa-job start --codex` (see § Jobs and `docs/jobs.md`). Native
+subagents are unaffected: they are not Codex CLI processes and do not go
+through Jobs.
 
 A host that carries the old entry keeps it until the user removes it. `boxa
 doctor` and `boxa mcp status` explain it and print the removal command:
@@ -266,5 +274,7 @@ Short decision tree for the most-frequent symptoms.
 - **Stale agent-browser CLI behaviour** inside a Container (e.g., `connect 9222` errors after a host Chrome restart) → the auto-connect wrapper reconnects on Chrome restart since `f9e30fa`. If symptoms persist, ask the user to `boxa agent-browser stop <project> && boxa agent-browser start <project>`.
 - **MCP catalog entry exists but the agent cannot see it** → catalog membership never activates a server. Start the target Project, check `boxa mcp readiness <entry> --project <path>`, then explicitly `activate` it for the intended consumer.
 - **`mcp__boxa-<entry>` tools are missing from the agent session** → the entry is not activated for this Project (activation is per-Project; catalog membership alone exposes nothing). Ask the user to run on the host: `boxa mcp readiness <entry> --project <path>`, then `boxa mcp activate <entry> --project <path> --for claude`. A newly activated server appears only in a NEW agent session.
-- **A `codex-delegate` MCP entry exists but never starts (`CONNECTION_CLOSED`)** → `codex mcp-server` no longer exists in current Codex (ADR 0037). Use `boxa-job start --codex` instead (§ Jobs), and ask the user to run `boxa mcp remove codex-delegate` on the host. `boxa doctor` reports the same thing.
-- **Work is lost when a Bash call, a subagent, or a session ends** → run it as a **Job**. `boxa-job` owns the command's lifetime inside the Container; see § Jobs.
+- **A `codex-delegate` MCP entry exists but never starts (`CONNECTION_CLOSED`)** → `codex mcp-server` no longer exists in current Codex (ADR 0037). Launch the external Codex CLI with `boxa-job start --codex` instead (§ Jobs), and ask the user to run `boxa mcp remove codex-delegate` on the host. `boxa doctor` reports the same thing.
+- **Work is lost when a Bash call, a subagent, or a session ends** → run that command as a **Job**. `boxa-job` owns the command's lifetime inside the Container; see § Jobs. A single tool-call timeout is not this case: call the tool again.
+- **`boxa-job start` says `needs-ack` (exit 11)** → other Jobs of this Project are unfinished. Wait for them, or, when the orchestrator has authorized independent parallel work, repeat the `start` with `--ack-concurrent` naming exactly the listed jobIds. If the refusal says `ack-not-needed` (nothing runs any more), repeat without `--ack-concurrent`. Do not run the refused command outside Jobs.
+- **`boxa-job reply` says `thread-busy` (exit 12)** → that Codex thread already has a running Job; no ack changes this. `wait` for it, or `cancel` it and then `reply`.

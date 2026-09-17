@@ -76,9 +76,12 @@ Boundaries:
     boxa mcp activate <entry> --project <path> --for claude
   (use '--for codex' for a Codex session. A new activation appears only
   in a NEW agent session.)
-- Long work and Codex delegation run as Jobs in THIS Container, not over
-  MCP: 'boxa-job' (see docs/jobs.md in the boxa repo) owns a command's
-  lifetime, so it outlives this shell call, subagent, and session.
+- Use native subagent tools for authorized native delegation. Launch
+  external Codex CLI processes through 'boxa-job start --codex' (there
+  is no Codex MCP path any more). Use ordinary Jobs ('boxa-job start')
+  only for commands that must outlive this shell call or agent session.
+  Follow the boxa skill for the concurrency ack, waiting, and completion
+  checks; a Job start is not task completion.
 - Dev URLs (*.test and *.127.0.0.1.sslip.io) reach this and other live
   boxes through Traefik, bypassing the container and Agent-browser gates.
   Explicit :<port> forms do not work inside containers; use

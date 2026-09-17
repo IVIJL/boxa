@@ -97,13 +97,14 @@ Marking an `agent-trusted` entry everywhere extends agent-identity trust to
 every future Project. Boxa prints that scope explicitly and requires interactive
 confirmation or `--yes` for non-interactive use.
 
-### Codex delegation moved to Jobs
+### External Codex CLI runs moved to Jobs
 
-Codex delegation is no longer an MCP entry. Current Codex releases removed the
+Running the external Codex CLI from an agent is no longer an MCP entry. Current Codex releases removed the
 `codex mcp-server` subcommand the `codex-delegate` catalog entry ran, so such
 an entry can never start; ADR 0037 retired it together with its one-time
-install/update seed. Codex delegation now runs as a **Job** inside the
-Container: `boxa-job start --codex`. See [Jobs](jobs.md).
+install/update seed. An external Codex CLI run launched from an agent is now
+a **Job** inside the Container: `boxa-job start --codex`. Native subagents are
+not affected; see [Jobs](jobs.md) for what is and is not a Job.
 
 Existing catalog entries are not removed automatically. `boxa doctor` and
 `boxa mcp status` recognize an entry whose command is `codex mcp-server`,
