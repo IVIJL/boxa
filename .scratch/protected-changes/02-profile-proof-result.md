@@ -49,7 +49,7 @@ bash .scratch/protected-changes/proof/02-profile/run.sh [--verbose] [--layouts P
   and 0 FAIL and leaves nothing behind.
 - The output of the last run is in
   [`proof/02-profile/last-run.txt`](proof/02-profile/last-run.txt):
-  **157 PASS, 82 UNSUP (by design), 0 FAIL**, counted per case and
+  **158 PASS, 82 UNSUP (by design), 0 FAIL**, counted per case and
   layout, in about 2 minutes.
 
 Result labels:
@@ -239,6 +239,7 @@ intended. How the real clients react to the refusal is not known.
 | M04 | Preflight passes a container that mounts the trees read-only (no false positive) | – | – | PASS | – |
 | M05 | Preflight fails a half-protected installation: `~/.claude` converted, `~/.codex` not | – | – | PASS | – |
 | M08 | Preflight fails a store entry that links out of the store: a dotfile-managed `settings.json` whose target is a Project file | – | – | PASS | – |
+| M09 | Preflight fails when `~/.agents` is itself a link into a Project | – | – | PASS | – |
 | M06 | Preflight fails a stale layout: the host replaced the `settings.json` link and A's pin is gone | – | – | PASS | – |
 | M07 | Preflight passes again after the old containers are removed and the layout is restored | – | – | PASS | – |
 
@@ -247,7 +248,9 @@ intended. How the real clients react to the refusal is not known.
 its store, and no entry inside a store may link out of it, except into
 the read-only `~/.agents`. A conversion keeps an existing link such as a
 dotfile-managed `settings.json`. Its target would stay writable behind a
-read-only store (M08). A read-write mount of `~/.agents` is a FAIL too. A read-write bind of a tree, a store, an ancestor or a
+read-only store (M08). A read-write mount of `~/.agents` is a FAIL too,
+and so is an `~/.agents` that is a link, because the read-only mount
+does not cover its target (M09). A read-write bind of a tree, a store, an ancestor or a
 code sub-path is a FAIL, unless the container carries the P2 layout
 label and read-only store mounts. A running P2 container must also show
 each pin and a read-only store in its mount table. In the fixture that
@@ -460,7 +463,7 @@ Actually run:
 - The real attachment delivery code of `deliver.py` through `docker exec`
   with an identity check (H08).
 - `preflight.py` against real `docker inspect` output and real
-  `/proc/self/mountinfo` of the fixture containers (M00–M08).
+  `/proc/self/mountinfo` of the fixture containers (M00–M09).
 - The SQLite WAL index of Codex sessions in a real SQLite file (H03).
 
 Simulated, with what stands in for what:
@@ -528,7 +531,7 @@ These need the real host and are described in
   2. Boxa's own launch-time writes to code names move to a host step,
      and `setup-claude.sh` stops reporting false success (finding 6).
   3. The preflight runs at every start and refuses any unprotected or
-     stale view (M01–M06, M08). A dotfile-managed code name needs its
+     stale view (M01–M06, M08, M09). A dotfile-managed code name needs its
      target moved into the store or protected on its own. Older Containers and other checkouts must be
      recreated or removed.
   4. The owner accepts that Container clients cannot change settings,

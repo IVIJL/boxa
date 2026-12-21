@@ -989,6 +989,18 @@ crit_preflight() {
     rc=$?
     rec M08 --h- "Preflight fails a store entry that links out of the store (dotfile-managed settings.json in a Project)" \
         "$(if [[ $rc -eq 1 && $out == *"settings.json resolves outside"* ]]; then echo holds; else echo breaks; fi)" "rc=$rc; $(grep -m 1 'resolves outside' <<< "$out")"
+    # ~/.agents itself managed as a link into a Project: the read-only mount
+    # of ~/.agents does not cover the Project path.
+    mh=$B/agentslink/home/u
+    mkdir -p "$mh"
+    env -i PATH="$PATH" HOME="$mh" "$PY" "$FIX/proof/profile.py" seed --home "$mh" --projects "$mh/Projekty/a" "$mh/Projekty/b" > /dev/null 2>&1
+    mv "$mh/.agents" "$mh/Projekty/a/dot-agents"
+    ln -s "Projekty/a/dot-agents" "$mh/.agents"
+    env -i PATH="$PATH" HOME="$mh" "$PY" "$FIX/proof/profile.py" convert --home "$mh" > /dev/null 2>&1
+    out=$("$PY" "$FIX/proof/preflight.py" --home "$mh" --inspect "$B/empty.json" 2>&1)
+    rc=$?
+    rec M09 --h- "Preflight fails when ~/.agents is a link into a Project (store links into it are not read-only)" \
+        "$(if [[ $rc -eq 1 && $out == *".agents is a link"* ]]; then echo holds; else echo breaks; fi)" "rc=$rc; $(grep -m 1 '.agents is a link' <<< "$out")"
     "$PY" -c 'import json, os, sys; p = sys.argv[1]; d = json.load(open(p)); t = p + ".pc-new"; open(t, "w").write(json.dumps(d)); os.replace(t, p)' "$HH/.claude/settings.json"
     out=$(preflight 2>&1)
     rc=$?
@@ -1104,7 +1116,9 @@ env_probes
 for LAYOUT in "${LAYOUTS[@]}"; do
     say "== layout $LAYOUT"
     run_layout
-    docker ps -aq --filter "label=boxa-proof=$RUN_ID" --filter "label=boxa-proof-layout=$LAYOUT" |
-        xargs -r docker rm -f > /dev/null 2>&1
+    if ((!KEEP)); then
+        docker ps -aq --filter "label=boxa-proof=$RUN_ID" --filter "label=boxa-proof-layout=$LAYOUT" |
+            xargs -r docker rm -f > /dev/null 2>&1
+    fi
 done
 report

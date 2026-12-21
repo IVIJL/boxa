@@ -58,6 +58,8 @@ def mountinfo(path):
 
 def host_layout(home, out):
     converted = {}
+    if (home / READONLY_ROOT).is_symlink():
+        out.append(("FAIL", "host layout: %s is a link; its target is outside the read-only mount" % READONLY_ROOT))
     for tree, names in TREES.items():
         store = home / STORE[tree]
         bad = []
@@ -82,7 +84,12 @@ def outward_links(home, store, tree, out):
     the store mount is read-only, the target is not."""
     if not store.is_dir() or store.is_symlink():
         return
-    allowed = [os.path.realpath(store), os.path.realpath(home / READONLY_ROOT)]
+    allowed = [os.path.realpath(store)]
+    agents = home / READONLY_ROOT
+    # Only the plain directory counts: a container check covers ~/.agents by
+    # its own path, never the target of a link.
+    if agents.is_dir() and not agents.is_symlink() and os.path.realpath(agents) == os.path.abspath(agents):
+        allowed.append(os.path.abspath(agents))
     for base, dirs, files in os.walk(store, followlinks=False):
         for entry in dirs + files:
             p = os.path.join(base, entry)

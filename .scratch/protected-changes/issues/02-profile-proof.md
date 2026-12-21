@@ -22,7 +22,7 @@ ADR 0002 and ADR 0004.
 - [x] Map writable and automatically consumed paths, including startup instructions, settings, plugins, hooks, executable directories, MCP, status lines, agent wrappers, symlinks, shared volumes and launch-time setup writes. Distinguish shared data from code.
   Path map and write matrices are in the result. The shared volumes are mapped and not tested. The consumed names come from the repo and documentation, not from the client binaries.
 - [x] Show how an existing unprotected Container, another checkout or a stale mount would affect the candidate. A mixed installation with an unprotected write path must fail preflight.
-  Proven (K19, K22, M00–M08). An unprotected view also removes the pins of protected Containers, and preflight sees that only at the next start.
+  Proven (K19, K22, M00–M09). An unprotected view also removes the pins of protected Containers, and preflight sees that only at the next start.
 - [x] Record compatibility evidence, residual trust and failures in the feature directory. Reserve real account continuity checks for an authorized host verification. No change to a user's profile or credentials.
   Recorded in the result. Real account continuity is reserved as HP3 in the host handoff.
 
@@ -36,7 +36,7 @@ Test synthetic data inside Boxa first. A working first login alone does not demo
 
 **2026-12-21:** The Container proof is done.
 
-- Script: [`proof/02-profile/run.sh`](../proof/02-profile/run.sh) with its helpers. It is shellcheck-clean. The last output is in `last-run.txt`: 157 PASS, 82 UNSUP (by design), 0 FAIL. The orchestrator's own reruns gave the same totals.
+- Script: [`proof/02-profile/run.sh`](../proof/02-profile/run.sh) with its helpers. It is shellcheck-clean. The last output is in `last-run.txt`: 158 PASS, 82 UNSUP (by design), 0 FAIL. The orchestrator's own reruns gave the same totals.
 - Result: [`02-profile-proof-result.md`](../02-profile-proof-result.md). Conditional go for candidate P2 only (a sibling Protected store, pinned links, Container-shared skills, per-side shell snapshots). P1 and P3 are no-go.
 - The go depends on one unverified fact: real host Claude and Codex must follow the link when they write `settings.json`, `config.toml` and the plugin registry. One rename at the name dissolves the protection (K19). If they rename, P2 is no-go.
 - Cost: Container clients cannot change settings, plugins, agents or Codex config (U01–U04). Boxa's launch-time writes to code names must move to a host step.
@@ -44,4 +44,4 @@ Test synthetic data inside Boxa first. A working first login alone does not demo
 - Side finding, separate from this feature: `scripts/setup-claude.sh` exits 0 when a migration `mv` fails, because `set -e` does not apply inside `( … ) || status=$?`.
 - Host handoff: `.scratch/tmp/handoffs/host-test-02.md` (HP1 client write style, HP2 host engine and ext4, HP3 real account continuity with the owner's consent, HP4 macOS). The answer is expected in `host-test-02-result.md`.
 
-**2026-12-21, review:** Codex review round 1 found two defects, both fixed. Cleanup removed containers by layout label without the run ID, so it could remove another run's containers. Preflight accepted a store entry that links out of the store, for example a dotfile-managed `settings.json` in a Project. New case M08 covers it.
+**2026-12-21, review:** Codex review round 1 found two defects, both fixed. Cleanup removed containers by layout label without the run ID, so it could remove another run's containers. Preflight accepted a store entry that links out of the store, for example a dotfile-managed `settings.json` in a Project. New case M08 covers it. Round 2 found two more, both fixed: an `~/.agents` that is a link into a Project passed preflight (new case M09), and `--keep` did not keep the containers.

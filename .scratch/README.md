@@ -9,7 +9,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
-| Protected changes | [Profile proof result](protected-changes/02-profile-proof-result.md) | Issues 01 and 02 done. 01: owner approved L3 as the development direction, nothing enabled. 02: conditional go for profile candidate P2 only (157 PASS, 82 UNSUP, 0 FAIL); it stands or falls with host check HP1 in `tmp/handoffs/host-test-02.md`. Final review of this batch pending. Then stop and discuss with the owner. Issues 03-11 not started; 05 waits for HP1. | 2026-12-21 |
+| Protected changes | [Profile proof result](protected-changes/02-profile-proof-result.md) | Issues 01 and 02 done. 01: owner approved L3 as the development direction, nothing enabled. 02: conditional go for profile candidate P2 only (158 PASS, 82 UNSUP, 0 FAIL); it stands or falls with host check HP1 in `tmp/handoffs/host-test-02.md`. Final review of this batch pending. Then stop and discuss with the owner. Issues 03-11 not started; 05 waits for HP1. | 2026-12-21 |
 
 ### Planned
 
