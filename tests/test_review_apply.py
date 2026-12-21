@@ -289,7 +289,10 @@ class DisplayedDiff(unittest.TestCase):
             (b"ab\n", "a\u202eb\n".encode(), "\\u202e"),
             (b"ab\n", "a\u2028b\n".encode(), "\\u2028"),
             (b"ab\n", b"a\x00b\n", "\\x00"),
-            (b"ab\n", b"a\xffb\n", "\\xff"),
+            (b"ab\n", b"a\xffb\n", "invalid byte 0xff"),
+            (b"ab\n", "a\u0085b\n".encode(), "\\u0085"),
+            # A Latin-1 base against the same text spelled with a backslash.
+            (b"caf\xe9\n", b"caf\\xe9\n", "invalid byte 0xe9"),
             # A content line that looks like a diff file or hunk header.
             (b"x\n", b"++safe\r\n", "\\r"),
             (b"x\n", "++a‮b\n".encode(), "\\u202e"),
@@ -302,12 +305,18 @@ class DisplayedDiff(unittest.TestCase):
             self.assertIn(marker, html, (old, new))
             self.assertIn('class="add"', html)
 
-    def test_identical_versions_and_undisplayable_bytes(self):
+    def test_identical_versions(self):
         self.assertIn("No textual difference", self.diff(b"a\n", b"a\n"))
-        # A literal backslash escape in one version and the raw byte in the other
-        # render alike, so the page must say that the bytes differ.
-        html = self.diff(b"a\\xffb\n", b"a\xffb\n")
-        self.assertIn("cannot display", html)
+        self.assertIn("No textual difference", self.diff(b"caf\xe9\n", b"caf\xe9\n"))
+
+    def test_different_bytes_never_render_as_no_difference(self):
+        import itertools
+        samples = [b"a\n", b"a", b"a\r\n", b"a\xff\n", b"a\\xff\n", b"a\xc3\xa9\n",
+                   b"a\xe9\n", b"a\\xe9\n", b"\xed\xb3\xa9\n", b"", b"\n", b"++a\n"]
+        for old, new in itertools.permutations(samples, 2):
+            html = self.diff(old, new)
+            self.assertIn('class="diff"', html, (old, new))
+            self.assertTrue('class="add"' in html or 'class="del"' in html, (old, new))
 
     def test_markup_stays_escaped(self):
         html = self.diff(b"x\n", b"<script>alert(1)</script>\n")

@@ -67,7 +67,9 @@ def message(title: str, text: str, nonce: str, css: str = "warn") -> bytes:
 
 def _lines(data: Optional[bytes]) -> list:
     """Split on LF only and keep it, so every other byte stays part of a line."""
-    text = (data or b"").decode("utf-8", "backslashreplace")
+    # surrogateescape keeps every invalid byte as its own distinct character,
+    # so two versions never compare equal unless their bytes are equal.
+    text = (data or b"").decode("utf-8", "surrogateescape")
     return [part + "\n" for part in text.split("\n")[:-1]] + \
         ([text.rsplit("\n", 1)[-1]] if not text.endswith("\n") and text else [])
 
@@ -85,8 +87,11 @@ def _visible(text: str) -> str:
             out.append(escape(ch))
         else:
             code = ord(ch)
-            name = {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
-                f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+            if 0xDC80 <= code <= 0xDCFF:
+                name = f"invalid byte 0x{code - 0xDC00:02x}"
+            else:
+                name = {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
+                    f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}")
             out.append(f"<span class=\"ctl\">{escape(name)}</span>")
     return "".join(out)
 
