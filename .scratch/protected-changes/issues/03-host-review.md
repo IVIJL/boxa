@@ -28,3 +28,5 @@ None — can start immediately.
 ## Comments
 
 Use synthetic targets only until issues 01 and 02 establish what can be enforced. Reuse the notification conventions in ADR 0009 and account for agent-browser loopback access in ADR 0010.
+
+**2026-12-21:** Issue 01 is done. The agent has no general write to repository configuration under L3, so the proposal command is its only path for tracking, remotes and submodule initialization.

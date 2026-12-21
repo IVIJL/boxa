@@ -1,6 +1,6 @@
 # 01 — Prove which shared Git writes can be protected
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -17,13 +17,13 @@ for enforcement. Make no changes to the launcher or real checkouts.
 
 - [x] Both views observe the same staged edits, branch and commit IDs. Exercise add, commit, local merge, rebase, tracking an existing branch, linked worktrees and a plain host push to a disposable local remote. No remote network or real keys.
   Proven in all four layouts (P01–P11, P13, P18–P21). Agent-side tracking breaks under every protecting layout by design (P12, P14); host-side tracking works.
-- [ ] Record who can write each relevant location through the main mount, alternate mounts, devcontainer, worktrees, submodules and Inner containers. Include common Git data, pointers, includes, helpers, hooks, attributes and Git operations that access them during status, diff, discard or publication.
-  Gap: the matrix for the main mount, Inner containers, worktrees, submodules and an alternate mount is recorded. The devcontainer, Windows-side Git and the host engine are modelled only as the `alt` view (no layout). Real evidence is pending (host-test-01 H01, H08).
-- [ ] With inert fixtures, prove selected protected inputs cannot become effective before consent, including create, replace, rename, delete, redirect and concurrent changes. Show a host-side replacement is visible on the next read. Exercise both supported Docker engine layouts or label missing host evidence.
-  Gap: proven against the rootless inner engine (E01–E06, L3 A/R cases). The host (rootful) engine layout is labelled NEEDS-HOST and still awaits host-test-01 H02–H04. macOS (H05) is pending.
+- [x] Record who can write each relevant location through the main mount, alternate mounts, devcontainer, worktrees, submodules and Inner containers. Include common Git data, pointers, includes, helpers, hooks, attributes and Git operations that access them during status, diff, discard or publication.
+  Recorded for the main mount, Inner containers, worktrees, submodules and an alternate mount, on the inner engine and on the host engine (120 matrix rows match, H01). Operations: status and diff (S01–S05, A19), discard (host `git restore`), publication (P06 and the host push runs). The devcontainer is recorded from its configuration as a plain writable bind, which is the measured `alt` view. No devcontainer or IDE ran. Windows Git over UNC is recorded for one build (H08). Limit: the effective user of an attached IDE server is unverified.
+- [x] With inert fixtures, prove selected protected inputs cannot become effective before consent, including create, replace, rename, delete, redirect and concurrent changes. Show a host-side replacement is visible on the next read. Exercise both supported Docker engine layouts or label missing host evidence.
+  Proven against the rootless inner engine (E01–E06, L3 A/R cases) and the rootful host engine on ext4 (H02–H04, 162 PASS, 0 FAIL). Missing evidence is labelled: macOS (H05), native Linux, `/mnt/c`.
 - [x] Distinguish agent hook advice from filesystem enforcement. A watcher, PATH wrapper or a read-only mount of two files alone cannot satisfy this proof. Record any remaining host execution or write path, with no sensitive payloads or live repository tests.
-- [ ] Publish a reproducible result in the feature directory. If one checkout cannot meet the contract, block dependent activation and return the precise trade-off to the owner. Never introduce a second repository for synchronization.
-  Gap: the result and the rerunnable script are published, with no second repository. The contract holds only for layout L3, with a trade-off. That trade-off and the go/no-go await the owner's decision and host evidence, so dependent activation stays blocked.
+- [x] Publish a reproducible result in the feature directory. If one checkout cannot meet the contract, block dependent activation and return the precise trade-off to the owner. Never introduce a second repository for synchronization.
+  The result, the rerunnable script and the host evidence are published, with no second repository. The contract holds only for layout L3, with a trade-off. The owner received it and approved L3 as the development direction on 2026-12-21 (Q26). Activation stays blocked until the gaps named in the result and in ADR 0040 are closed.
 
 ## Blocked by
 
@@ -50,3 +50,14 @@ Start here in the original source Project's Container, separate from the install
   - Cost: the agent loses all repository-config writes.
 - Host handoff: [`host-test-01.md`](../../tmp/handoffs/host-test-01.md).
   The answer is expected in `host-test-01-result.md`.
+
+**2026-12-21, later:** Host evidence and the owner's decision arrived.
+
+- The host session ran H01–H04 and H06–H08. H05 (macOS) has no evidence.
+  The versioned record is the section "Host evidence" in the result.
+  The host run used a privilege-reduced copy of the script that is not
+  in the repository.
+- The owner approved L3 as the direction for development (Q26). Nothing
+  is enabled. Open points moved to ADR 0040 and to issues 04 and 08–11.
+- All five criteria are met as worded. Unverified platforms and paths
+  stay labelled in the result. They are outside this issue's scope.

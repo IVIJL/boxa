@@ -1,6 +1,6 @@
 # 02 — Prove login refresh and history survive protected profiles
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 

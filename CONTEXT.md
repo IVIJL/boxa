@@ -31,6 +31,11 @@ before it may affect the specified targets.
 The precise content the user authorized for a particular purpose and
 scope, including any code it relies on to run automatically on the host.
 
+**Protected store**:
+The part of a **Shared checkout**'s Git directory that holds the host's
+Git inputs. A **Container** reads it and cannot change, rename or
+replace it or any directory above it.
+
 **Shared skill**:
 A user skill or command available across the user's **Containers**.
 Its host version may differ until the user accepts a change.

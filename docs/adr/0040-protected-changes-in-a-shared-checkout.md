@@ -1,6 +1,7 @@
 # ADR 0040 — Review protected changes while sharing a Git checkout
 
-- **Status:** proposed
+- **Status:** proposed. The owner approved layout L3 as the direction
+  for developing shared Git protection on 2026-12-21. Nothing is enabled.
 - **Date:** 2026-12-21
 - **Related:** ADR 0002, 0003, 0004, 0009, 0010, 0017, 0025, 0028, 0031, 0035, 0036, 0037, 0039
 
@@ -20,12 +21,14 @@ repository would change staging, worktrees, branch selection and publication.
 
 ## Proposed decision
 
-Offer an explicitly enabled Boxa mode that works without T3. Keep the
-**Shared checkout**. A Container may propose protected changes. Only a
-separate host decision may activate them. The host owns the policy,
-snapshots, decision history and authority to apply changes. A user who
-approves a design, updates Boxa or clicks a notification grants no such
-authority. Prove these boundaries before offering activation.
+Protect every Project by default once compatibility is proven. The
+protection works without T3. Keep the **Shared checkout**. A Container
+may propose protected changes. Only a separate host decision may activate
+them. The host owns the policy, snapshots, decision history and authority
+to apply changes. A user who approves a design, updates Boxa or clicks a
+notification grants no such authority. Prove these boundaries before any
+release. [Decisions and open points](#decisions-and-open-points) separates
+what the owner decided from recommendations and from unverified parts.
 
 ### Git and execution
 
@@ -53,6 +56,50 @@ needed, wait for the applicable check and publish only on success. A normal
 push with no such check starts nothing. Leave the user's manual terminal
 alone. Keep trusted Boxa, agent and Lab tooling separate from Project code.
 
+### Shared Git layout
+
+Build on layout L3 from the
+[shared Git proof](../../.scratch/protected-changes/01-shared-git-proof-result.md).
+The fixed host Git inputs move into a **Protected store** inside the Git
+directory. Pinned links replace them at their usual paths. The store,
+every pinned link and every ancestor directory of a protected path are
+mount points the agent cannot write, rename or replace. Read-only file
+mounts in place are rejected. The host's own `git config` detaches them.
+
+The agent gets no general write to repository configuration. Tracking,
+remotes and submodule initialization go through the proposal command or
+a named validated operation. A new worktree or submodule is unprotected
+until a host-controlled step pins it and all its ancestors. Agents create
+and remove worktrees through one Boxa operation without sudo, without the
+host Docker socket and without a prompt per operation. Removal refuses
+uncommitted work and never deletes a branch. A worktree made with plain
+Git must not open an unprotected path.
+
+A Project may contain submodules and may gain a new gitlink at any time.
+An absent `.gitmodules` at start proves nothing. The host never runs Git
+inside an unreviewed nested repository. Ignoring submodules also hides a
+staged gitlink change from `diff --cached`. Show gitlink changes by
+comparing HEAD with the index, and mark the nested state as unchecked.
+
+L3 alone does not meet this ADR. It does not cover dependencies of
+approved content, a second writable view of the same directory, a new
+nested repository or root in the Container.
+
+### Default, opt-out and migration
+
+In the released product protection is on for every Project. The user does
+not choose per Project. A user may accept the risk after one prominent
+warning and turn the protection off. Boxa remembers that choice and does
+not repeat the warning within its scope. The choice is reversible. A
+failed or missing protection is never such a choice. Boxa then stops with
+the reason and the fix. It never switches to unprotected operation on
+its own.
+
+An existing installation keeps its behavior until the owner has seen the
+impact and the rollback and agreed. A voluntary test installation may
+enable an unfinished protection on disposable data. That is separate
+from the released default.
+
 ### Profiles and review
 
 Share login, atomic refresh, history and absolute Project paths. Keep a
@@ -77,7 +124,7 @@ base and proposed content. Invalidate stale decisions. Allow recovery from
 ## Consequences and limits
 
 - **Conflicts with the unrestricted writable profile mounts in ADR 0002.**
-  Only an accepted, proven opt-in mode could narrow those writes. Keep
+  Only an accepted, proven protection could narrow those writes. Keep
   ADR 0002's refresh guarantees, ADR 0004's path parity, ADR 0025's mount
   consent and ADR 0028's launch-time MCP injection. No ADR is superseded now.
 - ADR 0039 still limits host Git to trusted Projects. Lab suppresses Git
@@ -90,13 +137,67 @@ base and proposed content. Invalidate stale decisions. Allow recovery from
   user's privileges is outside the Container boundary. Agent tool hooks
   provide guidance and checks, never complete process isolation.
 - If any required boundary cannot be enforced, report the unsupported case
-  and keep the mode unavailable there. Do not split Git, log out users,
-  weaken checks or silently switch behavior. Show impact and rollback
-  before separate, explicit activation. Preserve the existing default.
+  and claim no protection there. Do not split Git, log out users, weaken
+  checks or silently switch behavior. Show impact and rollback before an
+  existing installation changes.
+- Supported access differs by path. Git in WSL and Git inside the attached
+  Container are the target. A standalone Dev Container mounts the Project
+  without the layout. Windows Git 2.56.0 over a `\\wsl.localhost` path
+  cannot read configuration through the pinned link. Commits from a
+  graphical editor must stay possible in a supported path.
+- The agent cannot rename or remove a directory that holds a protected
+  entry. Host `status` and `diff` must stay safe for nested repositories
+  without relying on a prefix the user types by hand.
+
+## Decisions and open points
+
+Owner decisions, 2026-12-21:
+
+- L3 is the basis for developing shared Git protection. This approves a
+  direction. It enables nothing, changes no installation and approves no
+  migration. It does not approve every detail of this ADR.
+- Protection is the default for all Projects after compatibility is
+  verified. The user may turn it off after one prominent warning. The
+  choice is remembered and reversible. A defect is no consent.
+- Existing installations change only after explanation and consent.
+- Boxa is for the public. Submodules and newly added gitlinks must work
+  and stay safe even though the owner rarely uses them.
+- Agents manage worktrees through Boxa without a confirmation per
+  operation. Protection is automatic. Removal refuses uncommitted work
+  and keeps branches.
+- Work and occasional commits from graphical VS Code on Windows stay
+  possible. The owner did not give up direct Windows Git.
+
+Recommended, not decided:
+
+- Store the opt-out on the host, outside the agent's reach, with a status
+  view and a way to restore protection.
+- First supported scope: WSL2 on ext4, host Git in WSL, one managed
+  Container per checkout.
+- One read-only compatibility check and one consent for a whole existing
+  installation.
+- A narrow validated operation for setting an upstream on an approved
+  remote.
+
+Open or unverified:
+
+- The scope of a remembered opt-out.
+- macOS with Docker Desktop, native Linux, Projects under `/mnt/c` and
+  other engines have no evidence.
+- A live editor, the effective user of an attached editor server, Zed, a
+  real GitLab and T3 publication were not exercised.
+- Ordinary manual Git commands inside a nested repository, in a GUI or
+  during `commit`, `restore` and `merge` have no safety evidence.
+- The pin step for new worktrees and submodules, including deep paths,
+  already open files, concurrency and restart.
+- The profile side. See the
+  [profile proof](../../.scratch/protected-changes/issues/02-profile-proof.md).
 
 ## Follow-up
 
-Start with the [shared Git feasibility proof](../../.scratch/protected-changes/issues/01-shared-git-proof.md)
-and the [profile compatibility proof](../../.scratch/protected-changes/issues/02-profile-proof.md).
-Both use disposable fixtures. The [local dashboard](../../.scratch/README.md)
+The [shared Git feasibility proof](../../.scratch/protected-changes/issues/01-shared-git-proof.md)
+has Container and host evidence in its
+[result](../../.scratch/protected-changes/01-shared-git-proof-result.md).
+The [profile compatibility proof](../../.scratch/protected-changes/issues/02-profile-proof.md)
+follows. Both use disposable fixtures. The [local dashboard](../../.scratch/README.md)
 tracks delivery. No production guarantee is made by this proposal.

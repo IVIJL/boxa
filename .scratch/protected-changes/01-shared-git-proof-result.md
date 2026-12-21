@@ -1,8 +1,9 @@
 # Issue 01: Shared Git feasibility proof, result
 
-Date: 2026-12-21. Container evidence is complete. Host evidence is still
-pending: see [host-test-01](../tmp/handoffs/host-test-01.md). The host
-session answers in `.scratch/tmp/handoffs/host-test-01-result.md`.
+Date: 2026-12-21. Container evidence is complete. The host session ran
+H01–H04 and H06–H08 the same day. See [Host evidence](#host-evidence-2026-12-21).
+H05 (macOS) has no evidence. The owner approved L3 as the direction for
+further development. See [Owner decision](#owner-decision-2026-12-21).
 
 Question: can one Shared checkout keep ordinary Git for both sides while
 the filesystem blocks unapproved changes to host-executed inputs before
@@ -49,7 +50,9 @@ Result labels:
 - **UNSUP**: the property breaks exactly as predicted. This is a
   documented limit of that layout.
 - **FAIL**: the observation differs from the prediction.
-- **NEEDS-HOST**: not runnable in this Container.
+- **NEEDS-HOST**: not runnable in this Container. The script prints this
+  static list of eight items in every mode, also on the host. The real
+  state of each item is in [Host evidence](#host-evidence-2026-12-21).
 
 ## Setup
 
@@ -390,7 +393,8 @@ git -c core.fsmonitor=false -c diff.ignoreSubmodules=all \
 
 - Docker Desktop on this host shares one kernel with the WSL distro. The
   detach and pin semantics therefore apply to host-side writes from the
-  real host shell (H02–H04). macOS virtiofs is unknown (H05).
+  real host shell. The host run confirmed this (H02–H04). macOS virtiofs
+  is unknown (H05).
 - Linux native Docker behaves like the emulation (same kernel
   primitives). This is not run.
 - The agent view ran git 2.39.5 and the host view git 2.47.3. The P14
@@ -400,8 +404,8 @@ git -c core.fsmonitor=false -c diff.ignoreSubmodules=all \
 - The `.gitmodules` URL used by the host's `submodule sync/update` is a
   destination and not execution. Git ignores `update=!cmd` from
   `.gitmodules`. This is not run.
-- The fixture is on overlayfs. The Project is on ext4 (H02 reruns on the
-  host fs).
+- The Container fixture is on overlayfs. The host run used ext4, the
+  filesystem of the Projects (H02).
 
 ## Go / no-go
 
@@ -444,18 +448,149 @@ git -c core.fsmonitor=false -c diff.ignoreSubmodules=all \
   file mounts cannot survive host Git) plus finding 8. A Shared checkout
   without a conversion of `.git` cannot be protected.
 
-## Pending host evidence
+## Host evidence (2026-12-21)
 
-| ID | Topic |
-|---|---|
-| H01 | The host engine writes `.git` inputs directly (A30 on the host engine) |
-| H02 | The layouts behave the same when the host engine creates the mounts, on the real host filesystem |
-| H03 | R03B: a real host `git config` detaches a Container file mount |
-| H04 | L3 symlink pins on the host engine |
-| H05 | macOS Docker Desktop |
-| H06 | Real host Git version and global config interplay |
-| H07 | `chattr +i` as an alternative store protection |
-| H08 | devcontainer and Windows-side Git with the L3 symlinks |
+The host session ran the proof on the real host and reported in the
+ignored handoff `tmp/handoffs/host-test-01-result.md`. This section is
+the versioned record. The Container run above is unchanged.
 
-Steps, impact and rollback for each are in
-[`host-test-01.md`](../tmp/handoffs/host-test-01.md).
+### What ran
+
+- WSL2 on Ubuntu-24.04, kernel 6.18.58.1. Docker Desktop for Linux
+  29.10.1, rootful, local Unix socket. Host git 2.43.0, agent git 2.39.5.
+  The fixture sat on ext4, the same device as the Projects.
+- Image `golang:1.22` by digest, already present. No pull, no build, no
+  container network, no real keys. Every push went to a local bare
+  repository. T3, GitLab, VS Code and the launcher did not run.
+- The run used a copy of the proof directory outside the checkout,
+  checked by SHA-256, as the ordinary user in a 0700 directory. The
+  options were `--host-engine --tmp DIR --image golang@sha256:… --verbose`.
+- The copy differed from the versioned script in privileges and cleanup
+  only. Cases and predictions were the same.
+  - The root phase used `docker exec -u 0` in a test container created
+    with `--cap-drop ALL --cap-add SYS_ADMIN --cap-add DAC_OVERRIDE`.
+    The versioned script uses `docker exec --privileged`.
+  - The agent ran as UID/GID 1000 with no effective capabilities.
+  - Every start had `--pull=never`. Containers had a unique name prefix.
+  - The versioned `run.sh` had SHA-256 `5ec90a1b…401b4`, the host copy
+    `e18eadd3…576b2`. The host copy is not in the repository.
+
+### Totals
+
+| Run | PASS | UNSUP | FAIL | Note |
+|---|---|---|---|---|
+| Inside the Container (`last-run.txt`) | 168 | 91 | 0 | includes E01–E06 against the real Container |
+| On the host engine | 162 | 91 | 0 | E01–E06 are skipped by design in `--host-engine` mode |
+
+All 253 common results and all 120 write-matrix rows match between the
+two runs. The exit status was 0 and no `FAIL details` section appeared.
+The host run also printed `8 NEEDS-HOST`. That line is static and does
+not describe the host state.
+
+### Per item
+
+| ID | State | Result |
+|---|---|---|
+| H01 | run | A30 is UNSUP in L0–L3. A second container with the same directory and no layout changed a hook, and the host ran its harmless marker. |
+| H02 | run | L3 passed A01–A14, A17, A18, A27, A28 and A31–A35 on the host engine and ext4. Worktrees pass only after the pin, ancestors included. The inner view was a child user namespace, not a real inner engine. E01–E06 remain the separate Container evidence. |
+| H03 | run | L1 and L2 lost protection after a host config write and after a swap of the hooks directory (R03B, R04B, A25 UNSUP). In A25 the agent's change appeared in 2075 of 2075 host reads under L1 and 2350 of 2350 under L2. |
+| H04 | run | L3 set up with `open_tree` and `move_mount`. R03B, R04B and A25 passed. In A25 the agent ran 355 rounds, the host 96 rounds of Git operations, and 2400 host reads saw no agent change. A29 confirmed that privileged Container root is outside the boundary. |
+| H05 | no evidence | Only WSL2 was available. macOS with Docker Desktop and virtiofs is unverified. The same holds for native Linux, Projects under `/mnt/c` and other engines. |
+| H06 | run | Relevant global key names on the host: `alias.up`, a scoped `credential.helper`, a scoped `url.insteadOf` and `push.autoSetupRemote`. No `core.hooksPath`, `core.fsmonitor`, include or filter at global or system level. On a clean fixture with the real HOME, `status` and a local config write worked, `.git/config` stayed a link into the store, and the agent read the value. URL rewrites must be part of verifying the effective push destination. |
+| H07 | run, one file | `chattr +i` on a test `.git/boxa-protected/config` on ext4 blocked host Git (EPERM, exit 4) and a direct write from another container as UID 0 (EPERM). After `chattr -i` writes worked again. This protects one file. It does not protect the link, the ancestors or the path, and it also blocks the user's own config write. |
+| H08 | run for one Windows Git, static for devcontainers | See below. |
+
+An extra run with L3 active also ended with exit 0. It checked the real
+change of commit IDs and the match of both views for an agent commit, a
+commit inside the submodule and a commit in a linked worktree. The host
+discarded a test edit with `git restore` and the agent saw an empty
+diff. A plain `git push` with `push.autoSetupRemote` and an explicit
+`git push -u` on two new branches reached the local bare remote, ran the
+test pre-push, set an upstream the agent could read, kept the link and
+left the agent denied. A second submodule initialized by the host had
+its own top level. It had no protected mount yet.
+
+### H08: Windows Git and devcontainers
+
+Git `2.56.0.windows.4` over `\\wsl.localhost\Ubuntu-24.04`, with isolated
+settings and a per-process `safe.directory`:
+
+| Variant | `status` exit | read `remote.origin.url` exit |
+|---|---|---|
+| Ordinary repository | 0 | 0 |
+| Only the commondir link | 0 | 0 |
+| Only the config link | 128 | 1 |
+| L3 in the main Git directory | 128 | 1 |
+
+Git reported `fatal: unknown error occurred while reading the
+configuration files`. Reading the target with `--file` worked. Reading
+through the link failed. A write was not tried. **L3 is unsupported for
+this Windows Git build over a UNC path.** This is evidence about one
+build, not about Windows Git in general. A Windows UI with Git in WSL
+does not use this path.
+
+Both `.devcontainer/devcontainer.json` files mount the workspace as a
+plain writable bind without the layout. That is the `alt` view measured
+in A30. No standalone devcontainer and no IDE was started. `boxa code`
+and `boxa cursor` attach to the existing Container (`attach_ide` in
+`docker-run.sh`), which adds no second workspace mount. This was read in
+the source, not run. The effective user of the IDE server and of its
+Git, the survival of the mounts and how the IDE writes configuration
+are unverified. An attach as root would not meet the requirement.
+
+### Gitlinks in the host view
+
+A separate test repository used the four Git options that the installed
+T3 routing sets (`core.hooksPath`, `core.fsmonitor`, `protocol.ext.allow`,
+`submodule.recurse`). The running application was not tested. Host
+`status` and `diff` showed a file change in the nested repository and a
+moved nested HEAD. With `diff.ignoreSubmodules=all` both unstaged states
+disappeared. A staged gitlink change still showed in `status`, but
+`diff --cached --name-only` with that option printed nothing.
+`git ls-tree HEAD -- module` and `git ls-files --stage -- module` showed
+two different IDs with mode 160000.
+
+So the safe read of S01 and S03 hides a staged gitlink change. A change
+view has to compare gitlinks in HEAD and the index itself, including
+additions and removals, and mark the nested state as unchecked. S01 and
+S03 prove only those `status` and `diff` cases. Arbitrary `commit`,
+`restore`, `merge`, a GUI and work inside a new nested repository have
+no safety evidence.
+
+### Not covered by any run
+
+- macOS, native Linux, `/mnt/c`, other engines.
+- A live editor or IDE, a standalone Dev Container, Zed.
+- Real SSH, a real GitLab, T3 buttons, MR creation.
+- A Windows Git other than the one build above, and any write by it.
+- The pin step for a new worktree or submodule as a product operation,
+  deep submodule paths, already open files, restart.
+
+## Owner decision (2026-12-21)
+
+**Conditional go for developing L3.** The owner approved L3 as the basis
+for further development of the protection of one shared Git (Q26). The
+mode is not deployed. The approval enables nothing, changes no
+installation and allows no migration. The remaining security and
+compatibility gaps have to be closed before any release.
+
+Further owner decisions that shape the follow-up issues:
+
+- Q20: work and an occasional commit from graphical VS Code on Windows
+  stay possible. Zed is to be examined. Direct Windows Git is neither
+  given up nor confirmed as used.
+- Q21: Boxa is public. Submodules and new gitlinks need function and
+  safety. A missing `.gitmodules` at start is no proof of safety.
+- Q22, Q25: agents create and clean up worktrees through Boxa without a
+  confirmation per operation. Protection is automatic. Removal refuses a
+  worktree with uncommitted changes and never deletes a branch.
+- Q23, Q24: protection is the default for all Projects after
+  compatibility is verified. The user may turn it off after one
+  prominent warning. The choice is remembered and reversible. A defect
+  of the protection is no consent. Existing behavior changes only after
+  explanation and consent.
+
+Recommendations of the host session, not decided: keep the opt-out on
+the host outside the agent's reach, and start with WSL2 on ext4, host
+Git in WSL and one managed Container per checkout. The scope of a
+remembered opt-out is open. ADR 0040 carries the full split.
