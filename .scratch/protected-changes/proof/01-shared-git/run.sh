@@ -124,7 +124,11 @@ USER_ARGS=()
 if ((HOST_ENGINE)); then
     USER_ARGS=(--user "$(id -u):$(id -g)")
 fi
-FIX=$(mktemp -d "$TMP_BASE/pc01.XXXXXX")
+if ! FIX=$(mktemp -d "$TMP_BASE/pc01.XXXXXX") || [[ -z $FIX || ! -d $FIX ]]; then
+    FIX=""
+    say "cannot create the fixture directory under $TMP_BASE"
+    exit 2
+fi
 chmod 755 "$FIX"
 HH=$FIX/home-host
 mkdir -p "$HH"
