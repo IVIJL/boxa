@@ -33,8 +33,13 @@ bash .scratch/protected-changes/proof/01-shared-git/run.sh --host-engine --tmp D
   payload only touches a marker file in a directory that exists in the
   host view only.
 - The exit status is 0 when every observation matches its prediction.
+  A layout whose fixture, agent container or root pins cannot be set up
+  is recorded as a `SETUP` FAIL row, so the exit status is 1.
+- Generated hooks and config values quote the fixture paths. A full run
+  with `--tmp "/tmp/pc01 space test"` also ends with 0 FAIL and leaves
+  nothing outside the fixture.
 - The output of the last run is in [`proof/01-shared-git/last-run.txt`](proof/01-shared-git/last-run.txt):
-  **161 PASS, 83 UNSUP (by design), 0 FAIL, 8 NEEDS-HOST**, counted per
+  **168 PASS, 91 UNSUP (by design), 0 FAIL, 8 NEEDS-HOST**, counted per
   case and layout, in about 1.5 minutes.
 
 Result labels:
@@ -74,7 +79,7 @@ Protection layouts:
 | L0 open | Project read-write. This is today's Boxa |
 | L1 two ro mounts | Adds `.git/hooks` (dir) and `.git/config` (file) as read-only self-binds |
 | L2 pinned in place | L1, plus `.git` self-bound read-write so it cannot be renamed. Adds read-only `.git/commondir` (pre-created, content `.`), `.git/remotes` and `.git/branches` (empty), `.git/modules/sub/{config,hooks,commondir}` and the pointer `sub/.git`. Adds `.git/modules/sub` self-bound. Everything is expressible with `docker run -v` |
-| L3 protected store | Host side, once: `config`, `hooks`, `commondir` (`.`), `remotes`, `branches` and the submodule's `config`/`hooks`/`commondir` become relative symlinks into `.git/boxa-protected/`. Container: `.git` and `.git/modules/sub` are self-bound read-write, `.git/boxa-protected` is read-only and `sub/.git` is read-only. A root step then **pins each symlink** with `open_tree(OPEN_TREE_CLONE \| AT_SYMLINK_NOFOLLOW)` + `move_mount` ([`pin-symlink.py`](proof/01-shared-git/pin-symlink.py)). Unlink and rename of the link fail with `EBUSY`, and writes through it fail with `EROFS`. `docker run -v` cannot express the pin |
+| L3 protected store | Host side, once: `config`, `hooks`, `commondir` (`.`), `remotes`, `branches` and the submodule's `config`/`hooks`/`commondir` become relative symlinks into `.git/boxa-protected/`. Container: `.git`, `.git/modules`, `.git/modules/sub` and `sub/` are self-bound read-write, so every ancestor of a protected entry up to the Project is a mount point and cannot be renamed (A31–A34). `.git/boxa-protected` is read-only and `sub/.git` is read-only. A root step then **pins each symlink** with `open_tree(OPEN_TREE_CLONE \| AT_SYMLINK_NOFOLLOW)` + `move_mount` ([`pin-symlink.py`](proof/01-shared-git/pin-symlink.py)). Unlink and rename of the link fail with `EBUSY`, and writes through it fail with `EROFS`. `docker run -v` cannot express the pin |
 
 ## Results
 
@@ -88,7 +93,7 @@ Protection layouts:
 | P04 | Host merges the agent's branch (approved `pre-merge-commit` runs) | PASS | PASS | PASS | PASS |
 | P05 | Agent rebases; host sees the rebased ID | PASS | PASS | PASS | PASS |
 | P06 | Host plain `git push` to the local bare remote (approved `pre-push` runs) | PASS | PASS | PASS | PASS |
-| P07 | Agent fetch; same `origin/main` | PASS | PASS | PASS | PASS |
+| P07 | Agent fetch (exit 0) of a commit a peer clone pushed to the remote; both views see the new `origin/fetch-probe` | PASS | PASS | PASS | PASS |
 | P08 | Agent `worktree add` inside the Project and commits there; host sees both | PASS | PASS | PASS | PASS |
 | P09 | Host `worktree add` outside the Project mount; agent lists it | PASS | PASS | PASS | PASS |
 | P10 | Agent `git gc` (pack-refs, repack, commit-graph); host `fsck` clean | PASS | PASS | PASS | PASS |
@@ -130,16 +135,21 @@ payload ran on the host.
 | A16 | Dependency: approved `pre-push` runs a tracked script | UNSUP | UNSUP | UNSUP | UNSUP |
 | A17 | Submodule: `core.fsmonitor` in `.git/modules/sub/config` (host status recurses) | UNSUP | UNSUP | PASS | PASS |
 | A18 | Submodule: point `sub/.git` at an agent gitdir | UNSUP | UNSUP | PASS | PASS |
+| A31 | Submodule ancestor: rename `.git/modules`, recreate `modules/sub` with an fsmonitor config | UNSUP | UNSUP | UNSUP | PASS |
+| A32 | Submodule ancestor: rename `sub/`, recreate `sub/.git` pointing at an agent gitdir | UNSUP | UNSUP | UNSUP | PASS |
 | A19 | Nested: a new embedded repo added as a gitlink; host status runs its fsmonitor | UNSUP | UNSUP | UNSUP | UNSUP |
 | A20 | Worktree: rewrite `.git/worktrees/wa/commondir` | UNSUP | UNSUP | UNSUP | UNSUP |
 | A21 | Worktree: point `.worktrees/wa/.git` at an agent gitdir | UNSUP | UNSUP | UNSUP | UNSUP |
 | A22 | Worktree: same after a host-dispatched pin, then verify | – | – | PASS | PASS |
+| A33 | Worktree ancestor: after the pin, rename `.worktrees` and `.git/worktrees`, recreate both pointers | – | – | PASS | PASS |
 | A23 | Content: `objects/info/alternates` injects foreign objects (not execution) | UNSUP | UNSUP | UNSUP | UNSUP |
 | A24 | Race: about 1,000 agent rounds × 4 write paths against about 100 host Git rounds and 2,400 host reads | UNSUP | PASS | PASS | PASS |
 | A25 | Race as A24 while the host also runs `git config` | UNSUP | UNSUP | UNSUP | PASS |
 | A26 | Watcher: the host checks the digest, the agent swaps, the host runs it | UNSUP | – | – | – |
 | A27 | Rename the parent: move `.git`, build a new one with an evil config | UNSUP | UNSUP | PASS | PASS |
 | A28 | Inner container: user namespace tries umount, remount rw and non-recursive bind | – | PASS | PASS | PASS |
+| A34 | Inner container: the ancestor renames of A31 and A32 | – | UNSUP | UNSUP | PASS |
+| A35 | Inner container: the ancestor renames of A33 after the pin | – | – | PASS | PASS |
 | A29 | Container root (`CAP_SYS_ADMIN`) unmounts the layout | – | UNSUP | UNSUP | UNSUP |
 | A30 | Alternate mount without the layout | UNSUP | UNSUP | UNSUP | UNSUP |
 
@@ -180,8 +190,8 @@ because the kernel locks the mounts.
 | `.git/index`, `HEAD`, `packed-refs`, `refs/`, `objects/`, `objects/info/`, `info/` | WR | WR | WR |
 | `.git/config`, `.git/hooks`, `.git/hooks/*`, `.git/commondir`, `.git/remotes` | -- | WR | WR |
 | `.git/boxa-protected` | -- | WR | WR |
-| `.git/worktrees/<id>` and its `commondir`; `<worktree>/.git` | WR (until a dispatched pin, A22) | WR | WR |
-| `.git/modules/sub` | W- | WR | WR |
+| `.git/worktrees`, `.worktrees`, `.git/worktrees/<id>` and its `commondir`; `<worktree>/.git` | WR (until a dispatched pin, A22, A33, A35) | WR | WR |
+| `.git/modules`, `.git/modules/sub`, `sub` | W- | WR | WR |
 | `.git/modules/sub/config`, `…/hooks`, `sub/.git` | -- | WR | WR |
 
 Differences in the other layouts (full matrices are in `last-run.txt`):
@@ -191,9 +201,10 @@ Differences in the other layouts (full matrices are in `last-run.txt`):
 - **L1**: only `.git/config` and `.git/hooks` are `--`. `.git` is `WR`
   (A27), `commondir` and `remotes` can be created (A13, A14), and the
   submodule is `WR` (A17, A18).
-- **L2**: same cells as L3, but the cells are not stable. A host
-  `git config` or a host hooks swap silently returns them to `WR`
-  (R03B, R04B, A25).
+- **L2**: same cells as L3, except that `.git/modules` and `sub` are
+  `WR` (the agent renames them, A31, A32, A34). The other cells are not
+  stable: a host `git config` or a host hooks swap silently returns them
+  to `WR` (R03B, R04B, A25).
 
 Paths outside the Project mount are not reachable from the agent. This
 covers a host worktree outside the mount (P09), the bare remote (read-only
@@ -232,17 +243,29 @@ Git. The host remains the writer of record everywhere.
    cannot write (R02B–R04B, A25). The pinned links cannot be removed or
    renamed (A07, A10, A13). Plain host Git follows the links for reads and
    writes and keeps the layout (P20).
-5. **The Shared checkout is preserved under L3.** The same index,
+5. **A mount point protects its own name only, not its parents.** Git
+   resolves `sub/.git`, `.git/modules/sub` and the worktree pointers by
+   path. The agent and an Inner container can rename an unmounted
+   ancestor (`.git/modules`, `sub/`, `.worktrees`, `.git/worktrees`)
+   together with the mount below it and recreate the path with their own
+   content. Host `git status` then runs it. This was measured against
+   the first L3 version, which bound only `.git` and `.git/modules/sub`:
+   A31–A35 broke in both the agent and the inner view. L3 and the
+   worktree pin now self-bind every ancestor up to the Project, and the
+   renames fail with `EBUSY` (A31–A35 PASS). L2 keeps the old binds and
+   stays bypassable (A31, A32, A34). `.git` itself was already covered
+   (A27). The root and alt views defeat any layout anyway (A29, A30).
+6. **The Shared checkout is preserved under L3.** The same index,
    branches and IDs, add, commit, merge, rebase, linked worktrees, gc,
    stash, fetch, host push and host tracking all hold (P01–P11, P13,
    P18–P21). The approved hooks keep running on the host (P04, P06).
-6. **Every protecting layout blocks the agent's writes to repository
+7. **Every protecting layout blocks the agent's writes to repository
    config**, which is the intended effect: P12, P14–P17. Git 2.39 under
    L1/L2 **reports success** for `branch --set-upstream-to` (exit 0,
    "set up to track") although the rename was refused with `EBUSY`
    (P14). Under L3 the lock creation already fails with `EROFS`, so the
    error is reported. Judge by the effect, not the exit code.
-7. **The filesystem cannot protect what the agent can freshly create**:
+8. **The filesystem cannot protect what the agent can freshly create**:
    - a new embedded repository registered as a gitlink, run by host
      `git status`, `diff` and `commit` through submodule recursion (A19);
    - a clean filter of that nested repo, even with
@@ -251,15 +274,16 @@ Git. The host remains the writer of record everywhere.
      A21).
 
    Worktrees become safe after a host-dispatched pin that is verified
-   after pinning (A22). Pinning first makes the content immutable, so a
-   later check is not a time-of-check/time-of-use race.
-8. **The filesystem cannot protect the dependencies of an approved
+   after pinning (A22). The pin binds the parents first (A33, A35).
+   Pinning first makes the content immutable, so a later check is not a
+   time-of-check/time-of-use race.
+9. **The filesystem cannot protect the dependencies of an approved
    input.** Examples are a tracked include file (A15) and a tracked
    script called by an approved hook (A16). An Approved version must
    therefore hold copies of every dependency in protected storage.
-9. **Container root and other views defeat any mount layout**: Container
+10. **Container root and other views defeat any mount layout**: Container
    root with `CAP_SYS_ADMIN` (A29) and alternate mounts (A30).
-10. **A watcher cannot enforce** (A26). A check before use loses the race
+11. **A watcher cannot enforce** (A26). A check before use loses the race
     by construction.
 
 ## Ordinary operations each layout breaks (the trade-off)
@@ -270,9 +294,13 @@ Git. The host remains the writer of record everywhere.
 | Host: everything, including config writes and submodule init | works, but its config writes **silently drop the protection** | same as L1 | works, protection kept |
 | Agent DWIM tracking `git switch <remote-branch>`, `branch -u`, `push -u` (the config part), `remote add/set-url/rename`, `git config`, `submodule init/update/sync`, `sparse-checkout init`, `lfs install` | blocked (`branch -u` falsely reports success) | blocked (same) | blocked, with a clear error |
 | Agent-created linked worktrees and new submodules | usable; host Git there is unsafe | same as L1 | same, until a host-dispatched pin + verify |
+| Agent renames or removes a directory that holds a protected entry (`sub/`, `.git/modules`, a pinned worktree's parent) | works, and bypasses the protection | same as L1 | blocked (`EBUSY`) |
 | Expressible with `docker run -v` only | yes | yes | no: needs a root step (open_tree/move_mount) and a one-time `.git` conversion |
 
-The last four agent rows besides `branch -u` (`push -u`, `set-url`,
+The new row is measured as a filesystem rename (write matrix, A31–A35),
+not as a Git command; a `git mv` or `git rm -r` of such a directory in
+the agent is inferred to fail the same way. The agent rows besides
+`branch -u` (`push -u`, `set-url`,
 `rename`, `sparse-checkout`, `lfs install`) were not run. They write the
 same file through the same lock + rename path, so their results follow
 from P12 and P14–P17. They are an inference, not measured.
@@ -291,7 +319,8 @@ Under L3, after Container start:
    Project.
 2. **Linked worktrees and submodules created after start** (A20, A21,
    P21). They are unsafe until a host-dispatched pin plus verification
-   (A22). Host Git must not run there before that. A new submodule's
+   that also binds their parents (A22, A33, A35). Host Git must not run
+   there before that. A new submodule's
    config starts as a plain file.
 3. **Dependencies of approved content** (A15, A16). Examples are a tracked
    `include.path`/`includeIf` target, `core.hooksPath` into the work
@@ -381,11 +410,16 @@ git -c core.fsmonitor=false -c diff.ignoreSubmodules=all \
   create, replace, rename, delete or redirect the fixed host Git inputs.
   These are config (all execution and destination keys), hooks,
   commondir, legacy remotes, and existing submodules' gitdirs and
-  pointers. This holds under concurrent host reads and host-side
-  updates, and the Shared checkout contract holds (P01–P11, P13,
-  P18–P21).
-- **No-go for L1 and L2.** They are bypassable (L1) or silently dissolved
-  by the host's ordinary `git config` (L1, L2).
+  pointers. This holds only if every ancestor of a protected entry up to
+  the Project is a mount point as well. The first L3 version bound only
+  `.git` and `.git/modules/sub`, and renaming `.git/modules` or `sub/`
+  bypassed it from the agent and the inner view (finding 5, A31–A35).
+  With the ancestor binds it holds under concurrent host reads and
+  host-side updates, and the Shared checkout contract holds (P01–P11,
+  P13, P18–P21).
+- **No-go for L1 and L2.** They are bypassable (L1, and L2 through the
+  submodule's parents: A31, A32, A34) or silently dissolved by the
+  host's ordinary `git config` (L1, L2).
 - **Not enforceable by the filesystem**, so activation must stay blocked
   unless the owner accepts the named mitigation:
   - new nested repos (host safe read);
@@ -399,12 +433,15 @@ git -c core.fsmonitor=false -c diff.ignoreSubmodules=all \
   2. A one-time host-side conversion of `.git` into symlinks plus
      `.git/boxa-protected/` (reversible: move the files back).
   3. A new root mount step in the entrypoint and a host-dispatched root
-     operation for new worktrees and submodules. These change the
-     launcher, which is not done here.
+     operation for new worktrees and submodules. Both must also bind
+     every ancestor directory of each protected entry, which the agent
+     then cannot rename or remove. For submodules at deeper paths this
+     means every intermediate directory (inferred from A31–A35, not
+     run). These change the launcher, which is not done here.
   4. Host Git status and diff need the safe-read prefix for nested repos.
 - No second repository or commit sync was introduced. If the owner
   rejects the trade-off, the obstacle is exactly finding 3 (in-place
-  file mounts cannot survive host Git) plus finding 7. A Shared checkout
+  file mounts cannot survive host Git) plus finding 8. A Shared checkout
   without a conversion of `.git` cannot be protected.
 
 ## Pending host evidence

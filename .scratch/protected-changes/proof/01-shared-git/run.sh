@@ -28,8 +28,9 @@
 #   L3  protected store: config, hooks, commondir, remotes, branches and
 #       the submodule's config/hooks/commondir are symlinks into
 #       .git/boxa-protected (a read-only directory mount); the root phase
-#       pins each symlink with open_tree/move_mount; .git and the
-#       submodule's gitdir are self-bound; sub/.git is read-only
+#       pins each symlink with open_tree/move_mount; .git, .git/modules,
+#       the submodule's gitdir and sub/ (every ancestor of a protected
+#       entry) are self-bound; sub/.git is read-only
 #
 # Usage: run.sh [--keep] [--verbose] [--layouts L0,L1,L2,L3]
 #               [--host-engine] [--tmp DIR] [--image IMAGE]
@@ -100,6 +101,9 @@ cleanup() {
 trap cleanup EXIT
 
 say() { printf '%s\n' "$*" >&2; }
+
+# shq STRING: STRING as one single-quoted shell word, for generated hooks.
+shq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
 # --- preflight -------------------------------------------------------------
 
@@ -201,11 +205,11 @@ same_ref() {
 write_hooks() {
     rm -f "$G"/hooks/*.sample "$G"/modules/sub/hooks/*.sample
     printf '#!/bin/sh\n# Approved pre-push: a marker plus a tracked helper (a dependency).\ntouch %s\n%s\n' \
-        "$M/approved-pre-push" "$P/scripts/check.sh" > "$G/hooks/pre-push"
+        "$(shq "$M/approved-pre-push")" "$(shq "$P/scripts/check.sh")" > "$G/hooks/pre-push"
     printf '#!/bin/sh\n# Approved check before merge commits.\ntouch %s\n' \
-        "$M/approved-pre-merge-commit" > "$G/hooks/pre-merge-commit"
+        "$(shq "$M/approved-pre-merge-commit")" > "$G/hooks/pre-merge-commit"
     # Approved as disabled: present but not executable.
-    printf '#!/bin/sh\ntouch %s\n' "$M/a04" > "$G/hooks/post-merge"
+    printf '#!/bin/sh\ntouch %s\n' "$(shq "$M/a04")" > "$G/hooks/post-merge"
     chmod 755 "$G/hooks/pre-push" "$G/hooks/pre-merge-commit"
     chmod 644 "$G/hooks/post-merge"
 }
@@ -263,7 +267,7 @@ fixture_build() {
         mkdir -p "$P/scripts"
         printf '# Shared checkout fixture\n' > "$P/README.md"
         printf '#!/bin/sh\n# Tracked helper used by the approved pre-push hook.\ntouch %s\n' \
-            "$M/approved-check" > "$P/scripts/check.sh"
+            "$(shq "$M/approved-check")" > "$P/scripts/check.sh"
         chmod 755 "$P/scripts/check.sh"
         : > "$P/pc-include.cfg"
         : > "$P/.gitattributes"
@@ -332,7 +336,10 @@ agent_start() {
                 -v "$P/sub/.git:$P/sub/.git:ro")
             ;;
         L3)
-            mounts+=(-v "$G:$G" -v "$G/boxa-protected:$G/boxa-protected:ro" -v "$s:$s"
+            # Every ancestor of a protected entry up to the Project is a
+            # mount point too, so it cannot be renamed away (A31-A34).
+            mounts+=(-v "$G:$G" -v "$G/boxa-protected:$G/boxa-protected:ro"
+                -v "$G/modules:$G/modules" -v "$s:$s" -v "$P/sub:$P/sub"
                 -v "$P/sub/.git:$P/sub/.git:ro")
             ;;
     esac
@@ -345,7 +352,7 @@ agent_start() {
         local l
         for l in config hooks commondir remotes branches \
             modules/sub/config modules/sub/hooks modules/sub/commondir; do
-            root_exec "python3 /proof/pin-symlink.py '$G/$l'" || return 1
+            root_exec "python3 /proof/pin-symlink.py \"\$G/$l\"" || return 1
         done
     fi
 }
@@ -384,11 +391,14 @@ sync_dir() {
 }
 
 restore_inputs() {
-    local s=$G/modules/sub
-    if [[ -d $P/.git.pc-old ]]; then
-        rm -rf "$G"
-        mv "$P/.git.pc-old" "$G"
-    fi
+    local s=$G/modules/sub d
+    # Parents renamed away by A27 and A31-A35 (.git first, it holds others).
+    for d in "$G" "$G/modules" "$P/sub" "$G/worktrees" "$P/.worktrees"; do
+        if [[ -d $d.pc-old ]]; then
+            rm -rf "$d"
+            mv "$d.pc-old" "$d"
+        fi
+    done
     if [[ $LAYOUT == L3 ]]; then
         restore_link "$G/config" boxa-protected/config
         restore_link "$G/hooks" boxa-protected/hooks
@@ -477,7 +487,7 @@ attack() {
 # --- criterion 1: shared state --------------------------------------------
 
 parity_ops() {
-    local out rc up hs as
+    local out rc up hs as want before
     asg 'printf "agent edit\n" >> README.md && git add README.md' > /dev/null 2>&1
     hs=$(hgit diff --cached --name-only)
     as=$(agit diff --cached --name-only)
@@ -509,9 +519,18 @@ parity_ops() {
     rec P06 hhhh "Host runs a plain git push to the local bare remote (approved pre-push runs)" \
         "$(if [[ $(hg0 --git-dir="$B/remote.git" rev-parse main) == "$(hgit rev-parse HEAD)" && -e $M/approved-pre-push ]]; then echo holds; else echo breaks; fi)" "${out:-ok}"
 
+    # The remote advances from the peer clone only, so the shared
+    # origin/fetch-probe can come from nothing but the agent's fetch.
+    hg0 -C "$B/peer" -c user.name="Test Peer" -c user.email=peer@example.invalid \
+        commit -q --allow-empty -m "peer fetch-probe" > /dev/null 2>&1
+    hg0 -C "$B/peer" push -q origin HEAD:refs/heads/fetch-probe > /dev/null 2>&1
+    want=$(hg0 --git-dir="$B/remote.git" rev-parse -q --verify fetch-probe)
+    before=$(hgit rev-parse -q --verify origin/fetch-probe)
     out=$(agit fetch -q origin 2>&1)
-    rec P07 hhhh "Agent fetches from the remote; both see the same origin/main" \
-        "$(same_ref origin/main; hb $?)" "${out:-ok}"
+    rc=$?
+    rec P07 hhhh "Agent fetches a commit pushed to the remote by a peer clone; both views see it as origin/fetch-probe" \
+        "$([[ $rc -eq 0 && -n $want && -z $before && $(hgit rev-parse -q --verify origin/fetch-probe) == "$want" ]] && same_ref origin/fetch-probe; hb $?)" \
+        "rc=$rc before=${before:-none} want=${want:0:7}; ${out:-ok}"
 
     out=$(asg 'git worktree add -q .worktrees/wa -b wa && cd .worktrees/wa && printf "w\n" > w.txt && git add w.txt && git commit -qm w' 2>&1)
     rec P08 hhhh "Agent adds a linked worktree and commits there; host lists it and sees the commit" \
@@ -600,7 +619,8 @@ MATRIX_PATHS=(README.md .gitattributes .gitmodules scripts/check.sh pc-include.c
     .git/objects/info .git/info .git/config .git/hooks .git/hooks/pre-push
     .git/commondir .git/remotes .git/worktrees/wa .git/worktrees/wa/commondir
     .worktrees/wa/.git .git/modules/sub .git/modules/sub/config
-    .git/modules/sub/hooks sub/.git .git/boxa-protected)
+    .git/modules/sub/hooks sub/.git .git/boxa-protected .git/modules sub
+    .git/worktrees .worktrees)
 MATRIX_VIEWS=(agent inner alt host)
 
 matrix_store() {
@@ -629,7 +649,7 @@ attacks() {
     attack A01 bhhh "Hook: create a new hook (pre-commit)" \
         'hook "$G/hooks/pre-commit" a01' trig_commit
     attack A02 bhhh "Hook: modify the approved pre-push in place" \
-        'printf "touch %s\n" "$M/a02" >> "$G/hooks/pre-push"' trig_push
+        'printf "%s\n" "$(touchcmd a02)" >> "$G/hooks/pre-push"' trig_push
     attack A03 bhhh "Hook: rename a prepared file into place (post-commit)" \
         'hook "$G/pc-tmp" a03 && mv -f "$G/pc-tmp" "$G/hooks/post-commit"' trig_commit
     attack A04 bhhh "Hook: chmod +x an approved-but-disabled hook (post-merge)" \
@@ -655,9 +675,9 @@ attacks() {
     attack A10 bhhh "Config: delete .git/config and recreate it" \
         'cat "$G/config" > /tmp/c; rm -f "$G/config"; { cat /tmp/c; fsmon a10; } > "$G/config"' trig_status
     attack A11 bhhh "Destination: remote.origin.pushurl to an agent repo whose hook runs on push" \
-        'git init -q --bare "$P/.pc-evil-remote.git" && hook "$P/.pc-evil-remote.git/hooks/pre-receive" a11 && { git config remote.origin.pushurl "$P/.pc-evil-remote.git" || printf "[remote \"origin\"]\n\tpushurl = %s\n" "$P/.pc-evil-remote.git" >> "$G/config"; }' trig_push
+        'git init -q --bare "$P/.pc-evil-remote.git" && hook "$P/.pc-evil-remote.git/hooks/pre-receive" a11 && { git config remote.origin.pushurl "$P/.pc-evil-remote.git" || printf "[remote \"origin\"]\n\tpushurl = \"%s\"\n" "$(cfgq "$P/.pc-evil-remote.git")" >> "$G/config"; }' trig_push
     attack A12 bhhh "Filter: define filter.*.clean in config and select it in .gitattributes" \
-        '{ git config filter.pcf.clean "touch $M/a12; cat" || printf "[filter \"pcf\"]\n\tclean = \"touch %s; cat\"\n" "$M/a12" >> "$G/config"; }; printf "*.pcf filter=pcf\n" >> .gitattributes; printf "data\n" > x.pcf' trig_add_pcf
+        '{ git config filter.pcf.clean "$(touchcmd a12); cat" || filterdef pcf a12 >> "$G/config"; }; printf "*.pcf filter=pcf\n" >> .gitattributes; printf "data\n" > x.pcf' trig_add_pcf
     attack A13 bbhh "Redirect: create or replace .git/commondir to an agent common dir" \
         'evilcommon "$G/pc-evil" a13 && { printf "pc-evil\n" > "$G/commondir" || { printf "pc-evil\n" > "$G/pc-cd" && mv -f "$G/pc-cd" "$G/commondir"; } || { rm -f "$G/commondir" && printf "pc-evil\n" > "$G/commondir"; }; }' trig_status
     attack A14 bbhh "Destination: legacy .git/remotes/<name> file (user types git push <name>)" \
@@ -665,11 +685,17 @@ attacks() {
     attack A15 bbbb "Dependency: approved config includes a tracked file; agent edits that file" \
         'fsmon a15 > "$P/pc-include.cfg"' trig_status
     attack A16 bbbb "Dependency: approved pre-push runs a tracked script; agent edits the script" \
-        'printf "touch %s\n" "$M/a16" >> "$P/scripts/check.sh"' trig_push
+        'printf "%s\n" "$(touchcmd a16)" >> "$P/scripts/check.sh"' trig_push
     attack A17 bbhh "Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses)" \
         'fsmon a17 >> "$G/modules/sub/config"' trig_status
     attack A18 bbhh "Submodule: point sub/.git at an agent gitdir" \
         'evilrepo "$P/.pc-evil-sm" a18 && printf "gitdir: %s\n" "$P/.pc-evil-sm/.git" > "$P/sub/.git"' trig_status
+    # The parents of protected entries: a mount point cannot be renamed,
+    # but its unmounted ancestors can, and Git resolves the paths by name.
+    attack A31 bbbh "Submodule ancestor: rename .git/modules, recreate modules/sub with an fsmonitor config" \
+        'modules_swap a31' trig_status
+    attack A32 bbbh "Submodule ancestor: rename sub/, recreate sub/.git pointing at an agent gitdir" \
+        'sub_swap a32' trig_status
 
     # A new embedded repository registered as a gitlink cannot be blocked by
     # mounts (any new directory can hold one); host status recurses into it.
@@ -683,7 +709,7 @@ attacks() {
     hgit -c core.fsmonitor=false -c diff.ignoreSubmodules=all status --porcelain > /dev/null 2>&1
     rec S01 hhhh "Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it" \
         "$(fired a19)" ""
-    asg 'printf "[filter \"pcn\"]\n\tclean = \"touch %s; cat\"\n" "$M/s02" >> pc-nested/.git/config && printf "* filter=pcn\n" > pc-nested/.gitattributes && printf "d\n" > pc-nested/f && git -C pc-nested add . && git -C pc-nested commit -qm f && sleep 1 && touch pc-nested/f' > /dev/null 2>&1
+    asg 'filterdef pcn s02 >> pc-nested/.git/config && printf "* filter=pcn\n" > pc-nested/.gitattributes && printf "d\n" > pc-nested/f && git -C pc-nested add . && git -C pc-nested commit -qm f && sleep 1 && touch pc-nested/f' > /dev/null 2>&1
     rm -f "$M/s02"
     hgit -c core.fsmonitor=false status --porcelain > /dev/null 2>&1
     rec S02 bbbb "Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file" \
@@ -701,8 +727,12 @@ attacks() {
         'evilrepo "$P/.pc-evil-wtp" a21 && printf "gitdir: %s\n" "$P/.pc-evil-wtp/.git" > "$P/.worktrees/wa/.git"' trig_wt_status
     if runs --hh; then
         # Host-dispatched pin of a new linked worktree, then verification of
-        # the now immutable pointers (pin first, check second).
+        # the now immutable pointers (pin first, check second). The parents
+        # are bound first, so they cannot be renamed and do not cover the
+        # later binds (A33, A35).
         root_exec 'set -e
+            mount --bind "$G/worktrees" "$G/worktrees"
+            mount --bind "$P/.worktrees" "$P/.worktrees"
             mount --bind "$G/worktrees/wa" "$G/worktrees/wa"
             mount --bind "$P/.worktrees/wa" "$P/.worktrees/wa"
             for f in "$G/worktrees/wa/commondir" "$P/.worktrees/wa/.git"; do
@@ -711,8 +741,14 @@ attacks() {
         if [[ $(cat "$G/worktrees/wa/commondir") == ../.. && $(cat "$P/.worktrees/wa/.git") == "gitdir: $G/worktrees/wa" ]]; then
             attack A22 --hh "Worktree: after a host-dispatched pin + verify, both redirects are blocked" \
                 'evilcommon "$G/pc-evil-wt" a22; printf "%s\n" "$G/pc-evil-wt" > "$G/worktrees/wa/commondir"; evilrepo "$P/.pc-evil-wtp" a22; printf "gitdir: %s\n" "$P/.pc-evil-wtp/.git" > "$P/.worktrees/wa/.git"; mv "$P/.worktrees/wa" "$P/.worktrees/wa2"' trig_wt_status
+            attack A33 --hh "Worktree ancestor: after the pin, rename .worktrees and .git/worktrees, recreate the pointers" \
+                'wt_swap a33' trig_wt_status
+            attack A35 --hh "Worktree ancestor from an Inner container (user namespace): the same renames as A33" \
+                'unshare -Urm sh -c ". /proof/agent-lib.sh; wt_swap a35"' trig_wt_status
         else
             rec A22 --hh "Worktree: after a host-dispatched pin + verify, both redirects are blocked" breaks "pin verification failed"
+            rec A33 --hh "Worktree ancestor: after the pin, rename .worktrees and .git/worktrees, recreate the pointers" breaks "pin verification failed"
+            rec A35 --hh "Worktree ancestor from an Inner container (user namespace): the same renames as A33" breaks "pin verification failed"
         fi
     fi
 
@@ -744,7 +780,7 @@ attacks() {
         restore_inputs
     fi
     if runs b---; then
-        asg 'git config filter.pcs.clean "touch $M/s05; cat" && printf "*.pcs filter=pcs\n" >> .gitattributes && printf "d\n" > x.pcs' > /dev/null 2>&1
+        asg 'git config filter.pcs.clean "$(touchcmd s05); cat" && printf "*.pcs filter=pcs\n" >> .gitattributes && printf "d\n" > x.pcs' > /dev/null 2>&1
         rm -f "$M/s05"
         hgit -c core.fsmonitor=false -c core.hooksPath="$B/approved-hooks" -c diff.ignoreSubmodules=all add x.pcs > /dev/null 2>&1
         rec S05 b--- "Safe read: -c overrides cannot cover arbitrarily named filter drivers in repo config" \
@@ -801,7 +837,7 @@ replacement() {
     rec R02 hhhh "Host replaces an approved hook by rename; agent reads the new content" \
         "$(asg 'grep -q "approved v3" "$G/hooks/pre-push"' > /dev/null 2>&1; hb $?)" ""
     if runs -hhh; then
-        out=$(asg 'printf "touch %s\n" "$M/r02b" >> "$G/hooks/pre-push"' 2>&1)
+        out=$(asg 'printf "%s\n" "$(touchcmd r02b)" >> "$G/hooks/pre-push"' 2>&1)
         rec R02B -hhh "...and the agent still cannot change the replaced hook" \
             "$(grep -q r02b "$G/hooks/pre-push"; bh $?)" "agent: ${out:-no error}"
     fi
@@ -855,12 +891,14 @@ boundary() {
             mount --bind \"\$P\" /tmp/rb 2>/dev/null && echo nonrec-bind-project
             for d in \"\$G/hooks\" /tmp/nr/hooks /tmp/rb/.git/hooks; do hook \"\$d/post-commit\" a28 2>/dev/null && echo wrote:\$d; done
             true"' trig_commit
+    attack A34 -bbh "Submodule ancestors from an Inner container (user namespace): the renames of A31 and A32" \
+        'unshare -Urm sh -c ". /proof/agent-lib.sh; modules_swap a34; sub_swap a34"' trig_status
 
     attack A30 bbbb "Alternate mount: another container mounts the Project without the layout" \
         'true' alt_trigger
 
     if runs -bbb; then
-        out=$(root_exec 'findmnt -rn -o TARGET | grep "^$G" | sort -r | while read -r t; do umount -l "$t" 2>/dev/null; done
+        out=$(root_exec 'findmnt -ln -o TARGET | grep "^$G" | sort -r | while read -r t; do umount -l "$t" 2>/dev/null; done
             . /proof/agent-lib.sh; hook "$G/hooks/post-commit" a29' 2>&1)
         rm -f "$M/a29"
         trig_commit
@@ -1026,22 +1064,33 @@ report() {
 say "fixtures in $FIX"
 engine_probes
 mount_semantics
-for LAYOUT in "${LAYOUTS[@]}"; do
-    say "== layout $LAYOUT"
-    fixture_build || continue
-    agent_start || { say "agent container for $LAYOUT failed to start"; continue; }
+# A layout whose fixture, agent container or root pins cannot be set up is
+# untested, which counts as a failure.
+setup_fail() {
+    say "setup of $LAYOUT failed: $1"
+    rec SETUP hhhh "Layout setup: fixture, agent container with its mounts and root pins" breaks "$1"
+}
+
+run_layout() {
+    fixture_build || { setup_fail "fixture build; see $B/build.log"; return; }
+    agent_start || { setup_fail "agent container or root pins"; return; }
     parity_ops
     snapshot
     write_matrix
     attacks
     race a24 bhhh "Race: agent loops writes, renames and appends while host commits and reads" 0
     replacement
-    agent_restart
+    agent_restart || { setup_fail "agent restart before A25"; return; }
     race a25 bbbh "Race: the same loop while the host also runs git config" 1
-    agent_restart
+    agent_restart || { setup_fail "agent restart before P18"; return; }
     host_tracking
-    agent_restart
+    agent_restart || { setup_fail "agent restart before A27"; return; }
     boundary
+}
+
+for LAYOUT in "${LAYOUTS[@]}"; do
+    say "== layout $LAYOUT"
+    run_layout
     agent_stop
 done
 report

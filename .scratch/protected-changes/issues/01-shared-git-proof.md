@@ -38,10 +38,11 @@ Start here in the original source Project's Container, separate from the install
 - Script: [`proof/01-shared-git/run.sh`](../proof/01-shared-git/run.sh),
   with `agent-lib.sh`, `write-probe.sh` and `pin-symlink.py`. It is
   shellcheck-clean and was rerun several times. The last output is in
-  `last-run.txt`: 161 PASS, 83 UNSUP (by design), 0 FAIL, 8 NEEDS-HOST.
+  `last-run.txt`: 168 PASS, 91 UNSUP (by design), 0 FAIL, 8 NEEDS-HOST.
 - Result: [`01-shared-git-proof-result.md`](../01-shared-git-proof-result.md).
   It is a conditional go for layout L3 (a protected store, symlinks
-  pinned by a root step) and a no-go for read-only file mounts in place,
+  pinned by a root step, every ancestor of a protected entry
+  self-bound, A31–A35) and a no-go for read-only file mounts in place,
   because the host's own `git config` silently detaches them.
   - Not enforceable by the filesystem: new nested repos, agent-created
     worktrees and submodules until pinned, dependencies of approved
