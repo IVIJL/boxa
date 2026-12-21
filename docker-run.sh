@@ -92,6 +92,9 @@ Agent-browser:
 MCP:
   boxa mcp <cmd> [args]          Manage MCP servers for boxa Containers
 
+Review (proposed, ADR 0040):
+  boxa review <cmd> [args]       Review changes proposed by Containers
+
 DNS:
   boxa dns-install [--local|--external]
                                    Configure host resolver for *.test (per-OS)
@@ -187,6 +190,9 @@ EOF
             ;;
         mcp)
             "$BOXA_DIR/scripts/mcp-cli.sh" --help
+            ;;
+        review)
+            "$BOXA_DIR/scripts/review.sh" --help
             ;;
         allow-for)
             cat <<'EOF'
@@ -461,7 +467,7 @@ EOF
     esac
 
     case "$command" in
-        agent-browser|mcp|allow-for|allow|mem|ssh|doctor|keep-awake|build|uninstall|ports|connect|dns-install|dns-status|dns-uninstall) ;;
+        agent-browser|mcp|review|allow-for|allow|mem|ssh|doctor|keep-awake|build|uninstall|ports|connect|dns-install|dns-status|dns-uninstall) ;;
         *) printf "\nRun 'boxa <command> --help' for details.\n" ;;
     esac
     exit 0
@@ -3905,6 +3911,13 @@ fi
 if [ "${1:-}" = t3 ]; then
     shift
     exec python3 -I "$BOXA_DIR/scripts/t3.py" "$@"
+fi
+# Host review of Protected changes (ADR 0040, issue 03). Host-only and inert:
+# nothing is created until the user runs one of its commands, and no
+# Container mounts its outbox yet. See docs/review.md.
+if [ "${1:-}" = review ]; then
+    shift
+    exec "$BOXA_DIR/scripts/review.sh" "$@"
 fi
 _boxa::sweep_invocation_resource_limits "$@"
 

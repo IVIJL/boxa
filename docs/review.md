@@ -1,0 +1,196 @@
+# Host review of proposed changes
+
+> **Status: proposed, not enabled.** This is the review flow of
+> [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md), built for
+> synthetic `file` targets only (issue 03). No Container mounts a review
+> outbox yet, and nothing runs until you start it. Real protected targets
+> such as Git configuration and profile files come in later issues.
+
+An agent in a **Container** proposes a change to a target the host policy
+names. The host notifies you. You open a local diff in a browser session
+that only a host command can authorize, then approve or reject exactly the
+version shown. Nothing changes until you approve. T3 is not involved.
+
+## Commands
+
+On the host:
+
+```
+boxa review serve [--port N] [--no-notify]   run the review service (foreground)
+boxa review list                             list pending proposals
+boxa review open [PROPOSAL_ID]               authorize a fresh browser session and open it
+boxa review channel PROJECT_PATH             create and print a Project's outbox directory
+boxa review check                            validate the policy and state location
+```
+
+Inside a Container:
+
+```
+boxa-review submit --target ID --new FILE (--base FILE | --base-sha256 HEX | --base-absent)
+                   [--scope SCOPE] [--note TEXT]
+boxa-review status REQUEST_ID
+```
+
+`submit` prints a request id. `status` prints what the host decided:
+`pending`, `applied`, `rejected`, `stale` or `superseded`, or `invalid` with
+a reason. A request that is `stale-base` was made against a version that is
+no longer active; the agent must look again and resubmit.
+
+## Policy
+
+`~/.config/boxa/review/policy.json`, owned by you, not group or world
+writable, never a symlink:
+
+```json
+{
+  "schema": "boxa.review.policy/1",
+  "projects": [
+    {
+      "key": "/home/me/Projekty/app",
+      "targets": [
+        {
+          "id": "fixture-note",
+          "kind": "file",
+          "path": "/home/me/review-fixture/note.conf",
+          "effect": "Replace the fixture note",
+          "scopes": ["project"],
+          "secret": false,
+          "max_bytes": 65536
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `key` is the **Project key**, the normalized absolute host path.
+- A request names only `id`. The path, the effect text, the allowed scopes
+  and the secret flag come from this file.
+- `scopes` lists what a proposal may ask for: `project`, `all-containers`,
+  `all-containers-and-host`. The first one is the default.
+- Kind `file` refuses profile, shell startup, Git configuration and `.git`
+  paths. It is for synthetic fixtures.
+
+## Where things live
+
+| Path | Content | Visible to a Container |
+| --- | --- | --- |
+| `~/.config/boxa/review/policy.json` | policy | no |
+| `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets | no |
+| `~/.local/state/boxa/review-inbox/<channel>/` | one Project's outbox and status files | yes, that Project's only (once mounted) |
+
+The channel name is derived from the Project key. The host takes the Project
+from the channel a request arrived in, never from the request. The service
+refuses to start when the state directory, the inbox or the policy overlaps a
+Project root, a profile directory (`~/.claude`, `~/.codex`, `~/.agents`) or
+another directory Boxa mounts into Containers.
+
+## What a request may contain
+
+Schema `boxa.review.request/1`: a request id, a target id, the base it was
+made against (SHA-256 or "absent"), the proposed bytes and an optional scope
+and note. At most 256 KiB, UTF-8 text content only, at most the target's
+`max_bytes`. Unknown keys, duplicate keys, host paths, Project keys and
+commands are refused. Symlinks, FIFOs and directories in the outbox are
+refused without being followed. The note is shown escaped and labelled as
+written by the agent. A refused request gets a reason code; it never gets
+content from the host.
+
+## Notifications and opening a diff
+
+One notification per new pending proposal. A repeated identical submission
+adds none. Three or more at once become one summary. The text names the
+effect, the target id and the Project. It never contains content, the
+agent's note or a credential.
+
+- **WSL2**: a Windows toast. A click opens the diff URL in the Windows
+  default browser. If that browser has no live review session, the page says
+  to run `boxa review open`.
+- **Linux**: `notify-send` with a default action. A click runs
+  `boxa review open <id>`, which authorizes a fresh session and opens the
+  diff.
+- **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
+  the notification cannot be clicked.
+
+When no notification can be clicked, `boxa review list` and
+`boxa review open` reach every pending proposal. Opening a page never
+approves anything. Pending proposals survive a restart of
+`boxa review serve`; after a restart it announces them once more.
+
+**Not verified here:** a real Windows toast, a real Linux notification click
+and a real browser launch. The host steps are in
+`.scratch/tmp/handoffs/host-test-03.md`.
+
+## The browser session
+
+- The server binds `127.0.0.1` on an ephemeral port and answers only
+  requests with `Host: 127.0.0.1:<port>`.
+- `boxa review open` writes the hash of a single-use secret into the state
+  directory and opens `http://127.0.0.1:<port>/auth/<secret>`. The secret is
+  valid for two minutes, once, and only for the running server instance. It
+  is never printed or logged.
+- Every page lives below a random root per server instance,
+  `/r/<16 hex>/`. The server answers the launch with a session cookie:
+  `HttpOnly`, `SameSite=Strict`, named after the server instance, with
+  `Path` set to that root. Sessions live in memory: idle 30 minutes, at most
+  8 hours, gone on restart.
+- Approve, reject and restore are POST only. Each needs an anti-forgery
+  token bound to the session, the proposal and the displayed digest, and
+  `Origin: http://127.0.0.1:<port>`.
+- Pages are server-rendered with every value escaped, no script and no
+  external resource, `Content-Security-Policy: default-src 'none'` with a
+  nonce for the one stylesheet, `Cache-Control: no-store` and
+  `X-Frame-Options: DENY`.
+
+The Agent-browser ([ADR 0010](adr/0010-agent-browser-host-broker-and-proxy.md))
+reaches host loopback. It still cannot decide: it runs as another OS user
+(on macOS inside a seatbelt profile) that cannot read the 0700 state
+directory, it never receives a launch URL, and it does not share the default
+browser's cookies. A T3 cookie or any other loopback cookie is ignored.
+
+Limits: browsers share cookies for `127.0.0.1` across ports. The root path
+keeps the browser from sending the review cookie to another local web app,
+unless that app is visited under the same random root. The launch URL
+appears briefly in the host process list of the browser launch. Containers
+run in their own PID namespace and do not see it.
+
+## Approval, conflicts and recovery
+
+Approval binds a digest over the proposal id, Project key, target,
+destination, scope, base and proposed bytes. The page shows that version.
+On approval the host checks the target still holds the base, writes the
+proposed bytes from its own snapshot to a temporary file in the same
+directory, fsyncs, checks again and renames it over the target. A changed
+target, a symlink in its place or a policy change applies nothing and marks
+the proposal `stale`; the agent must submit again.
+
+A journal records each activation. After a crash, `boxa review serve`
+removes a leftover temporary file and checks the target. If the rename
+happened, the record becomes `applied`. If not, the proposal stays pending
+and needs a new approval, or becomes `stale` if the target changed
+meanwhile. Rejection and no answer change nothing.
+
+## History and restore
+
+Decisions and the versions around each applied change are kept for 30 days,
+then deleted with their snapshots. **History** lists them. An applied
+change can be restored to the version before it. Restore shows a fresh diff,
+requires a confirmation tick and fails if the target changed after that
+diff.
+
+A change is **secret-bearing** when the policy marks its target `secret` or
+its content looks like a credential (private key block, `password =`,
+token prefixes, credentials in a URL). Its snapshots are deleted as soon as
+it is decided, history keeps only digests, notifications never show it, and
+the page explains that restore is unavailable. While it is pending, its
+diff is visible in the authorized session so that you can see what you
+approve.
+
+## Not done yet
+
+- No Container mounts an outbox. The final product needs
+  `-v ~/.local/state/boxa/review-inbox/<channel>:/run/boxa-review/outbox`
+  for each Project and `boxa-review` in the image.
+- `boxa review serve` does not start automatically.
+- Only kind `file`. Git configuration, profile files and scope fan-out are
+  later issues of ADR 0040.

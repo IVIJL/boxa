@@ -1,0 +1,151 @@
+"""The one seam between the review service and the desktop.
+
+:class:`Platform` has two operations: show a notification, and open a URL in
+the user's default browser. Tests replace it with a recorder; the real
+implementation below stays thin and mirrors the backend cascade of
+``scripts/deliver-allow-for-notification.sh`` (ADR 0009): WSL2 toast through
+``powershell.exe``, ``notify-send`` with a default action on Linux,
+``terminal-notifier`` or ``osascript`` on macOS.
+
+Click behavior:
+
+* **WSL2** — the toast's protocol launch opens the credential-free diff URL
+  in the Windows default browser. It shows the diff when that browser holds
+  a live review session; otherwise it says to run ``boxa review open``.
+* **Linux** — the default action runs ``boxa review open <id>`` on the host,
+  which authorizes a fresh session and opens the diff.
+* **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
+  cannot be clicked, the body names ``boxa review open``.
+
+Values reach PowerShell through environment variables, never through string
+interpolation. Not verified in this repository: see
+``.scratch/tmp/handoffs/host-test-03.md``.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import shutil
+import subprocess
+import sys
+from typing import Optional
+
+__all__ = ["Platform", "RealPlatform", "safe_review_url"]
+
+_URL_RE = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$")
+_WSL_APP_ID = "Boxa.AllowFor"  # provisioned by ensure-allow-for-host-state.sh
+
+
+def safe_review_url(url: str) -> bool:
+    """Only loopback review URLs with a plain path may leave the service."""
+    return bool(_URL_RE.match(url))
+
+
+class Platform:
+    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str]) -> bool:
+        raise NotImplementedError
+
+    def open_url(self, url: str) -> bool:
+        raise NotImplementedError
+
+
+def _is_wsl() -> bool:
+    try:
+        with open("/proc/version", encoding="utf-8", errors="replace") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
+def _detach(argv: list, env: Optional[dict] = None) -> bool:
+    try:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+        return True
+    except OSError:
+        return False
+
+
+_TOAST_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null
+$title  = [System.Security.SecurityElement]::Escape($env:BOXA_TOAST_TITLE)
+$launch = [System.Security.SecurityElement]::Escape($env:BOXA_TOAST_LAUNCH)
+$bodyXml = ""
+foreach ($p in ($env:BOXA_TOAST_BODY -split "`n", 2)) {
+    if ($p) { $bodyXml += "<text>" + [System.Security.SecurityElement]::Escape($p) + "</text>" }
+}
+$xml = "<toast activationType='protocol' launch='$launch' scenario='reminder'><visual><binding template='ToastGeneric'><text>$title</text>$bodyXml</binding></visual><actions><action content='Dismiss' arguments='dismiss' activationType='system'/></actions></toast>"
+$doc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]::new()
+$doc.LoadXml($xml)
+$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($doc)
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]::CreateToastNotifier($env:BOXA_TOAST_APPID).Show($toast)
+"""
+
+_OPEN_PS = "Start-Process -FilePath $env:BOXA_REVIEW_URL"
+
+
+class RealPlatform(Platform):
+    """Desktop backends. ``open_command`` is argv that opens one proposal."""
+
+    def __init__(self, open_command: list) -> None:
+        self.open_command = list(open_command)
+
+    def _ps(self, script: str, env_vars: dict) -> bool:
+        exe = shutil.which("powershell.exe")
+        if not exe:
+            return False
+        env = dict(os.environ, **env_vars)
+        env["WSLENV"] = ":".join(env_vars)
+        try:
+            # -EncodedCommand (UTF-16LE base64) like deliver-allow-for-notification.sh:
+            # no quoting survives the WSL argv -> Windows command line hop.
+            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+            proc = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return proc.returncode == 0
+
+    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str]) -> bool:
+        if not safe_review_url(url):
+            return False
+        hint = "Or run on the host: boxa review open"
+        if _is_wsl() and shutil.which("powershell.exe"):
+            return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
+                                        "BOXA_TOAST_BODY": f"{body}\n{hint}",
+                                        "BOXA_TOAST_LAUNCH": url})
+        if sys.platform == "darwin":
+            if shutil.which("terminal-notifier"):
+                return _detach(["terminal-notifier", "-title", title, "-message",
+                                f"{body}\n{hint}", "-open", url])
+            if shutil.which("osascript"):
+                script = ("on run argv\ndisplay notification (item 2 of argv) with title "
+                          "(item 1 of argv)\nend run")
+                return _detach(["osascript", "-e", script, title, f"{body} — {hint}"])
+            return False
+        if shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            open_argv = self.open_command + ([proposal_id] if proposal_id else [])
+            # The listener waits for the click detached; argv goes positionally,
+            # so nothing is interpolated into the shell text.
+            listener = ('a=$(notify-send -t 0 -a boxa -A "default=Open review" "$1" "$2" '
+                        '2>/dev/null); shift 2; [ "$a" = default ] && exec "$@"')
+            return _detach(["sh", "-c", listener, "sh", title, f"{body}\n{hint}"] + open_argv)
+        return False
+
+    def open_url(self, url: str) -> bool:
+        if not url.startswith("http://127.0.0.1:"):
+            return False
+        if _is_wsl() and shutil.which("powershell.exe"):
+            return self._ps(_OPEN_PS, {"BOXA_REVIEW_URL": url})
+        if sys.platform == "darwin":
+            return _detach(["open", url])
+        for opener in ("xdg-open", "gio"):
+            exe = shutil.which(opener)
+            if exe:
+                return _detach([exe, url] if opener == "xdg-open" else [exe, "open", url])
+        return False

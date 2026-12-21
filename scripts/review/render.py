@@ -1,0 +1,202 @@
+"""Server-rendered HTML for the review pages.
+
+Every dynamic value passes through :func:`html.escape`. There is no script
+at all; the single ``<style>`` element carries the per-response CSP nonce.
+Nothing loads from outside the page.
+"""
+
+from __future__ import annotations
+
+import difflib
+import os
+import time
+from html import escape
+from typing import Optional
+
+from .policy import SCOPE_TEXT
+
+__all__ = ["page", "unauthorized", "message", "index", "proposal", "history", "record",
+           "restore_page"]
+
+_CSS = """
+body{font:14px/1.45 system-ui,sans-serif;margin:0 auto;max-width:72rem;padding:1rem 1.5rem;color:#1b1f24}
+h1{font-size:1.3rem}h2{font-size:1.1rem;margin-top:1.6rem}
+table.meta td{padding:.15rem .8rem .15rem 0;vertical-align:top}
+table.meta td:first-child{color:#57606a;white-space:nowrap}
+pre.diff{background:#f6f8fa;border:1px solid #d0d7de;padding:.5rem 0;overflow:auto}
+pre.diff span{display:block;padding:0 .6rem;white-space:pre}
+.add{background:#dafbe1;color:#116329}.del{background:#ffebe9;color:#82071e}
+.hunk{color:#0550ae;background:#ddf4ff}.ctx{color:#1b1f24}.file{color:#57606a}
+.note{border-left:4px solid #d4a72c;background:#fff8c5;padding:.4rem .8rem;white-space:pre-wrap}
+.warn{border-left:4px solid #cf222e;background:#ffebe9;padding:.4rem .8rem}
+.ok{border-left:4px solid #1a7f37;background:#dafbe1;padding:.4rem .8rem}
+form{display:inline-block;margin-right:1rem}
+button{font:inherit;padding:.4rem 1rem;cursor:pointer}
+button.approve{background:#1a7f37;color:#fff;border:0}
+button.reject{background:#fff;color:#82071e;border:1px solid #82071e}
+ul.list li{margin:.3rem 0}code{font-size:.95em}
+"""
+
+
+def _ts(value: Optional[float]) -> str:
+    if not value:
+        return "-"
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value))
+
+
+def page(title: str, body: str, nonce: str) -> bytes:
+    return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"referrer\" content=\"no-referrer\">"
+            f"<title>{escape(title)}</title><style nonce=\"{escape(nonce)}\">{_CSS}</style>"
+            f"</head><body>{body}</body></html>").encode("utf-8")
+
+
+def unauthorized(nonce: str) -> bytes:
+    return page("Boxa review", (
+        "<h1>Boxa review</h1><p class=\"warn\">This browser has no review session.</p>"
+        "<p>Opening a link never approves anything. To review pending changes, run this in a "
+        "host terminal (not inside a Container):</p><pre>boxa review open</pre>"), nonce)
+
+
+def message(title: str, text: str, nonce: str, css: str = "warn") -> bytes:
+    return page(title, f"<h1>{escape(title)}</h1><p class=\"{css}\">{escape(text)}</p>"
+                       "<p><a href=\"/\">Back to pending changes</a></p>", nonce)
+
+
+def _diff(old: Optional[bytes], new: Optional[bytes], label: str) -> str:
+    a = (old or b"").decode("utf-8", "replace").splitlines()
+    b = (new or b"").decode("utf-8", "replace").splitlines()
+    lines = list(difflib.unified_diff(a, b, f"active: {label}" if old is not None else "(no file)",
+                                      f"proposed: {label}", lineterm="", n=3))
+    if not lines:
+        return "<p>No textual difference.</p>"
+    out = []
+    for line in lines:
+        if line.startswith(("+++", "---")):
+            cls = "file"
+        elif line.startswith("@@"):
+            cls = "hunk"
+        elif line.startswith("+"):
+            cls = "add"
+        elif line.startswith("-"):
+            cls = "del"
+        else:
+            cls = "ctx"
+        out.append(f"<span class=\"{cls}\">{escape(line) or ' '}</span>")
+    return "<pre class=\"diff\">" + "".join(out) + "</pre>"
+
+
+def _meta(rec: dict) -> str:
+    rows = [
+        ("Effect", rec["effect"]),
+        ("Target", f"{rec['target_id']} ({rec['target_kind']})"),
+        ("Destination", rec["destination"]),
+        ("Project", rec["project_key"]),
+        ("Scope", f"{rec['scope']}: {SCOPE_TEXT.get(rec['scope'], rec['scope'])}"),
+        ("Base", rec["base_sha256"] or "(no file)"),
+        ("Proposed", rec["new_sha256"]),
+        ("State", rec["state"]),
+        ("Received", _ts(rec.get("created_at"))),
+    ]
+    if rec.get("decided_at"):
+        rows.append(("Decided", _ts(rec["decided_at"])))
+    if rec.get("outcome"):
+        rows.append(("Outcome", rec["outcome"]))
+    return "<table class=\"meta\">" + "".join(
+        f"<tr><td>{escape(k)}</td><td>{escape(str(v))}</td></tr>" for k, v in rows) + "</table>"
+
+
+def _note(rec: dict) -> str:
+    if not rec.get("note"):
+        return ""
+    return ("<h2>Agent's note (untrusted, written by the agent)</h2>"
+            f"<div class=\"note\">{escape(rec['note'])}</div>")
+
+
+def index(pending: list, nonce: str) -> bytes:
+    if pending:
+        items = "".join(
+            f"<li><a href=\"/p/{escape(r['id'])}\">{escape(r['effect'])}</a> &mdash; "
+            f"<code>{escape(r['target_id'])}</code> in {escape(os.path.basename(r['project_key']))}"
+            f", received {escape(_ts(r.get('created_at')))}</li>" for r in pending)
+        body = f"<ul class=\"list\">{items}</ul>"
+    else:
+        body = "<p>No pending changes.</p>"
+    return page("Boxa review", "<h1>Pending changes</h1>" + body +
+                "<p><a href=\"/history\">Decision history (30 days)</a></p>", nonce)
+
+
+def proposal(rec: dict, old: Optional[bytes], new: Optional[bytes], csrf: str,
+             nonce: str) -> bytes:
+    parts = [f"<h1>{escape(rec['effect'])}</h1>", _meta(rec)]
+    if rec.get("secret"):
+        parts.append("<p class=\"warn\">Secret-bearing change: "
+                     f"{escape(rec.get('secret_reason') or '')}. It will not be kept in history, "
+                     "was not shown in any notification and cannot be restored later.</p>")
+    parts.append(_note(rec))
+    parts.append("<h2>Change</h2>")
+    parts.append(_diff(old, new, rec["target_id"]))
+    if rec["state"] == "pending":
+        hidden = (f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
+                  f"<input type=\"hidden\" name=\"digest\" value=\"{escape(rec['digest'])}\">"
+                  f"<input type=\"hidden\" name=\"scope\" value=\"{escape(rec['scope'])}\">")
+        action = f"/p/{escape(rec['id'])}/decide"
+        parts.append(
+            "<h2>Decision</h2><p>Approving applies exactly the version shown above, for the scope "
+            "shown above. If the target changes first, nothing is applied.</p>"
+            f"<form method=\"post\" action=\"{action}\">{hidden}"
+            "<input type=\"hidden\" name=\"action\" value=\"approve\">"
+            "<button class=\"approve\" type=\"submit\">Approve this version</button></form>"
+            f"<form method=\"post\" action=\"{action}\">{hidden}"
+            "<input type=\"hidden\" name=\"action\" value=\"reject\">"
+            "<button class=\"reject\" type=\"submit\">Reject</button></form>")
+    parts.append("<p><a href=\"/\">Back to pending changes</a></p>")
+    return page("Boxa review: " + rec["effect"], "".join(parts), nonce)
+
+
+def history(records: list, nonce: str) -> bytes:
+    if records:
+        items = "".join(
+            f"<li><a href=\"/h/{escape(r['id'])}\">{escape(_ts(r.get('decided_at')))}</a> "
+            f"{escape(r['state'])} &mdash; {escape(r['effect'])} &mdash; "
+            f"<code>{escape(r['target_id'])}</code>"
+            f"{' (secret-bearing, not stored)' if r.get('secret') else ''}</li>"
+            for r in sorted(records, key=lambda r: r.get("decided_at") or 0, reverse=True))
+        body = f"<ul class=\"list\">{items}</ul>"
+    else:
+        body = "<p>No decisions in the last 30 days.</p>"
+    return page("Boxa review history", "<h1>Decision history (30 days)</h1>" + body +
+                "<p><a href=\"/\">Back to pending changes</a></p>", nonce)
+
+
+def record(rec: dict, old: Optional[bytes], new: Optional[bytes], restore: dict,
+           nonce: str) -> bytes:
+    parts = [f"<h1>{escape(rec['effect'])}</h1>", _meta(rec), _note(rec)]
+    if rec.get("secret"):
+        parts.append("<p class=\"warn\">Content withheld: this change was classified as "
+                     f"secret-bearing ({escape(rec.get('secret_reason') or 'policy')}). History "
+                     "keeps only its digests.</p>")
+    elif old is not None or new is not None:
+        parts.append("<h2>Change</h2>" + _diff(old, new, rec["target_id"]))
+    if restore["available"]:
+        parts.append(f"<p><a href=\"/h/{escape(rec['id'])}/restore\">Restore the version before "
+                     "this change&hellip;</a></p>")
+    else:
+        parts.append(f"<p class=\"warn\">Restore unavailable: {escape(restore['reason'])}</p>")
+    parts.append("<p><a href=\"/history\">Back to history</a></p>")
+    return page("Boxa review record", "".join(parts), nonce)
+
+
+def restore_page(view: dict, csrf: str, nonce: str) -> bytes:
+    rec = view["record"]
+    parts = [f"<h1>Restore {escape(rec['target_id'])}</h1>", _meta(rec),
+             "<h2>What restore would change now</h2>",
+             _diff(view["current"], view["restore"], rec["target_id"]),
+             f"<form method=\"post\" action=\"/h/{escape(rec['id'])}/restore\">"
+             f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
+             f"<input type=\"hidden\" name=\"digest\" value=\"{escape(view['digest'])}\">"
+             "<p><label><input type=\"checkbox\" name=\"confirm\" value=\"restore\" required> "
+             "I confirm restoring this version for the scope shown above.</label></p>"
+             "<button class=\"approve\" type=\"submit\">Restore</button></form>",
+             "<p><a href=\"/history\">Back to history</a></p>"]
+    return page("Boxa review restore", "".join(parts), nonce)

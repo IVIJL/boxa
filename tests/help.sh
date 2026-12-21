@@ -42,7 +42,7 @@ assert_contains() {
     fi
 }
 
-for command in agent-browser mcp allow-for mem forge doctor keep-awake build ports connect; do
+for command in agent-browser mcp review allow-for mem forge doctor keep-awake build ports connect; do
     direct_help="$(run_boxa "$command" --help)"
     help_command="$(run_boxa help "$command")"
     assert_eq "$command help forms match" "$help_command" "$direct_help"
