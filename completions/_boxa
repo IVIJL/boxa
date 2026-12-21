@@ -48,6 +48,7 @@ _boxa() {
                 'agent-browser:Control Host agent Chrome (start/stop/status/open/paste/allow-for/allow/deny/blocked)'
                 'cursor:Open Cursor attached to running boxa'
                 'code:Open VS Code attached to running boxa'
+                't3:Open T3 Code inside a Project'
                 'clip:Grab clipboard image for container use'
                 'ssh-config:Manage boxa SSH config'
                 'sync-skills:Sync host skills to all running containers'
@@ -59,6 +60,25 @@ _boxa() {
             ;;
         args)
             case $words[2] in
+                t3)
+                    if (( CURRENT == 3 )); then
+                        local -a t3_actions
+                        t3_actions=('install:Prepare T3 and install a desktop launcher'
+                                    '--web:Open the shared T3 web client'
+                                    '--lab:Open the separate T3 host Lab'
+                                    '--stop-lab:Stop the T3 host Lab'
+                                    '--pick:Choose a WSL Project on Windows'
+                                    '--stop-web:Stop only the shared web client'
+                                    '--pair:Print a private launch link'
+                                    '--json:Print address information')
+                        _describe 'T3 actions' t3_actions
+                        _files -/
+                    elif [[ $words[3] == install ]]; then
+                        _values 'installer flags' '--lab' '--no-shortcut' '--help'
+                    else
+                        _values 'output flags' '--pair' '--json'
+                    fi
+                    ;;
                 stop)
                     if (( CURRENT == 3 )); then
                         _boxa_containers

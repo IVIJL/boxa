@@ -94,6 +94,17 @@ the host agent socket is forwarded. The full per-feature reference lives in
 
 ## Editor support
 
+On x86-64 WSL2 or Linux, run `boxa t3 install` once. Open **Boxa T3** from
+Start or the Linux application menu, or run `boxa t3 --web` for one web tab
+with a Project picker. Start a new Container through T3 to get the runtime
+and persistent history mounts. See [T3 Code in Boxa](docs/t3.md) for details.
+
+For the opt-in host Lab, use `boxa t3 install --lab` and `boxa t3 --lab`.
+**Use trusted Projects only. An agent in a Boxa can run code on the host
+through Git.** T3 and Git run on the host. A web send wakes the registered
+Project Container. Review the [Lab trust boundary](docs/adr/0039-t3-host-lab.md)
+before use.
+
 | Editor | Status |
 |--------|--------|
 | VS Code | Supported |

@@ -1,6 +1,6 @@
 ---
 name: boxa
-description: Boxa dev environment guide — invoke when the user mentions the boxa CLI, boxa Containers, MCP catalog or MCP activation, trusted MCP execution, the SSH gate, Forge gate, dev URLs (*.test, *.sslip.io), Allow-for windows, the Allowlist, Agent-browser session lifecycle, ports, mkcert HTTPS, Container identity, Jobs and the boxa-job CLI (external Codex CLI runs, commands that must outlive a shell or agent session), or anything about why network/host behaviour differs from a plain shell.
+description: Boxa dev environment guide — use before creating or cleaning up Git worktrees or managing Docker Compose in Boxa. Worktrees share Docker. Use the main checkout for Compose and remove only your own completed, clean, unused worktrees. Also invoke when the user mentions the boxa CLI, boxa Containers, MCP catalog or MCP activation, trusted MCP execution, the SSH gate, Forge gate, dev URLs (*.test, *.sslip.io), Allow-for windows, the Allowlist, Agent-browser session lifecycle, ports, mkcert HTTPS, Container identity, Jobs and the boxa-job CLI (external Codex CLI runs, commands that must outlive a shell or agent session), or anything about why network/host behaviour differs from a plain shell.
 user-invocable: false
 ---
 
@@ -18,6 +18,13 @@ test -f /etc/boxa/identity.json && jq -r .project /etc/boxa/identity.json
 - Non-empty (a project name) → you are inside a boxa **Container** for that **Project**. See § Inside container.
 
 The file is the canonical **Container identity** (CONTEXT.md § Project / container, ADR 0011). Its mere presence is the deterministic signal.
+
+## Git worktrees and Docker Compose
+
+- Prefer the selected checkout. Before switching branches or creating a worktree, check `git worktree list --porcelain` and local changes. Use a separate tree only when parallel work or a different branch needs it. Keep new trees inside the mounted Project in an ignored directory. Record the path, branch and purpose of each tree you create. Existing trees belong to someone else unless ownership is clear.
+- All checkouts in one Boxa share the inner Docker daemon. By default manage the shared stack only from the main checkout. A linked checkout can target the same Compose project, ports, networks, volumes and database. Do not run `dc`, `docker compose` or scripts that change the stack or shared data from a linked checkout. Run isolated tests there. A second stack requires explicit approval and a distinct project name, container names, ports, networks, volumes, bind mounts and database. Tear down only that stack when finished. Never use volume deletion or Docker prune as worktree cleanup.
+- Before finishing, recheck the worktree list and branch from the main checkout. Remove only a temporary linked tree created for this task, after its result is preserved on a branch and no thread, job, editor or service uses it. Check `git -C "$tree" status --porcelain --untracked-files=all --ignored`. Any output, failed check, lock, detached HEAD, unfinished operation, uncertain ownership or unsaved work means keep it. Never commit, push or delete a branch just to clean up.
+- From the main checkout run `git worktree remove -- "$tree"` without force, then verify the list. Never delete the directory by hand or prune other worktrees. Report any retained tree with its path, branch and reason.
 
 ## Inside container
 

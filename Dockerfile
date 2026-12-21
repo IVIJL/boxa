@@ -447,6 +447,7 @@ COPY scripts/agent-browser-cdp-bridge.sh /usr/local/bin/agent-browser
 # guards on /etc/boxa/identity.json so the same managed-settings
 # fragments are inert if ever read on host.
 COPY scripts/hooks/boxa-identity-context.sh /usr/local/bin/
+LABEL io.boxa.agent-context="shared-v1"
 COPY managed-settings/claude-code/50-boxa-identity.json \
      /etc/claude-code/managed-settings.d/50-boxa-identity.json
 COPY managed-settings/codex/managed_config.toml \

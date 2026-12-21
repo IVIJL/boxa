@@ -130,6 +130,16 @@ if [ "$UNINSTALL" = true ]; then
     # UAC decline (or any partial failure) doesn't abort the rest of the
     # uninstall flow; users can re-run `boxa dns-uninstall` standalone.
     SCRIPT_PARENT="$(cd "$(dirname "$0")" && pwd)"
+    # T3 is optional. A stale PID or unavailable desktop must not prevent
+    # the remaining uninstall steps. Clean launchers before removing Boxa.
+    t3_stopped=false
+    if [ -f "$SCRIPT_PARENT/scripts/t3_install.py" ]; then
+        if python3 -I "$SCRIPT_PARENT/scripts/t3_install.py" --uninstall; then
+            t3_stopped=true
+        else
+            echo "Warning: incomplete T3 cleanup. Check the messages above." >&2
+        fi
+    fi
     if [ -x "$SCRIPT_PARENT/scripts/dns-install.sh" ]; then
         echo ""
         echo "Removing host DNS resolver configuration..."
@@ -179,6 +189,17 @@ if [ "$UNINSTALL" = true ]; then
     fi
 
     remove_all_boxa_containers
+    # A stopped Container can still have /opt/t3 bound to a cached release.
+    # Removal above is best effort. Verify it before touching any release.
+    if [ "$t3_stopped" = true ]; then
+        if remaining=$(docker ps -a --format '{{.Names}}' 2>/dev/null) &&
+                ! grep -Eq "$BOXA_CONTAINER_PATTERN" <<< "$remaining"; then
+            python3 -I "$SCRIPT_PARENT/scripts/t3_install.py" --clean-cache ||
+                echo "Warning: incomplete T3 cache cleanup." >&2
+        else
+            echo "Warning: keeping T3 cache. Container removal was not confirmed." >&2
+        fi
+    fi
     remove_all_boxa_volumes
     prune_build_artifacts
 

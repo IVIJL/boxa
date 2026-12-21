@@ -14,7 +14,14 @@ cp "$SCRIPT_DIR/../docker-run.sh" "$TEST_BOXA_DIR/docker-run.sh"
 cp -R "$SCRIPT_DIR/../lib" "$TEST_BOXA_DIR/lib"
 cp -R "$SCRIPT_DIR/../config" "$TEST_BOXA_DIR/config"
 cp -R "$SCRIPT_DIR/../scripts/mcp" "$TEST_BOXA_DIR/scripts/mcp"
+mkdir -p "$TEST_BOXA_DIR/scripts/hooks"
+cp "$SCRIPT_DIR/../scripts/hooks/boxa-identity-context.sh" "$TEST_BOXA_DIR/scripts/hooks/"
 cp "$SCRIPT_DIR/../scripts/shutdown-inner-containers.sh" "$TEST_BOXA_DIR/scripts/"
+
+# The Docker fixture below starts with no Traefik. Match its empty network
+# even on a developer host already running Boxa on loopback ports 80/443.
+printf '#!/bin/sh\nexit 0\n' > "$_TMPROOT/bin/ss"
+chmod +x "$_TMPROOT/bin/ss"
 
 cat > "$_TMPROOT/bin/docker" <<'STUB'
 #!/bin/bash
@@ -208,9 +215,24 @@ mkdir -p "$up_project"
 up_output="$(run_boxa "$up_project" 2>&1)"
 up_rc=$?
 assert_eq "fresh Container start exits successfully" "0" "$up_rc"
+assert_contains "legacy image gets a read-only SessionStart reader" \
+    "$TEST_BOXA_DIR/scripts/hooks/boxa-identity-context.sh:/usr/local/bin/boxa-identity-context.sh:ro" \
+    "$(cat "$BOXA_STOP_TEST_DOCKER_LOG")"
 if [ "$up_rc" -ne 0 ]; then
     printf '%s\n' "$up_output"
 fi
+
+reader="$TEST_BOXA_DIR/scripts/hooks/boxa-identity-context.sh"
+mv "$reader" "$reader.bak"
+fallback_output="$(run_boxa "$up_project" 2>&1)"
+assert_eq "missing reader keeps image defaults" 0 "$?"
+assert_contains "legacy fallback is visible" "SessionStart reader missing" "$fallback_output"
+ln -s "$reader.bak" "$reader"
+redirect_output="$(run_boxa "$up_project" 2>&1)"
+assert_eq "redirected reader fails closed" 1 "$?"
+assert_contains "redirected reader rejected" "Cannot verify" "$redirect_output"
+unlink "$reader"
+mv "$reader.bak" "$reader"
 
 reset_case
 export BOXA_STOP_TEST_RUNNING_ATTACH=true
@@ -371,6 +393,8 @@ assert_contains "interactive clean reports removed data" \
     "Stopped + data removed:boxa-alpha" "$interactive_clean_output"
 assert_eq "interactive clean removes project volumes" true \
     "$([ "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")" -gt 0 ] && printf true || printf false)"
+assert_eq "interactive clean removes the Project T3 volume" "1" \
+    "$(line_count '^volume rm boxa-alpha-t3$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "interactive clean removes route YAMLs" missing \
     "$([ -f "$interactive_route" ] && printf present || printf missing)"
 assert_eq "interactive clean removes HTTPS route artifacts" missing \

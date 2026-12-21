@@ -1,0 +1,126 @@
+# ADR 0039 — Opt-in host T3 Lab and project wake on web send
+
+- **Status:** proposed
+- **Date** 2026-12-21
+- **Related** ADR 0002, 0003, 0004, 0005, 0010, 0014, 0017, 0021, 0025, 0028, 0035, 0036
+
+## Context
+
+The original T3 server runs in each Project Container. A single host
+server can keep history available while Containers are stopped and use
+the host's Git setup. A provider process can be started for discovery
+before a user sends a message. Using process startup as the wake signal
+would also start inactive Projects and their opted-in Compose projects.
+
+## Proposed decision
+
+Keep the host Lab explicit and separate from the existing launcher.
+Use a private, version-pinned client with a checked import map. Verify the
+upstream HTML and ChatView digests and each replacement point. Abort the
+installation on a mismatch. Review the upstream send path on every upgrade.
+
+The Lab web origin may ask the picker origin to prepare a registered
+Project. The bridge checks its direct parent and origin. Only the picker
+origin holds the picker session. The picker requires its exact loopback
+Host, Origin, JSON content type and session. The wake body contains a T3
+environment ID, T3 project ID, provider instance ID and bounded model slug.
+It has no path,
+command, prompt, attachment, provider config or host execution switch.
+
+The picker accepts its launcher session or a full local T3 browser session
+for this Lab. Rotate the independent launcher session on each picker start.
+Revoking T3 access alone does not revoke that session while the picker runs.
+On a missing or stale launcher login, the picker checks the
+environment ID and then verifies only the matching loopback session cookie
+against the fixed T3 session endpoint over the same connection. Require the
+full grant issued by the pinned launcher. A restricted client, a bearer token
+or an unauthenticated localhost request cannot use this path. Verify every
+fallback request before dispatch. Never persist the cookie or return a picker
+credential through this path. Keep the existing origin and header checks.
+
+Intersect the canonical Project keys from the stored routes, T3 database
+and host catalog. Require a matching enabled project override, disabled
+global instance, expected driver and fixed wrapper path. Reject manual
+and automatic mounts overlapping the active host launcher, trusted bin
+directories, installed copy, runtime cache or Lab and launcher state.
+Reuse Boxa naming, startup, mount and Container identity checks. Run the
+standard in-Container Agent launch wrappers as node. No new firewall rule,
+host Docker socket mount, shared config file or credential is needed.
+Only a previously enabled per-Project Compose preference starts services.
+Use one path-scoped registration and attachment delivery mechanism for
+all Projects. Disable unscoped legacy instances and preserve archived
+threads. Additional launcher checkouts belong in the host-only
+`protectedCheckouts` list. On startup timeout or Ctrl-C, terminate the
+launcher's process group before releasing its lock. A Docker daemon may
+still finish work it already accepted. Reinspect the Container on the
+next attempt.
+
+Serialize startup against registration and manual controls. Keep the read
+polling budget separate. A send waits up to two seconds for other mutations.
+Allow the active web client to request a read-only catalog check for running
+Containers with one short-lived session. It carries no draft or selection.
+When the picker opens an existing Project and starts its Container,
+invalidate both cached provider checks even if Docker reused the same ID.
+On send, refresh only the chosen provider after startup, replacement or
+a discovery miss.
+Verify the chosen model against the actual provider catalog.
+Confirm the current Container ID before returning. Reuse a recent check
+for up to 60 seconds for the same provider, model and Container. The normal T3
+composer retains responsibility for authorizing and sending the message.
+Abort when the route, draft, permissions or selected model change while
+waiting. Do not retry sends or fall back to a host provider on error.
+
+Store defaults in the host's private Lab directory as an elective step
+under ADR 0017. Seed T3's own visual preferences in each browser. Keep
+server and import defaults Supervised. Resolve the individual web send's
+mode after T3 resolves the effective provider. Apply Full access only to
+registered Boxa routes for the local environment and Project. Default
+offerHost to false on new installations. Keep HOST
+and mixed sends Supervised even when switching from a Full access draft.
+Native policies can impose stricter limits. The web default cannot police
+other authenticated clients, the host terminal or direct API access.
+Save any prior global fallback selection outside the active T3 settings.
+Automatic fallback can cross both a Project and a HOST boundary.
+
+In the Lab process tree, set Git's hooks path to /dev/null, disable
+fsmonitor and automatic submodule recursion, and prohibit the ext
+transport. Build the child PATH from host tool directories. Under ADRs
+0003 and 0025 a writable checkout must not be trusted as a source of
+host hooks. A trusted host Git invocation over that checkout is still a
+separate trust decision. Keep host push and merge for trusted Projects only.
+Warn in the picker that a Boxa agent can run host code through Git.
+Examples include filters, textconv, SSH commands, credential helpers,
+custom merge drivers and signing programs (`gpg.program`). Even without
+running a helper, `core.worktree` can redirect Git writes outside the
+Project when a user discards changes. Shared profile settings and host
+scripts can also run code outside the Container. Host Git can skip
+commit checks formerly enforced by hooks. The original Container-hosted
+T3 remains available for a narrower trust boundary.
+
+Worktree inspection accepts a catalog ID through the authenticated picker
+only. Verify the running Container by its ID, mount and identity. Run a
+fixed reader as node inside that Container. Keep repository filters and
+filesystem walks off the host. Never treat a path returned by Git as a host
+target. The picker exposes no worktree removal or Compose action for a
+linked checkout. Session instructions cover cleanup of owned worktrees.
+
+## Consequences and review boundaries
+
+- This is a trusted host application. T3, Git, host-side project scripts,
+  shared agent profiles and optional host providers have host capabilities.
+  Keep the launcher and its state outside agent-writable workspaces. The
+  picker and the host T3 origin belong to one local user. A compromised
+  application on either trusted origin is outside this isolation boundary.
+- A web send is an application event. It does not prove a human gesture.
+  Opening the picker explicitly may still launch a Container. Other clients,
+  background automations and multi-model dispatch need manual startup.
+- The view reports sleep only for registered providers when the picker
+  confirms a stopped Project. Provider settings and diagnostics retain
+  native failures. Disabling providers removed the Codex model catalog in
+  testing and could change provider selection.
+- The browser and Docker state can change after the final check. Routing
+  revalidates the Container when launching the Agent. A stop can fail a
+  turn. A failed preparation can leave a newly started Container running.
+- Test browser behavior and review the private client changes and shared
+  host boundary before enabling wider deployment. The original Container
+  launcher remains available with its own database.

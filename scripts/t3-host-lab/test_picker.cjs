@@ -1,0 +1,147 @@
+"use strict";
+// Pure DOM fixtures. No browser, network, Docker or model usage.
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const read = file => fs.readFileSync(path.join(__dirname,file),"utf8");
+const app = "http://127.0.0.1:39830";
+const picker = "http://127.0.0.1:39831";
+
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.style = {};
+    this.dataset = {};
+    this.value = "";
+  }
+  setAttribute(name,val) { this[name]=val; }
+  append(...x) { this.children.push(...x); }
+  replaceChildren(...x) { this.children=x; }
+  focus() {}
+  showModal() { this.open=true; }
+  close() { this.open=false; this.onclose?.(); }
+  remove() { this.removed=true; }
+}
+const createElement = tag => new Element(tag);
+async function test() {
+  const html = read("picker.html");
+  const elements = new Map(Array.from(html.matchAll(/<(\w+)[^>]*?\sid="([^"]+)"/g),
+    ([,tag,id]) => [id,createElement(tag)]));
+  const tabs = Array.from(html.matchAll(/data-filter="(\w+)"/g),
+    ([,filter]) => ({dataset:{filter},setAttribute(){}}));
+  const storage = new Map();
+  const calls = [];
+  let dest;
+  const context = {
+    URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
+    document:{getElementById:id=>elements.get(id),createElement,
+      createElementNS:(_,tag)=>createElement(tag),querySelectorAll:()=>tabs},
+    fetch:async (url,params) => {
+      const body = JSON.parse(params.body);
+      calls.push({url,body});
+      assert.equal(params.credentials,"same-origin");
+      if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
+      return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
+        url==="/worktrees"?{items:[
+          {main:true,branch:"main",state:"clean"},
+          {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
+        ],more:0}:url==="/projects"?{docker:true,projects:[
+          {name:"signage",path:"/test/signage",id:"a",running:true,added:true,compose:"compose.yaml",stack:"on"},
+          {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
+        ],unmanaged:0}:url==="/control" && !body.confirm && !["start","up"].includes(body.action)?
+        {confirm:"ticket",items:[{name:"signage",path:"/test/signage",working:true}]}:
+        {environment:"env",thread:"thread",stopped:1}};
+    }
+  };
+  context.window = {};
+  context.window.parent = context.window;
+  await vm.runInNewContext(read("picker.js"),{...context});
+  assert.equal(dest,app+"/pair#token=sample");
+  assert.ok(!JSON.stringify([...storage]).includes("sample"));
+  let message;
+  context.window.parent = {postMessage:(data,origin)=>{assert.equal(origin,app);message=data;}};
+  context.location.hash = "";
+  await vm.runInNewContext(read("picker.js"),{...context});
+  const rows=elements.get("list"), query=elements.get("query");
+  assert.ok(elements.get("picker").open);
+  assert.equal(rows.children.length,2);
+  storage.delete("boxa.lab.session");
+  await elements.get("reload").onclick();
+  assert.equal(rows.children.length,2);
+  storage.set("boxa.lab.session","updated");
+  const tree = root => [root,...root.children.flatMap(tree)];
+  const button = label => tree(rows).find(x=>x.tag==="button" && x.textContent===label);
+  rows.children[0].children[1].onclick();
+  assert.ok(button("Restartovat") && button("Zastavit Boxu"));
+  assert.equal(calls.some(c=>c.url==="/worktrees"),false);
+  await button("Zobrazit").onclick();
+  assert.deepEqual(calls.at(-1),{url:"/worktrees",body:{id:"a"}});
+  const texts = ()=>tree(rows).map(x=>x.textContent);
+  assert.ok(texts().includes("feat/<test>"));
+  assert.ok(texts().includes("Změny · Ignorované soubory"));
+  assert.ok(texts().includes("junk/wt · 14 MiB"));
+  assert.ok(button("Obnovit"));
+  const toggle=tree(rows).find(x=>x.type==="checkbox");
+  toggle.checked=true;
+  await toggle.onchange();
+  assert.deepEqual(calls.at(-2),{url:"/auto",body:{id:"a",enabled:true}});
+  await button("Up").onclick();
+  assert.deepEqual(calls.at(-2),{url:"/control",body:{action:"up",id:"a"}});
+  const confirm = async (target,answer) => {
+    const request = target.onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(elements.get("confirm").open);
+    assert.match(elements.get("targets").children[0].children.at(-1).textContent,/úloha/);
+    elements.get(answer).onclick();
+    await request;
+  };
+  await confirm(button("Stop"),"accept");
+  assert.deepEqual(calls.at(-2).body,{action:"stackStop",id:"a",confirm:"ticket"});
+  await confirm(button("Restartovat"),"accept");
+  assert.deepEqual(calls.at(-2).body,{action:"restart",id:"a",confirm:"ticket"});
+  await confirm(button("Zastavit Boxu"),"cancel");
+  assert.deepEqual(calls.at(-2).body,{action:"stop",id:"a"});
+  await confirm(elements.get("stopAll"),"accept");
+  assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket"});
+  rows.children[1].children[1].onclick();
+  assert.ok(!button("Zobrazit") && !button("Obnovit") && !texts().includes("feat/<test>"));
+  await button("Spustit Boxu").onclick();
+  assert.deepEqual(calls.at(-2).body,{action:"start",id:"b"});
+  assert.equal(message,undefined,"controls must not switch threads");
+  tabs.find(t=>t.dataset.filter==="added").onclick();
+  assert.equal(rows.children.length,1);
+  tabs.find(t=>t.dataset.filter==="all").onclick();
+  query.value="FUTURE";
+  query.oninput();
+  assert.equal(rows.children.length,1);
+  const row=rows.children[0].children[0];
+  assert.equal(row.children.at(-1).textContent,"Přidat");
+  await row.onclick();
+  assert.deepEqual(calls.at(-1),{url:"/open",body:{id:"b"}});
+  assert.equal(message.thread,"thread");
+
+  const handlers = {};
+  const body = new Element("body");
+  const area={parentElement:{querySelector:()=>area.button},before:button=>area.button=button};
+  const sidebar={closest:()=>({parentElement:area})};
+  const location={origin:app,pathname:"/",assign:url=>dest=url};
+  vm.runInNewContext(read("boxa-lab.js"),{
+    location, window:{addEventListener:(name,fn)=>handlers[name]=fn,removeEventListener(){}},
+    MutationObserver: class {observe() {}}, document:{body,createElement,querySelectorAll:()=>[sidebar]}
+  });
+  area.button.onclick();
+  const dialog=body.children[0], frame=dialog.children[0];
+  assert.equal(frame.src,picker+"/");
+  frame.contentWindow={};
+  handlers.message({origin:app,source:frame.contentWindow,data:message});
+  handlers.message({origin:picker,source:{},data:message});
+  assert.ok(dialog.open);
+  handlers.message({origin:picker,source:frame.contentWindow,data:message});
+  assert.ok(dialog.removed);
+  assert.equal(dest, "/env/thread");
+  console.log("Launch, catalog, sidebar, controls, confirmation, cancel, session and origin checks OK");
+}
+test().catch(error=>{console.error(error);process.exitCode=1;});

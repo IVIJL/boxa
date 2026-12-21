@@ -1,0 +1,285 @@
+#!/usr/bin/python3 -I
+"""Experimental WSL T3 server with selectable Boxa projects and explicit native providers."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import socket
+import subprocess as sp
+import sys
+import time
+import hashlib
+import shutil
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import t3
+
+sys.path.insert(0, str(HERE))
+import routing
+import preferences
+from routing import ROOTS, LAB, DATA, ATTACH, PID
+
+PORT = 39830
+WEB = f"http://127.0.0.1:{PORT}"
+
+
+def container(root):
+    import projects
+    return projects.regular_container(root)
+
+
+def agent(target, kind, args):
+    cwd = Path.cwd()
+    workspace = max((k for k, path in ROOTS.items() if cwd.is_relative_to(path)),
+                    key=lambda key: len(ROOTS[key].parts), default=None)
+    if target == "auto" and kind == "terminal" and workspace:
+        target = workspace
+    elif (target, kind) not in routing.INSTANCES:
+        raise ValueError("Invalid launcher or terminal outside the lab")
+    if workspace is None and cwd not in (LAB, DATA, DATA / "userdata", Path.home(), Path("/")):
+        raise RuntimeError("Unregistered lab checkout")
+    if target == "host":
+        if not preferences.load()["offerHost"]:
+            raise RuntimeError("Host providers disabled in Lab preferences")
+        binary = routing.host_binary(kind)
+        if kind == "codex":
+            os.environ["PATH"] = str(binary.parent) + os.pathsep + os.environ["PATH"]
+        os.execv(binary, [str(binary), *args])
+    # Codex can start in the server directory before a thread exists.
+    # Select by provider instance. Cwd only preserves a valid subdirectory.
+    root = ROOTS[target]
+    cid = container(root)
+    if workspace != target:
+        cwd = root
+    argv = ["docker", "exec", "-i", "-u", "node", "-w", str(cwd)]
+    if kind == "terminal" and os.isatty(0):
+        argv.append("-t")
+    # Keep provider origin labels when explicitly supplied by stock T3.
+    for key in ("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CLAUDE_CODE_ENTRYPOINT", "TERM", "COLORTERM"):
+        if key in os.environ:
+            argv += ["-e", key]
+    binary = "/bin/bash" if kind == "terminal" else "/home/node/.local/bin/" + kind
+    if (kind == "codex" and args[:1] == ["exec"] and "--output-schema" in args
+            and any(s.startswith("/tmp/t3code-codex-") for s in args)):
+        import codex_text
+        sys.exit(codex_text.generate(argv, cid, args, PID.read_text().strip()))
+    os.execvp("docker", [*argv, cid, binary, *args])
+
+
+def environment_id():
+    path = DATA / "userdata/environment-id"
+    return path.read_text().strip() if path.is_file() else ""
+
+
+def ready():
+    identity = environment_id()
+    return bool(identity and t3.matches(PORT, identity))
+
+
+def wrappers():
+    launchers = LAB / "bin"
+    launchers.mkdir(exist_ok=True)
+    for (target, kind), name in {**routing.INSTANCES, ("auto", "terminal"): "terminal"}.items():
+        file = launchers / name
+        command = shlex.join(["/usr/bin/python3", "-I", str(HERE / "launch.py"), "--exec", target, kind])
+        script = '#!/bin/sh\nexec ' + command + ' "$@"\n'
+        if not file.is_symlink() and file.is_file() and file.read_text() == script and os.access(file, os.X_OK):
+            continue
+        with tempfile.NamedTemporaryFile(mode="w", dir=launchers, delete=False) as out:
+            out.write(script)
+        tmp = Path(out.name)
+        tmp.chmod(0o700)
+        tmp.replace(file)
+
+
+def setup(*, running):
+    if any(p.resolve() != p for p in (DATA, ATTACH, LAB)):
+        raise RuntimeError("Refusing redirected lab paths")
+    if running:
+        return
+    routing.reload_routes()
+    ids = routing.project_ids() if routing.DB.is_file() else {}
+    ATTACH.mkdir(parents=True, exist_ok=True)
+    wrappers()
+    config = DATA / "userdata/settings.json"
+    settings = json.loads(config.read_text()) if config.exists() else t3.settings("Boxa Lab · WSL")
+    # Global fallback can silently cross project or HOST boundaries. Retain the
+    # last user choice separately so it is recoverable without enabling it.
+    if settings.get("fallbackModelSelection") is not None:
+        with tempfile.NamedTemporaryFile(mode="w", dir=LAB, delete=False) as out:
+            json.dump(settings["fallbackModelSelection"], out)
+        Path(out.name).replace(LAB / "previous-fallback.json")
+        print("Global model fallback disabled. Previous choice saved in previous-fallback.json.", file=sys.stderr)
+    tmp = config.with_suffix(".lab.tmp")
+    tmp.write_text(json.dumps(routing.configure(settings, ids), indent=2) + "\n")
+    tmp.replace(config)
+
+
+def private_runtime():
+    source = t3.runtime((t3.VERSION, t3.SHA256))
+    html = (source / "client/index.html").read_bytes()
+    if hashlib.sha256(html).hexdigest() != "3a391f2ed19a3661b8813a950f12fe1d08369dd0c2876099ef37c080f7a25f75":
+        raise RuntimeError("Check the sidebar hook for this T3 version")
+    dest = LAB / ("runtime-" + t3.VERSION)
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=LAB) as tmp:
+            shutil.copytree(source, Path(tmp) / "dist", symlinks=True).rename(dest)
+    import web_hooks
+    for rel, content in web_hooks.build(source / "client", html, preferences.load(install=True)):
+        path = dest / "client" / rel
+        if not path.exists() or path.read_bytes() != content:
+            tmp = path.with_suffix(".lab.tmp")
+            tmp.write_bytes(content)
+            tmp.replace(path)
+    return dest / "t3"
+
+
+def check_install():
+    import web_hooks
+    routing.node()
+    root = LAB / ("runtime-" + t3.VERSION)
+    if not (root/"t3").is_file() or not preferences.FILE.exists():
+        raise RuntimeError("Missing Lab runtime or preferences")
+    client = t3.CACHE/t3.VERSION/"client"
+    for rel, content in web_hooks.build(client,(client/"index.html").read_bytes(),preferences.load()):
+        if (root/"client"/rel).read_bytes() != content:
+            raise RuntimeError("Lab assets need refreshing")
+
+
+def start(binary):
+    running = ready()
+    if not running:
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", PORT))
+    setup(running=running)
+    if running:
+        return
+    env = {**routing.trusted_environment(), "T3CODE_TERMINAL_SHELL": str(LAB / "bin/terminal"),
+           "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD": "false"}
+    with (LAB / "server.log").open("ab") as log:
+        proc = sp.Popen([binary, "--base-dir", DATA, "--host", "127.0.0.1", "--port", str(PORT),
+                         "--no-browser"],
+                        cwd=LAB, stdin=sp.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=True)
+    PID.write_text(str(proc.pid))
+    for _ in range(120):
+        if ready():
+            return
+        if proc.poll() is not None:
+            break
+        time.sleep(0.25)
+    raise RuntimeError(f"T3 lab did not start. Private log in {LAB}/server.log")
+
+
+def open_picker(url):
+    return t3.open_url(url,lab=True)
+
+
+def stop():
+    def finished():
+        PID.unlink(missing_ok=True)
+        (LAB / "picker.session").unlink(missing_ok=True)
+        t3.clean_redirect(LAB / "open-picker.html")
+        for folder in {t3.STATE, t3.redirect_dir()}:
+            t3.clean_redirect(folder / "open-lab.html")
+    if not PID.exists():
+        return finished()
+    pid = int(PID.read_text())
+    path = Path(f"/proc/{pid}/cmdline")
+    try:
+        args = path.read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return finished()
+    if pid <= 1 or os.fsencode(DATA) not in args or str(PORT).encode() not in args:
+        if ready():
+            raise RuntimeError("Unexpected process. Refusing to stop it.")
+        return finished()
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(60):
+        if not path.exists() or not path.read_bytes():
+            return finished()
+        time.sleep(.2)
+    raise RuntimeError("Server still stopping")
+
+
+def recover_history():
+    with t3.lock("lab-registration"):
+        if (LAB / "pending-import.json").exists():
+            try:
+                sp.run([routing.node(), HERE / "register.cjs"],
+                       input='{"recoveryOnly":true}', text=True, timeout=120,
+                       cwd=LAB, env=routing.trusted_environment(), check=True)
+            except (OSError, sp.SubprocessError, RuntimeError, ValueError) as err:
+                # Keep the picker available for recovery. Pending journals still block sends.
+                print("Lab history recovery failed", type(err).__name__,
+                      "– reopen the project via Projects.", file=sys.stderr)
+
+
+def main():
+    if sys.argv[1:2] in (["--picker"], ["--watch"], ["--exec"]):
+        os.environ["PATH"] = routing.trusted_environment()["PATH"]
+    if sys.argv[1:] == ["--picker"]:
+        import picker
+        picker.serve()
+        return
+    if sys.argv[1:] == ["--watch"]:
+        routing.watch()
+        return
+    if sys.argv[1:2] == ["--exec"]:
+        agent(sys.argv[2], sys.argv[3], sys.argv[4:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--json", action="store_true", help="start without opening a browser")
+    modes.add_argument("--stop", action="store_true", help="stop just this host server")
+    modes.add_argument("--prepare", action="store_true", help="verify prerequisites and prepare the private runtime")
+    modes.add_argument("--check-install", action="store_true", help="check the Lab installation without writing")
+    modes.add_argument("--pair", action="store_true", help="private short-lived link")
+    args = parser.parse_args()
+    if os.geteuid() == 0 or Path("/etc/boxa/identity.json").exists():
+        raise RuntimeError("Run Boxa T3 Lab as your normal user on the host.")
+    os.umask(0o077)
+    if LAB.resolve() != LAB:
+        raise RuntimeError("Refusing redirected Lab directory.")
+    if args.check_install:
+        return check_install()
+    LAB.mkdir(parents=True, exist_ok=True)
+    LAB.chmod(0o700)
+    with (LAB / "host.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.stop:
+            stop()
+            return
+        routing.node()
+        if args.prepare:
+            private_runtime()
+            return
+        import picker
+        start(private_runtime())
+        recover_history()
+        picker.start()
+        with (LAB / "exports.log").open("ab") as log:
+            sp.Popen([sys.executable, "-I", str(HERE / "launch.py"), "--watch"],
+                     cwd=LAB, stdin=sp.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                     env=routing.trusted_environment())
+    if args.json:
+        print(json.dumps({"url": WEB, "projects": [str(p) for p in ROOTS.values()
+                                                    if p.is_dir()],
+                          "environment": environment_id()}))
+        return
+    link = picker.link()
+    if args.pair:
+        print(link)
+    elif not open_picker(link):
+        raise RuntimeError("Open the private link from launch.py --pair")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, RuntimeError, OSError, sp.SubprocessError) as err:
+        sys.exit(f"Boxa T3 lab: {err}")

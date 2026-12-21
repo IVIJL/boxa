@@ -43,7 +43,7 @@ _boxa() {
     # `prev` reserved for future use; reference it once to satisfy shellcheck.
     : "${prev:-}"
 
-    local top_commands="help ls mem ssh forge stop remove port ports connect connections build update uninstall prune claude-token allow deny blocked allow-for agent-browser cursor code clip ssh-config sync-skills dns-install dns-status dns-uninstall"
+    local top_commands="help ls mem ssh forge stop remove port ports connect connections build update uninstall prune claude-token allow deny blocked allow-for agent-browser cursor code t3 clip ssh-config sync-skills dns-install dns-status dns-uninstall"
 
     # Top-level subcommand
     if [ "$cword" -eq 1 ]; then
@@ -54,6 +54,19 @@ _boxa() {
 
     local sub="${words[1]}"
     case "$sub" in
+        t3)
+            if [ "$cword" -eq 2 ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "install --web --lab --stop-lab --pick --pair --json --stop-web --help" -- "$cur") )
+                compopt -o plusdirs 2>/dev/null || true
+            elif [ "${words[2]}" = install ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "--lab --no-shortcut --help" -- "$cur") )
+            else
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "--pair --json" -- "$cur") )
+            fi
+            ;;
         mem)
             if [ "$cword" -eq 2 ]; then
                 # shellcheck disable=SC2207

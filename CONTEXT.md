@@ -7,6 +7,16 @@ shared resolver, and the optional HTTPS layer.
 
 ## Language
 
+### T3 Code
+
+**T3 Lab** runs the optional T3 web server on the host. It keeps its own
+database, separate from the original T3 server inside a Project Container.
+The **Project picker** selects registered Projects, controls Containers and
+starts a stopped Container before a web send. The **Boxa provider** binds
+an agent to that Project Container. **HOST WSL** labels a native provider
+that runs under the host user. ADR 0039 defines their permissions and the
+trust boundary for host Git.
+
 ### Firewall
 
 **Allowlist**:

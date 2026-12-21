@@ -101,7 +101,7 @@ DNS:
 Maintenance:
   boxa build [--no-cache|--clean|--progress=plain]
                                    Build/rebuild the boxa image
-  boxa update                    Update boxa (pull repo + rebuild image)
+  boxa update                    Update boxa (skip rebuild for skill and session text only)
   boxa doctor [--fix [step…]]    Check or repair host provisioning
   boxa doctor --fix ownership [project|path]
                                    Repair Project bind-mount ownership
@@ -112,6 +112,10 @@ Maintenance:
   boxa sync-skills               Sync host skills to all running containers
 
 Editors & misc:
+  boxa t3 install                Prepare T3 and create a launcher (WSL2 or Linux)
+  boxa t3 --web                  Open one T3 Code web client for all Projects
+  boxa t3 --lab                  Open host T3 Lab (prepare with boxa t3 install --lab)
+  boxa t3 [path]                 Open T3 Code inside one Project
   boxa cursor [name]             Open Cursor attached to running boxa
   boxa code [name]               Open VS Code attached to running boxa
   boxa clip                      Grab clipboard image for container use
@@ -133,6 +137,10 @@ show_command_help() {
     local command="${1:-}"
 
     case "$command" in
+        t3)
+            python3 -I "$BOXA_DIR/scripts/t3.py" --help
+            exit 0
+            ;;
         agent-browser)
             cat <<'EOF'
 Usage: boxa agent-browser <command> [args]
@@ -424,7 +432,7 @@ EOF
         dns-install|dns-status|dns-uninstall)
             "$BOXA_DIR/scripts/dns-install.sh" --help
             ;;
-        update)         printf 'boxa update                    Update boxa (pull repo + rebuild image)\n' ;;
+        update)         printf 'boxa update                    Update boxa (skip rebuild for skill and session text only)\n' ;;
         prune)
             cat <<'EOF'
 Usage: boxa prune [--all]
@@ -2947,6 +2955,8 @@ stop_dns_if_idle() {
 
 attach_to_container() {
     local name="$1" project_path="${2:-}"
+    # The T3 launcher continues in the parent process, with no interactive shell.
+    if [ "${MODE:-}" = t3-start ]; then exit 0; fi
     if [ -z "$project_path" ]; then
         project_path="$(_boxa::container_project_path "$name" 2>/dev/null || true)"
     fi
@@ -3640,7 +3650,7 @@ _boxa::validate_auto_mode_args() {
     printf '\n' >&2
 
     case "$subcommand" in
-        ls|mem|ssh|forge|stop|remove|port|ports|connect|connections|allow|deny|blocked|allow-for|agent-browser|mcp|cursor|code|ssh-config|clip|claude-token|build|update|doctor|keep-awake|dns-install|dns-status|dns-uninstall|uninstall|prune|sync-skills|help)
+        ls|mem|ssh|forge|stop|remove|port|ports|connect|connections|allow|deny|blocked|allow-for|agent-browser|mcp|cursor|code|t3|ssh-config|clip|claude-token|build|update|doctor|keep-awake|dns-install|dns-status|dns-uninstall|uninstall|prune|sync-skills|help)
             printf 'Did you mean: boxa %s' "$subcommand" >&2
             [ "$#" -eq 0 ] || printf ' %s' "$@" >&2
             printf ' %s\n' "$target" >&2
@@ -3892,6 +3902,10 @@ fi
 # sweep is deferred for durable mutations until after their config write. The
 # touched Container is skipped for a one-shot override and converged on its
 # attach/restart path; every other running user Container is checked here.
+if [ "${1:-}" = t3 ]; then
+    shift
+    exec python3 -I "$BOXA_DIR/scripts/t3.py" "$@"
+fi
 _boxa::sweep_invocation_resource_limits "$@"
 
 # --- Subcommand parsing ------------------------------------------------------
@@ -4419,6 +4433,18 @@ case "${1:-}" in
              ;;
     cursor)    MODE="cursor";     shift; CURSOR_TARGET="${1:-}" ;;
     code)      MODE="code";       shift; CODE_TARGET="${1:-}" ;;
+    --t3-start)
+        # Internal entry from scripts/t3.py. Use the same startup and readiness
+        # checks as a normal Boxa session, without a picker or terminal attach.
+        MODE=t3-start
+        shift
+        if [[ $# != 2 || $1 != /* || $2 != /* || ! -x $1/t3 || ! -d $2 ]]; then
+            echo "Invalid T3 runtime or project directory" >&2
+            exit 2
+        fi
+        T3_RUNTIME="$1"
+        shift
+        ;;
     ssh-config) MODE="ssh-config"; shift; SSH_CONFIG_ACTION="${1:-}" ;;
     clip)      MODE="clip";      shift ;;
     claude-token) MODE="claude-token"; shift ;;
@@ -4997,6 +5023,12 @@ if [ "$MODE" = "update" ]; then
     # shellcheck source=lib/provisioning.sh
     source "$BOXA_DIR/lib/provisioning.sh"
     boxa::run_provisioning repair-a || true
+    if [ "$(boxa::provisioning_probe t3-lab)" = missing ]; then
+        echo "Boxa T3 Lab needs a refresh. Run boxa doctor --fix t3-lab."
+    fi
+    if [ "$(boxa::provisioning_probe t3-web)" = missing ]; then
+        echo "Boxa T3 web needs a refresh. Run boxa doctor --fix t3-web."
+    fi
     if [ "${#BOXA_PROVISIONING_FAILED[@]}" -gt 0 ]; then
         printf '\033[1;33m==> Some provisioning steps need attention: %s. Run "boxa doctor" for details.\033[0m\n' \
             "${BOXA_PROVISIONING_FAILED[*]}"
@@ -5070,6 +5102,14 @@ if [ "$MODE" = "update" ]; then
         fi
         # (MCP onboarding moved to the always-run self-heal section above,
         # ADR 0017 § 4 — it no longer depends on a repo change.)
+        if [ "$#" -eq 0 ] && boxa::agent_text_only_update "${update_prev_head:-}"; then
+            if [[ " ${BOXA_PROVISIONING_REPAIRED[*]} ${BOXA_PROVISIONING_OK[*]} " != *" boxa-skill "* ]]; then
+                echo "Agent text refresh failed. Run boxa doctor --fix boxa-skill." >&2
+                exit 1
+            fi
+            echo "Only agent instructions changed. Skipping image rebuild."
+            exit 0
+        fi
         echo "Rebuilding image..."
         exec "$BOXA_DIR/build.sh" "$@"
     else
@@ -7324,6 +7364,13 @@ DOCKER_ARGS=(
     -e DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=false
 )
 
+if [ "$MODE" = t3-start ]; then
+    DOCKER_ARGS+=(
+        -v "$T3_RUNTIME:/opt/t3:ro"
+        -v "$BOXA_VOL_T3:/home/node/.t3"
+    )
+fi
+
 _boxa::append_mkcert_ca_args
 
 # Git config from host (staging path — copied to /etc/gitconfig by entrypoint
@@ -7340,6 +7387,21 @@ DOCKER_ARGS+=(-v "$HOME/.claude:/home/node/.claude")
 
 # Host ~/.agents directory (RO; targets of ~/.claude/skills symlinks)
 [ -d "$HOME/.agents" ] && DOCKER_ARGS+=(-v "$HOME/.agents:/home/node/.agents:ro")
+
+# Older images already register this exact hook but still embed its prose.
+# Supply only the trusted reader for newly created Containers using those
+# images. The changing text itself always travels via the directory above.
+if [ "$(docker image inspect -f '{{index .Config.Labels "io.boxa.agent-context"}}' "$IMAGE" 2>/dev/null || true)" != "shared-v1" ]; then
+    reader="$BOXA_DIR/scripts/hooks/boxa-identity-context.sh"
+    if [ ! -e "$reader" ] && [ ! -L "$reader" ]; then
+        echo "Boxa SessionStart reader missing. Keeping the legacy image's built-in instructions." >&2
+    elif [ ! -f "$reader" ] || [ ! -x "$reader" ] || [ "$(readlink -f "$reader")" != "$reader" ]; then
+        echo "Cannot verify the Boxa SessionStart reader: $reader" >&2
+        exit 1
+    else
+        DOCKER_ARGS+=(-v "$reader:/usr/local/bin/boxa-identity-context.sh:ro")
+    fi
+fi
 
 # Claude binaries. On Linux/WSL2 the host and container share the same OS/arch,
 # so we bind-mount the host-installed Claude Code (RO) and every container
@@ -8032,5 +8094,6 @@ warn_if_dns_broken "$CONTAINER_NAME"
 start_boxa_connections "$CONTAINER_NAME"
 
 # Attach first interactive session
+if [ "$MODE" = t3-start ]; then exit 0; fi
 set_tab_title "$PROJECT_NAME"
 exec docker exec -it -u node -w "$PROJECT_PATH" "$CONTAINER_NAME" zsh

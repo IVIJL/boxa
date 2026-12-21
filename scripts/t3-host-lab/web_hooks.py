@@ -1,0 +1,115 @@
+"""Version-locked hooks in Lab's private copy of the web client."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHAT = "assets/ChatView-CJEK4jYa.js"
+CHAT_SHA = "b1c8a85b0adf424f0bd97b51c267435889fa8730a349e4e29760538581856e77"
+HEAD = b'<script type="module" crossorigin src="/assets/index-BbFFFHUq.js"></script>'
+PROVIDERS = "Vs=q4((zs===void 0?void 0:G.get(zs))??qF,Bs)"
+BANNER = "Md=B6(_c,jd)?_c:null"
+NOTICE = "p=(0,$.jsx)(L6,{environmentId:e.environmentId,status:n,onDismiss:f,onOpenProviderSetup:i})"
+SEND = "nt.current=!0;let mn=rt.current+=1,hn=cn();"
+# Delay computing the displayed and dispatched mode until T3 has resolved
+# the effective instance (including a locked provider or a model switch).
+MODE = "ra=Ot??(qr?Xr?.runtimeMode:void 0)??na,"
+SELECTED = "gc=pc?.instanceId??null,_c=pc?.snapshot??null,"
+
+# Only decorate the usage snapshot passed to ThreadDetailsContext. Retain
+# the native compaction tick and the provider's actual window in the tooltip.
+# El is the selected context snapshot and qe its live provider metrics.
+CONTEXT = 'contextWindow:El},taskList:I0'
+CACHE_ROW = 'j=t[38];let M;return t[39]!==_||t[40]!==j'
+TONE = 'i===null?null:i>=90?`error`:i>=80?`warning`:null'
+TOOLTIP = '{used:i}),T;t[4]===w?'
+BAR = 'i===`warning`?`bg-warning`:g?`bg-muted-foreground`'
+VALUE = 'i===`warning`?`text-warning-foreground`:r===null?`text-muted-foreground`'
+
+# T3 v0.1.16 useComposerSend. nt is its own send-in-flight ref. Et is the
+# chosen model, f the resolved Project, c the thread (also for drafts), n
+# the environment. pn checks for edits/uploads and $e verifies the route.
+# The gate runs before clearing a draft, declining approvals or dispatch.
+GATE = r"""
+nt.current=!0;
+if(globalThis.boxaLab?.unsafeMode(Et.instanceId,C,ft)){
+  nt.current=!1;
+  Oe(Bt,"Pro HOST nebo více agentů vyber Supervised.");
+  return;
+}
+if(ft===null && /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Et.instanceId)){
+  try {
+    if(!$e()) throw Error("Vlákno se změnilo. Zpráva nebyla odeslána.");
+    await globalThis.boxaLab.beforeSend(n,f.id,c.projectId,Et.instanceId,Et.model);
+    const selection=A.current?.getSendContext()?.selectedModelSelection;
+    if(!$e() || pn() || !ln(n,"orchestration:operate") ||
+       (!K && (selection?.instanceId!==Et.instanceId || selection?.model!==Et.model))){
+      throw Error("Vlákno, agent nebo zpráva se změnily. Zkontroluj zprávu a odešli ji znovu.");
+    }
+  } catch(boxaError) {
+    nt.current=!1;
+    Oe(Bt,boxaError?.message || "Boxa není připravena. Zpráva nebyla odeslána.");
+    return;
+  }
+}
+let mn=rt.current+=1,hn=cn();
+"""
+
+
+def asset(stem, data):
+    return "assets/boxa-" + stem + "-" + hashlib.sha256(data).hexdigest()[:16] + ".js"
+
+
+def build(client, html, preferences=None):
+    data = (client / CHAT).read_bytes()
+    if hashlib.sha256(data).hexdigest() != CHAT_SHA or html.count(HEAD) != 1:
+        raise RuntimeError("Unknown T3 Lab frontend. Review the send hook before upgrading.")
+    text = data.decode()
+    if (text.count(MODE) != 1 or text.count(SELECTED) != 1
+            or text.index(MODE) >= text.index(SELECTED)
+            or re.search(r"\bra\b",text.split(MODE)[1].split(SELECTED)[0])):
+        raise RuntimeError("Review the T3 permission selection order.")
+    patches = {
+        CONTEXT: 'contextWindow:globalThis.boxaLab?.displayContext(gc,El,qe)??El},taskList:I0',
+        CACHE_ROW: 'j=t[38];if(n.boxaCache&&globalThis.boxaLab?.CacheStatus)'
+                   'j=(0,$.jsxs)($.Fragment,{children:[j,(0,$.jsx)(globalThis.boxaLab.CacheStatus,'
+                   '{React:Z,jsx:$.jsx,cache:n.boxaCache})]});let M;return t[39]!==_||t[40]!==j',
+        'let x=' + TONE + ',S=r===null?g:': 'let x=n.boxaTone??(' + TONE + '),S=r===null?g:',
+        TOOLTIP: '{used:i}),T;if(n.boxaTone&&n.boxaWindow!==r)w+=" · stupnice Boxy"'
+                 '+(n.boxaWindow?" · okno modelu "+Lw(n.boxaWindow,h):"");t[4]===w?',
+        BAR: 'i===`boxaGreen`?`bg-emerald-500`:' + BAR,
+        VALUE: 'i===`boxaGreen`?`text-success-foreground`:' + VALUE,
+        MODE: "",
+        SELECTED: SELECTED + "ra=globalThis.boxaLab?.mode(zs,Io?.id,gc,Or,Ot,"
+                  "qr?Xr?.runtimeMode:void 0,na)??'approval-required',",
+        PROVIDERS: "Vs=globalThis.boxaLab?.useProviders(Z,zs,Io?.id," + PROVIDERS[3:] + ")??" + PROVIDERS[3:],
+        BANNER: "Md=_c?.boxaSleeping||B6(_c,jd)?_c:null",
+        NOTICE: 'p=n?.boxaSleeping?(0,$.jsx)("div",{role:"status",style:{margin:"6px auto",'
+                'padding:"5px 12px",fontSize:"12px",borderRadius:"8px",background:"#193e36",'
+                'color:"#c8f4e3"},children:n.message}):' + NOTICE[2:],
+        SEND: GATE,
+    }
+    for old, new in patches.items():
+        if text.count(old) != 1:
+            raise RuntimeError("T3 Lab hook no longer matches the release: " + old[:38])
+        text = text.replace(old, new)
+    chat = text.encode()
+    wake = (HERE / "wake.js").read_bytes()
+    if preferences is not None:
+        public = {key: preferences[key] for key in ("boxaRuntimeMode", "showBranch",
+                  "showUsageLimits", "showContextWindow", "showRemaining", "keepComposerContext",
+                  "claudeContextDisplayLimit")}
+        wake = wake.replace(b"/*LAB_DEFAULTS*/{}", json.dumps(public).encode())
+    sidebar = (HERE / "boxa-lab.js").read_bytes()
+    chat_file = asset("chat", chat)
+    wake_file = asset("wake", wake)
+    sidebar_file = asset("lab", sidebar)
+    # Map the original absolute module URL before the first module is loaded.
+    # This includes dynamic and relative imports, without stale cache entries.
+    mapping = json.dumps({"imports": {"/" + CHAT: "/" + chat_file}})
+    tags = (f'<script type="importmap">{mapping}</script>'
+            f'<script src="/{wake_file}"></script>'
+            f'<script defer src="/{sidebar_file}"></script>').encode()
+    return [(wake_file, wake), (sidebar_file, sidebar), (chat_file, chat),
+            ("index.html", html.replace(HEAD, tags + HEAD))]

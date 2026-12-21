@@ -1,0 +1,190 @@
+"""Offline lifecycle tests. Never call Docker or the user's T3 server."""
+import contextlib
+from pathlib import Path
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch, call
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
+import controls
+import wake
+import projects
+import stacks
+import t3
+
+
+class Controls(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        self.a, self.b = home / "my app", home / "second"
+        self.a.mkdir()
+        (self.b / "docker").mkdir(parents=True)
+        (self.a / "docker-compose.yml").touch()
+        (self.b / "docker/compose.yml").touch()
+        self.id = "a"*64
+        self.catalog = {self.id:self.a, "b"*64:self.b}
+        self.live = {self.a:("boxa-my-app","first"), self.b:("boxa-second","second")}
+        self.busy = set()
+        self.m = controls.Manager(b"control")
+        self.addCleanup(self.m.stacks.pool.shutdown)
+        self.enterContext(patch.object(stacks, "CONFIG", home / "compose-auto.json"))
+        self.enterContext(patch.object(projects, "paths", return_value=self.catalog))
+        self.enterContext(patch.object(controls, "inventory", side_effect=lambda:(self.live,len(self.live))))
+        self.enterContext(patch.object(controls, "active_projects", side_effect=lambda:self.busy))
+        self.run = self.enterContext(patch.object(sp, "run"))
+        self.run.return_value.stdout = ""
+        self.run.return_value.returncode = 0
+
+    def action(self, action, **kwargs):
+        return self.m.perform("/control", {"action":action,**kwargs})
+
+    def test_worktrees_only_accepts_catalog_id_and_checks_running_box(self):
+        body = {"id": self.id}
+        with patch.object(controls, "current", return_value="verified") as check, \
+                patch.object(t3, "output", return_value='{"items": [], "more": 0}') as read:
+            for bad in [{}, {"id": str(self.a)}, {"id":"f"*64},
+                        {**body,"path":"/tmp"}, {**body,"action":"remove"}]:
+                with self.assertRaises(ValueError):
+                    self.m.perform("/worktrees", bad)
+            with patch.object(projects.r, "protected", return_value=True):
+                with self.assertRaises(controls.ControlError):
+                    self.m.perform("/worktrees", body)
+            check.assert_not_called()
+            self.assertEqual(self.m.perform("/worktrees", body)["items"], [])
+            check.assert_called_once_with(self.a, self.live[self.a])
+            self.assertEqual(read.call_args.args[:7], ("docker","exec","-u","node","-w",self.a,"verified"))
+            self.live.clear()
+            with self.assertRaises(controls.ControlError):
+                self.m.perform("/worktrees", body)
+            read.assert_called_once()
+            self.run.assert_not_called()
+
+    def test_auto_only_on_cold_start(self):
+        self.m.perform("/auto", {"id":self.id, "enabled":True})
+        self.assertEqual(stacks.preferences(),{str(self.a):"docker-compose.yml"})
+        self.run.assert_not_called()
+        self.m.stacks.auto(self.b,"other")
+        self.run.assert_not_called()
+        self.m.stacks.auto(self.a,"first")
+        self.m.stacks.tasks[self.a][1].result()
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0],["docker","exec","-u","node","-w",
+                         str(self.a),"first","docker","compose","up","-d"])
+        self.assertFalse(self.run.call_args.kwargs.get("shell"))
+        self.m.perform("/auto", {"id":self.id, "enabled":False})
+        self.assertEqual(stacks.preferences(),{})
+
+    def test_reopening_stopped_project_invalidates_both_providers_even_with_same_id(self):
+        route = projects.r.route_key(self.a)
+        pair = ["codex-"+route, "claudeAgent-"+route]
+        cache = dict.fromkeys([*pair,"codex-other","codex-host"],"previous")
+        with patch.dict(projects.r.ROOTS,{route:self.a},clear=True), \
+                patch.object(wake,"_checked",cache), patch.object(wake,"_needs_refresh",set()), \
+                patch.object(self.m.stacks,"auto") as auto:
+            with patch.object(projects, "open_project") as launch:
+                self.m.perform("/open", {"id":self.id})
+                on_start = launch.call_args.kwargs["on_start"]
+            on_start(self.a,"same-id")
+            auto.assert_called_once_with(self.a,"same-id")
+            self.assertEqual(set(cache), {"codex-other","codex-host"})
+            self.assertEqual(wake._needs_refresh, set(pair))
+            on_start(self.b,"new-id")
+            self.assertEqual(wake._needs_refresh, set(pair), "first registration already probes both")
+
+    def test_start_and_open_share_autostart_but_only_open_selects_a_thread(self):
+        with patch.object(projects, "open_project") as launch:
+            self.m.perform("/open", {"id": self.id})
+            self.action("start", id=self.id)
+            self.assertEqual(launch.call_args_list, [
+                call(self.id, on_start=self.m.open_started),
+                call(self.id, manage_only=True, on_start=self.m.stacks.auto)])
+
+    def test_compose_file_change_does_not_run_another_stack(self):
+        stacks.save(self.a,True)
+        (self.a / "compose.yaml").touch()
+        self.m.stacks.auto(self.a,"cid")
+        self.run.assert_not_called()
+        (self.a / "docker-compose.yml").unlink()
+        (self.a / "compose.yaml").unlink()
+        (self.a / "compose.yaml").symlink_to(self.b / "docker/compose.yml")
+        with self.assertRaises(controls.ControlError):
+            stacks.save(self.a,True)
+
+    def test_manual_nested_stack(self):
+        with patch.object(controls,"current",return_value="second"):
+            self.action("up",id="b"*64)
+            self.m.stacks.tasks[self.b][1].result()
+            args=self.run.call_args.args[0]
+            self.assertEqual(args[-6:],["docker","compose","-f","docker/compose.yml","up","-d"])
+            ticket=self.action("stackStop",id="b"*64)
+            self.assertEqual(self.run.call_count,1)
+            self.action("stackStop",id="b"*64,confirm=ticket["confirm"])
+            self.assertEqual(self.run.call_args.args[0],args[:-2]+["stop"])
+        self.run.return_value.stdout="running\t"+str(self.b / "docker/compose.yml")+"\tFalse\n"
+        self.assertEqual(stacks.observe("second",self.b,"docker/compose.yml"),"on")
+        self.run.return_value.stdout+="exited\t"+str(self.b / "docker/compose.yml")+"\tFalse\n"
+        self.assertEqual(stacks.observe("second",self.b,"docker/compose.yml"),"partial")
+
+    def test_bulk_requires_same_set_and_activity(self):
+        self.live[self.a.parent]=("boxa-unknown","x")
+        with patch.object(controls,"stop_box") as stop:
+            preview=self.action("stopAll")
+            self.assertEqual(preview["unmanaged"],1)
+            self.assertEqual(len(preview["items"]),2)
+            stop.assert_not_called()
+            self.live[self.a]=("boxa-my-app","replacement")
+            with self.assertRaises(controls.ControlError):
+                self.action("stopAll",confirm=preview["confirm"])
+            preview=self.action("stopAll")
+            self.busy.add(self.b)
+            with self.assertRaises(controls.ControlError):
+                self.action("stopAll",confirm=preview["confirm"])
+            stop.assert_not_called()
+            preview=self.action("stopAll")
+            self.assertTrue(any(x["working"] for x in preview["items"]))
+            self.assertEqual(self.action("stopAll",confirm=preview["confirm"]),{"stopped":2})
+            self.assertEqual(stop.call_args_list,[call(p,self.live[p]) for p in (self.a,self.b)])
+
+    def test_restart_stays_on_thread_and_partial_failure_reported(self):
+        with patch.object(controls,"stop_box") as stop, patch.object(projects,"open_project") as launch:
+            preview=self.action("restart",id=self.id)
+            self.action("restart",id=self.id,confirm=preview["confirm"])
+            stop.assert_called_once_with(self.a,self.live[self.a])
+            launch.assert_called_once_with(self.id,manage_only=True,on_start=self.m.stacks.auto)
+            stop.side_effect=[OSError(),None]
+            with self.assertRaisesRegex(controls.ControlError,"my app"):
+                self.action("stopAll",confirm=self.action("stopAll")["confirm"])
+            self.assertEqual(stop.call_count,3)
+
+    def test_stop_cli_and_mismatched_target(self):
+        with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
+                patch.object(t3,"project_names",return_value=("boxa-my-app","volume")), \
+                patch.object(t3,"inspect_container",return_value=("other",True,{})):
+            with self.assertRaises(controls.ControlError):
+                controls.stop_box(self.a,self.live[self.a])
+            self.run.assert_not_called()
+        with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
+                patch.object(controls,"current",return_value="first"), \
+                patch.object(t3,"inspect_container",return_value=None):
+            controls.stop_box(self.a,self.live[self.a])
+            self.assertEqual(self.run.call_args.args[0],[t3.ROOT/"docker-run.sh","stop","my-app"])
+
+    def test_reject_paths_and_commands(self):
+        for endpoint,payload in [("/auto",{"id":self.id,"enabled":1}),
+                                 ("/auto",{"id":self.id,"enabled":True,"file":"../other.yml"}),
+                                 ("/control",{"id":self.id,"action":"--clean"}),
+                                 ("/control",{"id":"../../etc","action":"up"}),
+                                 ("/control",{"action":"stopAll","id":self.id}),
+                                 ("/control",{"action":"up","id":self.id,"args":["-v"]})]:
+            with self.assertRaises(ValueError):
+                self.m.perform(endpoint,payload)
+        self.run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

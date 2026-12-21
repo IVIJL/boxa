@@ -105,8 +105,13 @@ check "field id"       "allow-for-host-state" "$(boxa::provisioning_field "$entr
 check "field script"   "scripts/ensure-allow-for-host-state.sh" "$(boxa::provisioning_field "$entry" script)"
 check "field category" "A" "$(boxa::provisioning_field "$entry" category)"
 
-# --- Registry: 9 category-A + 6 category-B + 6 category-C steps ---------------
-check "registry size" "21" "${#BOXA_PROVISIONING_STEPS[@]}"
+# --- Registry: 9 category-A + 7 category-B + 6 category-C steps ---------------
+check "registry size" "23" "${#BOXA_PROVISIONING_STEPS[@]}"
+check "lab requires opt-in" "declined" "$(HOME="$tmp" boxa::provisioning_probe t3-lab)"
+check "web requires opt-in" "declined" "$(HOME="$tmp" XDG_STATE_HOME="$tmp/state" boxa::provisioning_probe t3-web)"
+mkdir -p "$tmp/state/boxa/t3"
+touch "$tmp/state/boxa/t3/web-installed"
+check "missing selected web runtime" "missing" "$(XDG_STATE_HOME="$tmp/state" boxa::provisioning_probe t3-web)"
 
 # --- First run repairs the one stub that has work, rest already OK ------------
 boxa::run_provisioning repair-a >/dev/null
@@ -169,6 +174,7 @@ check "probe https missing"  "missing"  "$(boxa::provisioning_probe https)"
 
 # Probe: claude-token via a controlled HOME (no token / creds / env -> missing).
 export HOME="$tmp/home"; mkdir -p "$HOME/.config/boxa"
+export XDG_STATE_HOME="$HOME/.local/state"
 unset CLAUDE_CODE_OAUTH_TOKEN
 check "probe token missing" "missing" "$(boxa::provisioning_probe claude-token)"
 printf 'x\n' > "$HOME/.config/boxa/claude-token"
@@ -300,7 +306,7 @@ printf 'declined\n' > "$tmp/_ssh_gate_state"
 touch "$tmp/_mcp_done"
 boxa::run_provisioning fix >/dev/null
 check "bare fix preserves declined ssh-gate" "declined" "$(boxa::provisioning_probe ssh-gate)"
-check "bare fix classifies declined ssh-gate" "ssh-gate" "${BOXA_PROVISIONING_DECLINED[*]}"
+check "bare fix preserves declined ssh-gate and opt-in T3 modes" "ssh-gate t3-lab t3-web" "${BOXA_PROVISIONING_DECLINED[*]}"
 
 # A never-decided elective is still repaired by bare fix.
 rm "$tmp/_ssh_gate_state"

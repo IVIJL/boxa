@@ -2,8 +2,8 @@
 set -euo pipefail
 # Idempotent host-side seed/refresh of the `boxa` agent skill (ADR 0011 § Layer 2).
 #
-# Source of truth lives at <boxa-repo>/skills/boxa/SKILL.md. This
-# script copies it to ~/.agents/skills/boxa/SKILL.md on the host and
+# Source files live at <boxa-repo>/skills/boxa/. This script stages
+# SKILL.md and the plain-text SessionStart template in ~/.agents/skills/boxa and
 # creates per-agent symlinks at ~/.claude/skills/boxa and
 # ~/.codex/skills/boxa so Claude Code, Codex, and any other
 # agentskills.io-compatible agent see the same content. All three trees
@@ -44,8 +44,10 @@ loud() { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 
 SRC="$BOXA_DIR/skills/boxa/SKILL.md"
+TEXT_SRC="$BOXA_DIR/skills/boxa/session-start.md"
 DEST_DIR="$HOME/.agents/skills/boxa"
 DEST="$DEST_DIR/SKILL.md"
+TEXT_DEST="$DEST_DIR/session-start.md"
 LINK_TARGET="../../.agents/skills/boxa"
 
 if [ ! -r "$SRC" ]; then
@@ -56,7 +58,39 @@ fi
 WARNINGS=()
 actions=0
 
+if [[ ! -f "$TEXT_SRC" || -L "$TEXT_SRC" || ! -s "$TEXT_SRC" ]] ||
+   (( $(wc -c < "$TEXT_SRC") > 16384 )); then
+    warn "Expected a non-empty SessionStart template of at most 16384 bytes: $TEXT_SRC"
+    exit 1
+fi
+for target in "$HOME/.agents" "$HOME/.agents/skills" "$DEST_DIR"; do
+    if [ -L "$target" ]; then
+        warn "Keeping user-managed skills at $target. Skipping skill links. SessionStart uses its short fallback when the template path is redirected in the Container."
+        exit 0
+    fi
+done
+for target in "$DEST" "$TEXT_DEST"; do
+    if [ ! -L "$target" ] && [ -e "$target" ] && [ ! -f "$target" ]; then
+        warn "Expected a regular file: $target"
+        exit 1
+    fi
+done
 mkdir -p "$DEST_DIR"
+
+# The directory is mounted, so replacing a member is atomic for running
+# Containers too. A concurrent SessionStart sees either complete version.
+if [ -L "$TEXT_DEST" ]; then
+    WARNINGS+=("Keeping user-managed $TEXT_DEST. The reader uses its safe fallback for linked text.")
+elif ! cmp -s "$TEXT_SRC" "$TEXT_DEST"; then
+    tmp=$(mktemp "$DEST_DIR/.session-start.XXXXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    cp "$TEXT_SRC" "$tmp"
+    chmod 0644 "$tmp"
+    mv -f -- "$tmp" "$TEXT_DEST"
+    trap - EXIT
+    loud "Updated $TEXT_DEST"
+    actions=$((actions + 1))
+fi
 
 # Content-aware sync. cmp -s returns non-zero when files differ OR when
 # $DEST is absent; either case means we copy. cp overwrites in place
@@ -64,7 +98,9 @@ mkdir -p "$DEST_DIR"
 # (consistent with feedback_bindmount_inode, even though $HOME is not
 # itself bind-mounted — keeping the habit avoids future regressions if
 # the layout ever changes).
-if ! cmp -s "$SRC" "$DEST" 2>/dev/null; then
+if [ -L "$DEST" ]; then
+    WARNINGS+=("Keeping user-managed $DEST. Update it through your dotfiles.")
+elif ! cmp -s "$SRC" "$DEST" 2>/dev/null; then
     cp "$SRC" "$DEST"
     loud "Updated $DEST"
     actions=$((actions + 1))

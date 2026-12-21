@@ -1,0 +1,329 @@
+"""Offline tests for host controls, installation and the loopback protocol."""
+from pathlib import Path
+import contextlib
+from concurrent.futures import ThreadPoolExecutor, wait
+import http.client
+from http.server import ThreadingHTTPServer
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch, Mock
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+import controls
+import deliver
+import launch
+import picker
+import preferences
+import projects
+import routing
+import t3
+import t3_web
+
+
+class Lab(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.enterContext(patch.object(preferences,"FILE",self.home/"preferences.json"))
+
+    def test_settings_install_and_reinstall(self):
+        self.assertEqual(preferences.load(install=True)["boxaRuntimeMode"], "full-access")
+        self.assertEqual(preferences.load()["claudeContextDisplayLimit"], 400000)
+        self.assertFalse(preferences.load()["offerHost"])
+        preferences.FILE.write_text('{"offerHost":true}')
+        self.assertTrue(preferences.load(install=True)["offerHost"])
+        preferences.FILE.write_text('{"showUsageLimits":false, "offerHost":false}')
+        self.assertFalse(preferences.load(install=True)["showUsageLimits"])
+        with patch.dict(routing.INSTANCES,{("test","codex"):"codex-test"}), \
+                patch.dict(routing.LABELS,{"test":"Boxa test"}):
+            config = routing.configure({}, {"test":"one"})
+        project = config["projectSettingsOverrides"]["one"]
+        self.assertFalse(project["providerInstances"]["claudeAgent-host"]["enabled"])
+        self.assertEqual(project["defaultRuntimeMode"],"approval-required")
+        for raw in ['{"hostRuntimeMode":"full-access"}','{"boxaRuntimeMode":"other"}',
+                    '{"showBranch":1}','{"binaryPath":"/other"}',
+                    '{"claudeContextDisplayLimit":-1}', '{"claudeContextDisplayLimit":true}']:
+            preferences.FILE.write_text(raw)
+            with self.assertRaises(ValueError):
+                preferences.load()
+
+    def test_custom_labels_survive_restart_without_enabling_host_fallback(self):
+        settings = {"providerInstances":{"codex":{"displayName":"Mine","accentColor":"#abcdef"}},
+                    "fallbackModelSelection":{"instanceId":"codex-host"}}
+        config = routing.configure(settings, {})
+        item = config["providerInstances"]["codex"]
+        self.assertEqual((item["displayName"],item["accentColor"]),("Mine","#abcdef"))
+        self.assertIsNone(config["fallbackModelSelection"])
+
+    def test_private_protected_checkouts(self):
+        checkout = self.home/"custom"/"source"
+        preferences.FILE.write_text(json.dumps({"protectedCheckouts":[str(checkout)]}))
+        for path in (checkout,checkout/"lib",checkout.parent):
+            self.assertTrue(routing.protected(path))
+        self.assertFalse(routing.protected(self.home/"separate"))
+        for bad in (["relative"], ["/data/../control"], [123]):
+            preferences.FILE.write_text(json.dumps({"protectedCheckouts":bad}))
+            with self.assertRaises(ValueError):
+                preferences.load()
+
+    def test_migration_disables_obsolete_overrides_and_saves_global_fallback(self):
+        data = self.home/"data"
+        attachment = data/"userdata/attachments"
+        attachment.mkdir(parents=True)
+        config = attachment.parent/"settings.json"
+        previous = {"instanceId":"codex-host","model":"test"}
+        config.write_text(json.dumps({"providerInstances":{"codex":{"enabled":True}},
+            "projectSettingsOverrides":{"old":{"providerInstances":{"codex-b":{"enabled":True}}}},
+            "fallbackModelSelection":previous}))
+        with patch.object(launch,"LAB",self.home), patch.object(launch,"DATA",data), \
+                patch.object(launch,"ATTACH",attachment), patch.object(launch,"wrappers"), \
+                patch.object(routing,"DB",self.home/"missing"):
+            launch.setup(running=False)
+            launch.setup(running=False)
+        settings=json.loads(config.read_text())
+        self.assertIsNone(settings["fallbackModelSelection"])
+        self.assertFalse(settings["providerInstances"]["codex"]["enabled"])
+        self.assertFalse(settings["projectSettingsOverrides"]["old"]["providerInstances"]["codex-b"]["enabled"])
+        self.assertEqual(json.loads((self.home/"previous-fallback.json").read_text()),previous)
+
+    def test_failed_history_recovery_leaves_picker_available(self):
+        journal = self.home/"pending-import.json"
+        journal.touch()
+        with patch.object(launch,"LAB",self.home), patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
+                patch.object(routing,"node",return_value="node"), \
+                patch.object(launch.sp,"run",side_effect=subprocess.TimeoutExpired("node",120)), \
+                contextlib.redirect_stderr(io.StringIO()) as log:
+            launch.recover_history()
+        self.assertIn("history recovery failed",log.getvalue())
+        self.assertTrue(journal.exists())
+
+    def test_protected_paths_block_open_start_restart_and_agent(self):
+        root = self.home/"project"
+        root.mkdir()
+        key = "a"*64
+        manager = controls.Manager(b"test")
+        self.addCleanup(manager.stacks.pool.shutdown)
+        with patch.object(projects,"paths",return_value={key:root}), \
+                patch.object(controls,"inventory",return_value=({root:("name","cid")},1)), \
+                patch.object(controls,"stop_box") as stop, patch.object(t3,"inspect_container") as inspect:
+            for name in ("ROOT","CACHE","STATE"):
+                with patch.object(t3,name,root/"protected"):
+                    for action in ("start","restart","up"):
+                        with self.assertRaises(controls.ControlError):
+                            manager.perform("/control", {"id":key,"action":action})
+                    with self.assertRaises(controls.ControlError):
+                        manager.perform("/open",{"id":key})
+                    with self.assertRaises(controls.ControlError):
+                        projects.regular_container(root)
+            stop.assert_not_called()
+            inspect.assert_not_called()
+
+    def test_agent_cannot_fall_back_to_host(self):
+        with patch.object(launch,"ROOTS",{"test":self.home}), \
+                patch.dict(routing.INSTANCES,{("test","claude"):"claudeAgent-test"}), \
+                patch.object(Path,"cwd",return_value=self.home), \
+                patch.object(launch,"container",side_effect=RuntimeError("stopped")), \
+                patch.object(os,"execv") as native, patch.object(os,"execvp") as docker:
+            with self.assertRaises(RuntimeError):
+                launch.agent("test","claude",[])
+            with self.assertRaises(ValueError):
+                launch.agent("unknown","claude",[])
+            native.assert_not_called()
+            docker.assert_not_called()
+
+    def test_linux_launch_ticket_is_private(self):
+        url = "http://127.0.0.1:39831/#launch=test-ticket"
+        with patch.object(t3,"STATE",self.home), patch.object(Path,"home",return_value=self.home), \
+                patch.object(t3.shutil,"which",return_value=True), \
+                patch.object(t3,"is_wsl",return_value=False), patch.object(t3.sp,"run") as process:
+            process.return_value.returncode = 0
+            self.assertTrue(t3.open_url(url))
+            file = self.home/"open-web.html"
+            self.assertEqual(process.call_args.args[0],["xdg-open",file.as_uri()])
+            self.assertEqual(file.stat().st_mode & 0o777,0o600)
+            self.assertIn(url,file.read_text())
+            (self.home/"snap").mkdir()
+            self.assertTrue(launch.open_picker(url))
+            private = self.home/"Boxa Links/open-lab.html"
+            self.assertEqual(private.stat().st_mode & 0o777,0o600)
+            self.assertEqual(process.call_args.args[0],["xdg-open",private.as_uri()])
+            private.write_text("unmanaged")
+            with self.assertRaises(RuntimeError):
+                launch.open_picker(url)
+            self.assertEqual(private.read_text(),"unmanaged")
+
+    def test_stop_removes_only_managed_lab_redirects(self):
+        folder = self.home/"Boxa Links"
+        lab = self.home/"lab"
+        lab.mkdir()
+        (lab/"open-picker.html").write_text("unmanaged")
+        url = "http://127.0.0.1:39831/#launch=" + t3_web.ticket(b"test")
+        with patch.object(launch,"PID",lab/"host.pid"), patch.object(launch,"LAB",lab), \
+                patch.object(t3,"STATE",self.home), patch.object(t3,"redirect_dir",return_value=folder):
+            for dest in (folder,self.home):
+                t3.private_redirect(url,dest/"open-lab.html")
+            other = self.home/"open-web.html"
+            t3.private_redirect(url,other)
+            launch.stop()
+            self.assertFalse((folder/"open-lab.html").exists())
+            self.assertFalse((self.home/"open-lab.html").exists())
+            self.assertTrue(other.is_file())
+            self.assertEqual((lab/"open-picker.html").read_text(),"unmanaged")
+            (folder/"open-lab.html").symlink_to(other)
+            (self.home/"open-lab.html").write_text("user file")
+            launch.stop()
+            self.assertTrue((folder/"open-lab.html").is_symlink())
+            self.assertEqual((self.home/"open-lab.html").read_text(),"user file")
+            self.assertTrue(other.is_file())
+            (folder/"open-lab.html").unlink()
+            (folder/"open-lab.html").symlink_to("open-lab.html")
+            launch.stop()
+            self.assertTrue((folder/"open-lab.html").is_symlink())
+
+    def test_git_host_defaults(self):
+        with patch.dict(os.environ, {"PATH":".::/tmp","GIT_CONFIG_COUNT":"9"}):
+            env = routing.trusted_environment()
+        self.assertNotIn(".",env["PATH"].split(os.pathsep))
+        self.assertNotIn("",env["PATH"].split(os.pathsep))
+        for key,expected in [("core.hooksPath","/dev/null"),("core.fsmonitor","false")]:
+            value = subprocess.check_output(["git","config","--get",key],text=True,
+                                            cwd=self.home,env=env)
+            self.assertEqual(value.strip(),expected)
+
+    def test_watch_retries_after_replacement(self):
+        state = {}
+        source = self.home/"file.txt"
+        source.write_text("test")
+        with patch.object(routing,"LAB",self.home), \
+             patch.object(projects,"regular_container",side_effect=["old","new","new"]), \
+             patch.object(routing,"transfer",side_effect=[None,OSError(),None]) as send:
+            def publish():
+                routing.publish_copy("k",self.home,{source.name:source},{source.name},state)
+            publish()
+            routing.signal_sync("k")
+            publish()
+            self.assertIsNone(state["k"][2])
+            with patch.object(routing.time,"monotonic",return_value=1e12):
+                publish()
+            self.assertEqual(send.call_args.args[0],"new")
+            self.assertEqual(send.call_args.args[3],[(source,4)])
+
+    def test_delivery_refuses_wrong_owner_and_unmanaged_files(self):
+        target = self.home/".local/state/boxa/t3-host-lab/data/userdata/attachments"
+        target.mkdir(parents=True)
+        marker = target/".boxa-attachment-owner"
+        marker.write_text("other")
+        read = Path.read_text
+        def fake(path):
+            return '{"projectKey":"one"}' if path==Path("/etc/boxa/identity.json") else read(path)
+        mask = os.umask(0o077)
+        self.addCleanup(os.umask,mask)
+        with patch.object(Path,"home",return_value=self.home), patch.object(Path,"read_text",fake), \
+             patch.object(sys,"stdin",Mock(buffer=io.BytesIO(b'{"file.txt":0}\n'))):
+            with self.assertRaises(ValueError):
+                deliver.deliver(target,"one")
+            marker.write_text("one")
+            (target/"file.txt").write_text("keep")
+            with self.assertRaises(ValueError):
+                deliver.deliver(target,"one")
+            self.assertEqual((target/"file.txt").read_text(),"keep")
+            marker.unlink()
+            marker.symlink_to(target/"file.txt")
+            with self.assertRaises(ValueError):
+                deliver.deliver(target,"one")
+
+    def test_full_local_browser_session_only(self):
+        (self.home/"userdata").mkdir(exist_ok=True)
+        (self.home/"userdata/environment-id").write_text("expected")
+        self.enterContext(patch.object(picker,"DATA",self.home))
+        get=self.enterContext(patch.object(http.client,"HTTPConnection"))
+        client=get.return_value
+        cookie="t3_session_39830_123456abcdef=test.only"
+        state={"authenticated":True, "sessionMethod":"browser-session-cookie",
+               "auth":{"policy":"loopback-browser","sessionCookieName":cookie.split("=")[0]},
+               "permissions":sorted(picker.OWNER)}
+        for invalid in [None,["unrelated=x"],[cookie,cookie],[cookie+"; "+cookie],[cookie+"\r\nX-Test: bad"]]:
+            self.assertFalse(picker.browser_owner(invalid))
+        get.assert_not_called()
+        def verify(identity="expected", **kwargs):
+            desc=Mock(status=200,will_close=False)
+            desc.read.return_value=json.dumps({"environmentId":identity})
+            reply=Mock(status=200)
+            reply.read.return_value=json.dumps({**state,**kwargs})
+            client.getresponse.side_effect=[desc,reply]
+            return picker.browser_owner(["other=hidden; "+cookie])
+        self.assertFalse(verify("wrong"))
+        self.assertEqual(client.request.call_count,1)
+        self.assertFalse(verify(authenticated=False))
+        self.assertFalse(verify(sessionMethod="bearer-access-token"))
+        self.assertFalse(verify(auth={**state["auth"],"policy":"remote-reachable"}))
+        self.assertFalse(verify(permissions=["orchestration:read"]))
+        self.assertTrue(verify())
+        get.assert_called_with("127.0.0.1",39830,timeout=3)
+        client.request.assert_called_with("GET","/api/auth/session",headers={"Cookie":cookie})
+
+    def test_picker_http(self):
+        with ThreadingHTTPServer(("127.0.0.1",0),picker.Handler) as server:
+            control=server.control=t3_web.Control(b"test")
+            control.sessions="test-session"
+            control.boxes=Mock()
+            control.boxes.perform.return_value={}
+            thread=threading.Thread(target=server.serve_forever,args=(.01,),daemon=True)
+            thread.start()
+            def post(path="/open",**headers):
+                fields={"Origin":picker.ORIGIN,"Content-Type":"application/json","X-Boxa":"test-session"}
+                with contextlib.closing(http.client.HTTPConnection(*server.server_address,timeout=4)) as conn:
+                    conn.request("POST",path,body=b"{}",headers={**fields,**headers})
+                    resp=conn.getresponse()
+                    resp.read()
+                    return resp.status
+            try:
+                self.assertEqual(post(Origin="null"),403)
+                self.assertEqual(post(Host="other.invalid"),403)
+                self.assertEqual(post(**{"X-Boxa":"different"}),401)
+                self.assertEqual(post("/worktrees",**{"X-Boxa":"other"}),401)
+                self.assertEqual(post("/worktrees",Origin="null"),403)
+                self.assertEqual(post(**{"Content-Length":"2000"}),400)
+                control.boxes.perform.assert_not_called()
+                with patch.object(picker,"browser_owner",return_value=True) as owner:
+                    self.assertEqual(post(Origin="null",**{"X-Boxa":"t3-browser"}),403)
+                    self.assertEqual(post(**{"X-Boxa":""}),401)
+                    owner.assert_not_called()
+                    self.assertEqual(post(**{"X-Boxa":"stale","Cookie":"test"}),200)
+                    owner.assert_called_once_with(["test"])
+                    control.boxes.perform.assert_called_once()
+                with control.start,control.start:
+                    self.assertEqual(post("/projects"),409)
+                    self.assertEqual(post("/worktrees"),409)
+                    self.assertEqual(post(),200)
+                with control.maintenance:
+                    self.assertEqual(post(),409)
+                    self.assertEqual(post("/worktrees"),200)
+                entered,release = threading.Event(),threading.Event()
+                def slow(*args):
+                    entered.set()
+                    release.wait(2)
+                    return {"ready": True}
+                with patch.object(picker.wake,"prepare",side_effect=slow), ThreadPoolExecutor(2) as pool:
+                    first = pool.submit(post,"/wake")
+                    self.assertTrue(entered.wait(1))
+                    second = pool.submit(post,"/wake")
+                    try:
+                        self.assertFalse(wait([second], timeout=.10).done)
+                    finally:
+                        release.set()
+                    self.assertEqual((first.result(),second.result()),(200,200))
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+if __name__=="__main__":
+    unittest.main()

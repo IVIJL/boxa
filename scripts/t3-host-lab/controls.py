@@ -1,0 +1,199 @@
+"""Boxa controls for the authenticated Lab picker. Targets come from the host."""
+from concurrent.futures import ThreadPoolExecutor
+import hmac
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess as sp
+
+import projects
+import routing as r
+import stacks
+from stacks import ControlError
+import t3
+import t3_web
+import wake
+
+
+def inventory():
+    ids = t3.output("docker", "ps", "-q", "--no-trunc", "--filter", "name=^/boxa-", timeout=6)
+    if not ids:
+        return {}, 0
+    fields = ('{{.Id}} {{.Name}} {{range .Config.Env}}{{if eq (index (split . "=") 0) '
+              '"BOXA_PROJECT_HOST_PATH"}}{{json .}}{{end}}{{end}}')
+    result = t3.output("docker", "inspect", "-f", fields, *ids.splitlines(), timeout=8)
+    live = {}
+    for line in result.splitlines():
+        cid, _, rest = line.partition(" ")
+        name, _, raw = rest.partition(" ")
+        if raw and re.fullmatch(r"/boxa-[a-zA-Z0-9][a-zA-Z0-9-]*", name):
+            root = Path(json.loads(raw).partition("=")[2])
+            live[root] = (name[1:], cid)
+    return live, len(ids.splitlines())
+
+
+def active_projects():
+    try:
+        with r.open_db() as db:
+            return {Path(row[0]) for row in db.execute("""
+                SELECT DISTINCT p.workspace_root
+                FROM orchestration_v2_projection_runs x
+                JOIN orchestration_v2_projection_threads t ON x.thread_id=t.thread_id
+                JOIN projection_projects p ON p.project_id=t.project_id
+                WHERE x.completed_at IS NULL AND t.deleted_at IS NULL
+            """)}
+    except sqlite3.Error:
+        return None
+
+
+def current(root, expected):
+    """Match the human-confirmed container ID, project mount and Boxa identity."""
+    name, cid = expected
+    if t3.project_names(str(root))[0] != name:
+        raise ControlError("Název Boxy nesouhlasí s projektem.")
+    info = t3.inspect_container(name)
+    if not info or not info[1] or info[0] != cid:
+        raise ControlError("Boxa se mezitím změnila. Obnov seznam.")
+    projects.check_mounts(info, root)
+    raw = t3.output("docker", "exec", "-u", "node", cid, "cat", "/etc/boxa/identity.json", timeout=8)
+    identity = json.loads(raw)
+    if identity.get("projectKey") != str(root) or name != "boxa-" + identity.get("project", ""):
+        raise ControlError("Identita Boxy nesouhlasí s projektem.")
+    return cid
+
+
+def worktree_overview(root):
+    projects.check_root(root)
+    live, _ = inventory()
+    if root not in live:
+        raise ControlError("Pro přehled worktrees nejdřív spusť Boxu.")
+    cid = current(root, live[root])
+    # Never run status (including repository-defined filters) on the host.
+    code = Path(__file__).with_name("worktrees.py").read_text()
+    try:
+        raw = t3.output("docker", "exec", "-u", "node", "-w", root, cid,
+                        "/usr/bin/timeout", "-k", "1", "14", "/usr/bin/python3",
+                        "-IB", "-c", code, timeout=18)
+        return json.loads(raw)
+    except (ValueError, OSError, sp.SubprocessError):
+        raise ControlError("Přehled worktrees se nepodařilo načíst. Ověř Git v Boxě.") from None
+
+
+def stop_box(root, expected):
+    name, _ = expected
+    with t3.lock(name):
+        current(root, expected)
+        # Keep the CLI's inner shutdown, proxy, DNS and volume handling.
+        # Never pass --all or allow an interactive fallback to change the selection.
+        try:
+            result = sp.run([t3.ROOT / "docker-run.sh", "stop", name.removeprefix("boxa-")],
+                            stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=480)
+        except sp.TimeoutExpired:
+            result = None
+        after = t3.inspect_container(name)
+        if after and (after[0] != expected[1] or after[1]):
+            raise ControlError("Po zastavení je kontejner stále aktivní nebo se změnil.")
+        if result is None or result.returncode:
+            print("Boxa stopped with a cleanup warning", name, flush=True)
+
+
+class Manager:
+    def __init__(self, secret):
+        self.secret = secret
+        self.stacks = stacks.Stacks()
+
+    def open_started(self, root, cid):
+        # A stopped Container can resume with its old ID. Unlike Start/Restart,
+        # Open can reuse a previous 'ready' report from T3 for a known Project.
+        key = r.route_key(root)
+        if r.ROOTS.get(key) == root:
+            wake.require_refresh([driver + "-" + key for driver in r.DRIVERS.values()])
+        self.stacks.auto(root, cid)
+
+    def listing(self):
+        catalog = projects.paths()
+        docker = True
+        try:
+            live, total = inventory()
+        except (OSError, ValueError, sp.SubprocessError):
+            live, total, docker = {}, 0, False
+        saved = set(r.registered()).intersection(map(str, r.roots().values()))
+        auto = stacks.preferences()
+        active = active_projects()
+        def row(item):
+            key, root = item
+            file = stacks.detect(root)
+            wanted = auto.get(str(root))
+            state = self.stacks.status(live[root][1], root, file) if root in live and file else None
+            return {"id": key, "name": root.name, "path": str(root), "added": str(root) in saved,
+                    "protected":r.protected(root),
+                    "running": root in live, "working": root in active if active is not None else None,
+                    "compose": file, "auto": bool(wanted), "changed": bool(wanted and file != wanted),
+                    "stack": state}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows = list(pool.map(row, catalog.items()))
+        return {"docker": docker, "projects": rows, "unmanaged": total - sum(p["running"] for p in rows)}
+
+    def perform(self, path, body):
+        if path == "/worktrees" and set(body) == {"id"}:
+            return worktree_overview(projects.resolve(body["id"]))
+        if path == "/open" and set(body) == {"id"}:
+            return projects.open_project(body["id"], on_start=self.open_started)
+        if path == "/auto" and set(body) == {"id", "enabled"}:
+            root = projects.resolve(body["id"])
+            projects.check_root(root)
+            stacks.save(root, body["enabled"])
+            return {}
+        action = body.get("action")
+        if path != "/control" or action not in ("start", "up", "stop", "restart", "stackStop", "stopAll"):
+            raise ValueError()
+        fields = {"action"} if action == "stopAll" else {"action", "id"}
+        if set(body) != fields and set(body) != fields | {"confirm"}:
+            raise ValueError()
+        if action in ("start", "up") and "confirm" in body:
+            raise ValueError()
+        if action == "start":
+            return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
+        live, total = inventory()
+        if action == "stopAll":
+            targets = sorted(set(projects.paths().values()).intersection(live))
+        else:
+            targets = [projects.resolve(body["id"])]
+            if action in ("restart", "up"):
+                projects.check_root(targets[0])
+        if not targets or any(root not in live for root in targets):
+            raise ControlError("Boxa už neběží. Obnov seznam.")
+        self.stacks.idle(targets)
+        if action == "up":
+            root = targets[0]
+            self.stacks.up(current(root, live[root]), root, stacks.detect(root))
+            return {}
+
+        # Scope the confirmation to the exact containers and activity the user saw.
+        active = active_projects()
+        items = [{"name": root.name, "path": str(root), "working": root in active if active is not None else None}
+                 for root in targets]
+        snapshot = [action, items, [live[root] for root in targets]]
+        confirm = t3_web.sign(self.secret, "controls:" + json.dumps(snapshot))
+        if "confirm" not in body:
+            return {"confirm": confirm, "items": items, "unmanaged": total-len(items) if action=="stopAll" else 0}
+        token = body["confirm"]
+        if not isinstance(token, str) or not hmac.compare_digest(token.encode(), confirm.encode()):
+            raise ControlError("Změnil se seznam Box nebo aktivita agentů. Zkontroluj ho a potvrď znovu.")
+        if action == "stackStop":
+            root = targets[0]
+            self.stacks.stop(current(root, live[root]), root)
+            return {}
+
+        failed = []
+        for root in targets:
+            try:
+                stop_box(root, live[root])
+            except (OSError, RuntimeError, ValueError, sp.SubprocessError):
+                failed.append(root.name)
+        if failed:
+            raise ControlError("Zastavení nebo úklid se nezdařil u " + ", ".join(failed) + ". Ověř stav.")
+        if action == "restart":
+            return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
+        return {"stopped": len(targets)}

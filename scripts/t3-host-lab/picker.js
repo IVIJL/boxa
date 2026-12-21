@@ -1,0 +1,417 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const app = "http://127.0.0.1:39830";
+const picker = $("picker");
+const embedded = window.parent !== window;
+const query = $("query");
+const list = $("list");
+const sessionKey = "boxa.lab.session";
+const recentKey = "boxa.lab.recent";
+const launch = new URLSearchParams(location.hash.slice(1)).get("launch");
+if (location.hash) history.replaceState(null, "", "/");
+function session() {
+  try { return localStorage.getItem(sessionKey) || "t3-browser"; }
+  catch { return "t3-browser"; }
+}
+let recent = {};
+try { recent = JSON.parse(localStorage.getItem(recentKey)) || {}; } catch {}
+let projects = [];
+let filter = "all";
+let busy = false;
+
+function el(tag, cls, text) {
+  const x = document.createElement(tag);
+  if (cls) x.className = cls;
+  if (text) x.textContent = text;
+  return x;
+}
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "#" + name);
+  svg.append(use);
+  return svg;
+}
+
+function notice(message = "") {
+  $("notice").textContent = message;
+  $("notice").hidden = !message;
+}
+
+async function post(path, body = {}) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Boxa": session()},
+    body: JSON.stringify(body), credentials: "same-origin", redirect: "error", cache: "no-store"
+  });
+  const result = await response.json();
+  if (response.status === 401) {
+    throw new Error(path === "/launch" ?
+      "Odkaz už neplatí. Ve WSL spusť boxa t3 --lab pro nový odkaz." :
+      "Přihlášení k Projektům se nepodařilo ověřit. Ve WSL spusť boxa t3 --lab --pair a otevři soukromý odkaz ve stejném prohlížeči.");
+  }
+  if (!response.ok) throw new Error(result.error || "Služba Boxy neodpověděla.");
+  return result;
+}
+
+let expanded = null;
+let worktrees = null;
+let docker = false;
+let unmanaged = 0;
+let version = 0;
+let loading = false;
+const stacks = {on:"Stack běží", off:"Stack vypnutý", starting:"Stack se spouští…",
+  partial:"Běží část stacku", error:"Chyba spuštění stacku", unknown:"Stav stacku neznámý"};
+
+function actions(p, options) {
+  const box = el("div", "actions");
+  for (const [action, label, cls] of options) {
+    const button = el("button", cls, label);
+    button.disabled = !docker || p.stack === "starting";
+    button.onclick = () => control(action, p);
+    box.append(button);
+  }
+  return box;
+}
+
+async function loadTrees(p) {
+  const request = worktrees = {id:p.id};
+  render(true);
+  try {
+    request.data = await post("/worktrees", {id:p.id});
+    request.time = new Date().toLocaleTimeString("cs-CZ");
+  } catch (e) {
+    request.error = e.message;
+  }
+  if (request === worktrees && expanded === p.id) render(true);
+}
+
+function treePanel(p) {
+  const box = el("section","trees");
+  box.setAttribute("aria-live","polite");
+  const top = el("div","tool"), intro = el("div");
+  const available = docker && p.running && !p.protected;
+  const view = available && worktrees?.id === p.id ? worktrees : null;
+  const data = view?.data;
+  const pending = view && !data && !view.error;
+  const hint = !available ? "Přehled je dostupný v běžící Boxě projektu." :
+    pending ? "Kontroluji stav v Boxě…" : view?.error ||
+    (data ? (data.items.length ? "Stav v " + view.time + " · Všechny větve sdílejí Docker této Boxy." :
+        "V kořeni projektu není hlavní checkout Gitu.") :
+        "Větve, místní změny a velikost vedlejších pracovních kopií.");
+  intro.append(el("h2","","Git worktrees"), el("p",view?.error ? "warning" : "",hint));
+  top.append(intro);
+  if (available) {
+    const actions = el("div","actions");
+    const button = el("button","",pending ? "Načítám…" : data ? "Obnovit" : "Zobrazit");
+    button.disabled = !!pending;
+    button.setAttribute("aria-label",button.textContent + " worktrees · " + p.name);
+    button.onclick = () => loadTrees(p);
+    actions.append(button);
+    top.append(actions);
+  }
+  box.append(top);
+  const states = {clean:"Bez změn",dirty:"Změny",unknown:"Stav neověřen",
+    outside:"Mimo projekt nebo neověřená cesta",prunable:"Chybí pracovní kopie"};
+  for (const item of data?.items || []) {
+    const line = el("div","tree");
+    const text = el("div");
+    const flags = [states[item.state] || states.unknown];
+    if (item.ignored) flags.push("Ignorované soubory");
+    if (item.locked) flags.push("Zamčeno");
+    let path = item.main ? "Hlavní checkout" : item.path;
+    if (!item.main && Number.isFinite(item.kib))
+      path += " · " + (item.kib / 1024).toLocaleString("cs-CZ",{maximumFractionDigits:1}) + " MiB";
+    text.append(el("strong","",item.branch),el("span","",path));
+    const ok = item.state === "clean" && flags.length === 1;
+    line.append(text,el("span",ok ? "clean" : "warning",flags.join(" · ")));
+    box.append(line);
+  }
+  if (data?.more) box.append(el("p","warning","Další nezobrazené worktrees · " + data.more));
+  return box;
+}
+
+function details(p) {
+  const panel = el("div", "detail");
+  const tool = (title, hint, options) => {
+    const line = el("div", "tool"), intro = el("div");
+    intro.append(el("h2", "", title), el("p", "", hint));
+    line.append(intro);
+    if (options.length) line.append(actions(p, options));
+    panel.append(line);
+  };
+  tool(!docker ? "Docker není dostupný" : p.running ? "Boxa běží" : "Boxa je vypnutá", p.path,
+    p.running ? [["restart","Restartovat"],["stop","Zastavit Boxu","danger"]] :
+      [["start","Spustit Boxu","primary"]]);
+  const hint = p.changed ? "Konfigurace se změnila. Vypni automatický start a nastav ho znovu." :
+    !p.compose ? "V kořeni ani ve složce docker/ není soubor Compose." :
+    p.stack === "error" ? "Spuštění selhalo. Zkus znovu nebo ověř docker compose v terminálu Boxy." :
+    p.compose + (p.running ? "" : " · Nejprve spusť Boxu.");
+  tool("Docker Compose" + (p.stack ? " · " + stacks[p.stack] : ""), hint,
+    p.compose && p.running ? [["up","Up","primary"],["stackStop","Stop"]] : []);
+  if (p.compose || p.auto) {
+    const label = el("label", "auto");
+    const toggle = el("input");
+    toggle.type = "checkbox";
+    toggle.checked = p.auto;
+    toggle.onchange = () => {
+      const desired = toggle.checked;
+      toggle.checked = p.auto;
+      return control("auto",p,desired);
+    };
+    label.append(toggle,el("span","","Při spuštění Boxy z T3 automaticky spustit stack"));
+    panel.append(label);
+  }
+  panel.append(treePanel(p));
+  return panel;
+}
+
+function ask(action, data) {
+  const titles = {stopAll:"Zastavit všechny Boxy", stop:"Zastavit Boxu",
+    restart:"Restartovat Boxu", stackStop:"Zastavit stack"};
+  const dialog = $("confirm");
+  $("confirmTitle").textContent = titles[action] + "?";
+  $("accept").textContent = action === "restart" ? "Restartovat" : "Zastavit";
+  $("impact").textContent = (action === "stackStop" ?
+    "Služby Compose se zastaví. Boxa a agenti poběží dál." :
+    (action === "stopAll" ? "Platí i pro Boxy spuštěné mimo T3. " : "") +
+    "Ukončí se agenti, terminály a stacky uvnitř Boxy. Zkontroluj i práci mimo T3. " +
+    "Boxa zachová pojmenované svazky a uklidí nepoužívané anonymní svazky.") +
+    (data.unmanaged ? " Počet vynechaných kontejnerů mimo katalog je " + data.unmanaged + "." : "");
+  $("targets").replaceChildren();
+  for (const item of data.items) {
+    const li = el("li", "", item.name);
+    li.append(el("span","path",item.path));
+    if (item.working !== false)
+      li.append(el("span","warning",item.working ? "V T3 právě běží úloha." : "Aktivitu T3 nelze ověřit."));
+    $("targets").append(li);
+  }
+  return new Promise(resolve => {
+    let confirmed = false;
+    $("accept").onclick = () => { confirmed = true; dialog.close(); };
+    $("cancel").onclick = () => dialog.close();
+    dialog.onclose = () => resolve(confirmed);
+    dialog.showModal();
+    $("cancel").focus();
+  });
+}
+
+function lock(value) {
+  busy = value;
+  version++;
+  list.inert = value;
+  query.disabled = value;
+  $("reload").disabled = value;
+  $("close").disabled = value;
+  $("stopAll").disabled = value || !docker || !projects.some(p => p.running);
+  for (const tab of document.querySelectorAll("[data-filter]")) tab.disabled = value;
+}
+
+async function control(action, p, enabled) {
+  if (busy) return;
+  lock(true);
+  const title = p ? p.name + " · " : "";
+  const pending = {start:"Spouštím Boxu a ověřuji agenty…",stop:"Zastavuji Boxu…",
+    restart:"Restartuji Boxu a ověřuji agenty…",stopAll:"Zastavuji Boxy…",
+    up:"Spouštím stack…",stackStop:"Zastavuji stack…",auto:"Ukládám nastavení…"};
+  const done = {start:"Boxa běží.",stop:"Boxa zastavena.",restart:"Boxa restartována.",
+    up:"Spuštění stacku zadáno.", stackStop:"Stack zastaven.",
+    auto:enabled ? "Stack se spustí při příštím startu Boxy z T3." : "Automatický start stacku vypnut."};
+  let message = "";
+  try {
+    const body = p ? {id:p.id,action} : {action};
+    if (!["auto","start","up"].includes(action)) {
+      notice("Kontroluji běžící Boxy…");
+      const data = await post("/control", body);
+      notice();
+      if (!data.confirm || !await ask(action,data)) return;
+      body.confirm = data.confirm;
+    }
+    notice(title + pending[action]);
+    worktrees = null;
+    const data = action === "auto" ? await post("/auto",{id:p.id,enabled}) : await post("/control",body);
+    message = action === "stopAll" ? "Zastavené Boxy · " + data.stopped : title + done[action];
+    if (data.providerWarning) message += " Některý agent ještě není připraven.";
+  } catch (e) {
+    message = e.message;
+  } finally {
+    lock(false);
+    notice(message);
+    await showProjects(true);
+  }
+}
+$("stopAll").onclick = () => control("stopAll");
+
+function render(keepScroll = false) {
+  const offset = keepScroll ? list.scrollTop : 0;
+  const count = projects.filter(p=>p.running).length;
+  $("running").textContent = docker ? "Běžící Boxy · " + count : "Docker není dostupný";
+  $("hintLab").textContent = (unmanaged ? "Mimo katalog · " + unmanaged + ". " : "") +
+    "Pozor, agent z Boxy může přes Git spustit kód na hostu. Otevírej jen důvěryhodné projekty.";
+  $("stopAll").disabled = busy || !docker || !count;
+  const term = query.value.toLocaleLowerCase().trim();
+  const shown = projects.filter(p =>
+    (filter === "all" || (filter === "recent" ? recent[p.id] : filter === "added" ? p.added : p.running))
+    && p.path.toLocaleLowerCase().includes(term));
+  shown.sort((a, b) => (recent[b.id]?.time || 0) - (recent[a.id]?.time || 0)
+                   || Number(b.added) - Number(a.added) || Number(b.running) - Number(a.running) || a.name.localeCompare(b.name, "cs"));
+  $("count").textContent = shown.length + " / " + projects.length;
+  list.replaceChildren();
+  if (!shown.length) {
+    list.append(el("p", "empty", term ? "Žádná shoda. Zkus jinou část názvu." :
+      filter === "all" ? "Žádné projekty v adresáři projektů ani v registru Boxy." :
+      "Tady zatím nic není. Zobraz všechny projekty."));
+  }
+  for (const p of shown) {
+    const row = el("div", "row");
+    const open = el("button", "open");
+    open.title = p.path;
+    const names = el("span", "names");
+    const name = el("span", "name", p.name);
+    if (p.running) {
+      const dot = el("i");
+      dot.title = "Boxa běží";
+      name.append(dot);
+    }
+    const info = [!docker ? "Stav neznámý" : p.running ? "Běží" : "Vypnutá"];
+    if (p.protected) info.unshift("Řídicí složka Boxy · použij jiný checkout");
+    if (p.working) info.push("Aktivní úloha");
+    if (p.stack) info.push(stacks[p.stack]);
+    if (p.auto) info.push(p.changed ? "Změna Compose" : "Auto");
+    if (projects.some(other => other.name === p.name && other.id !== p.id)) info.unshift(p.path);
+    const color = p.changed || p.stack === "error" ? "warning" : p.running ? "running" : "";
+    names.append(name, el("span", "path " + color, info.join(" · ")));
+    open.disabled = !docker || !!p.protected;
+    open.append(icon("folder"), names, el("span", "action", p.added ? (p.running ? "Otevřít" : "Spustit") : "Přidat"));
+    open.onclick = () => selectProject(p);
+    const manage = el("button","manage","Boxa");
+    manage.disabled = !!p.protected && !p.running;
+    const isOpen = expanded === p.id;
+    manage.setAttribute("aria-expanded",String(isOpen));
+    manage.setAttribute("aria-label","Ovládání Boxy " + p.name);
+    manage.append(icon("down"));
+    manage.onclick = () => {
+      worktrees = null;
+      expanded = isOpen ? null : p.id;
+      render(true);
+      const selected = list.querySelector?.('[aria-expanded="true"]');
+      selected?.focus({preventScroll:true});
+      selected?.parentElement.scrollIntoView({block:"nearest"});
+    };
+    row.append(open, manage);
+    if (isOpen) {
+      row.className += " expanded";
+      row.append(details(p));
+    }
+    list.append(row);
+  }
+  list.scrollTop = offset;
+}
+
+async function showProjects(quiet = false) {
+  if (busy) return;
+  const request = ++version;
+  loading = true;
+  if (!picker.open) {
+    query.value = "";
+    picker.showModal();
+    query.focus();
+  }
+  if (!quiet) {
+    notice();
+    $("reload").disabled = true;
+    list.replaceChildren(el("p", "empty", "Načítám projekty…"));
+  }
+  try {
+    const data = await post("/projects");
+    if (request !== version) return;
+    if (quiet && docker === data.docker && unmanaged === data.unmanaged &&
+        JSON.stringify(projects) === JSON.stringify(data.projects)) return;
+    projects = data.projects;
+    docker = data.docker;
+    if (!docker || !projects.some(p => p.id === expanded && p.running)) worktrees = null;
+    unmanaged = data.unmanaged;
+    if (!docker) notice("Docker neodpovídá. Spusť Docker a obnov seznam.");
+    else if ($("notice").textContent.startsWith("Docker neodpovídá")) notice();
+    render(quiet);
+  } catch (e) {
+    if (request !== version) return;
+    docker = false;
+    projects = [];
+    list.replaceChildren();
+    $("running").textContent = "Stav neznámý";
+    $("stopAll").disabled = true;
+    notice(e.message);
+  } finally {
+    if (request === version) {
+      loading = false;
+      $("reload").disabled = false;
+    }
+  }
+}
+
+function finish(data) {
+  if (embedded) window.parent.postMessage(data, app);
+  else if (data.type === "thread") location.replace(app + "/" +
+    encodeURIComponent(data.environment) + "/" + encodeURIComponent(data.thread));
+  else location.replace(app);
+}
+
+async function selectProject(p) {
+  if (busy) return;
+  lock(true);
+  notice("Připravuji " + p.name + " a kontroluji historii Codexu a Clauda…");
+  try {
+    const data = await post("/open", {id:p.id});
+    recent[p.id] = {time:Date.now()};
+    try { localStorage.setItem(recentKey, JSON.stringify(recent)); } catch {}
+    if (data.historyWarning || data.imported) {
+      notice(data.historyWarning ? "Historii se nepodařilo načíst. Při dalším výběru to zkusím znovu." :
+        "Historie v sekci Settled · " + data.imported + (data.imported===1 ? " vlákno" : data.imported<5 ? " vlákna" : " vláken"));
+      await new Promise(resolve => setTimeout(resolve, data.historyWarning ? 2800 : 850));
+    }
+    finish({type:"thread", environment:data.environment, thread:data.thread});
+  } catch (e) {
+    notice(e.message);
+    lock(false);
+    await showProjects(true);
+  }
+}
+$("reload").onclick = () => showProjects();
+$("close").onclick = () => finish({type:"close"});
+picker.oncancel = e => {
+  e.preventDefault();
+  if (!busy) finish({type:"close"});
+};
+query.oninput = () => render();
+query.onkeydown = e => {
+  if (e.key === "Enter" && !e.isComposing && list.querySelectorAll(".open").length === 1)
+    list.querySelector(".open").click();
+};
+for (const tab of document.querySelectorAll("[data-filter]")) {
+  tab.onclick = () => {
+    filter = tab.dataset.filter;
+    for (const other of document.querySelectorAll("[data-filter]"))
+      other.setAttribute("aria-pressed", String(other === tab));
+    render();
+  };
+}
+
+async function boot() {
+  if (!launch || embedded) return showProjects();
+  try {
+    const data = await post("/launch", {ticket:launch});
+    if (!data.url.startsWith(app + "/pair#token=")) throw Error("Neplatný odkaz na T3.");
+    try { localStorage.setItem(sessionKey, data.session); } catch {}
+    location.replace(data.url);
+  } catch (e) {
+    picker.showModal();
+    notice(e.message);
+  }
+}
+window.setInterval?.(() => {
+  if (picker.open && !document.hidden && !busy && !loading) showProjects(true);
+}, 5000);
+boot();

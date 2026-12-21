@@ -151,7 +151,7 @@ assert_eq "display default no port"  "foo.test"              "$(boxa::route_host
 
 # --- boxa::project_volume_regex --------------------------------------------
 
-assert_eq "project_volume_regex"     "^boxa-.+-(history|docker|gh|glab|jobs)$" \
+assert_eq "project_volume_regex"     "^boxa-.+-(history|docker|gh|glab|jobs|t3)$" \
     "$(boxa::project_volume_regex)"
 
 # --- boxa::names_from_path -------------------------------------------------
@@ -166,6 +166,7 @@ assert_eq "from_path VOL_DOCKER"         "boxa-boxa-docker"         "$BOXA_VOL_D
 assert_eq "from_path VOL_GH"             "boxa-boxa-gh"             "$BOXA_VOL_GH"
 assert_eq "from_path VOL_GLAB"           "boxa-boxa-glab"           "$BOXA_VOL_GLAB"
 assert_eq "from_path VOL_JOBS"           "boxa-boxa-jobs"           "$BOXA_VOL_JOBS"
+assert_eq "from_path VOL_T3"             "boxa-boxa-t3"             "$BOXA_VOL_T3"
 assert_eq "from_path WORKSPACE_ALIAS"    "/workspace/boxa"            "$BOXA_WORKSPACE_ALIAS"
 
 # Path with space + diacritics (the latent-bug scenario from the plan)

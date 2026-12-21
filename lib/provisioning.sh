@@ -65,6 +65,8 @@ BOXA_PROVISIONING_STEPS=(
     "mcp-onboarding|scripts/ensure-mcp-onboarding.sh|B"
     "claude-token|-|B"
     "https|-|B"
+    "t3-lab|-|B"
+    "t3-web|-|B"
     "host-binaries|-|C"
     "git|-|C"
     "docker|-|C"
@@ -99,6 +101,27 @@ boxa::provisioning_field() {
 boxa::provisioning_probe() {
     local id="$1"
     case "$id" in
+        t3-web)
+            local web="${XDG_STATE_HOME:-$HOME/.local/state}/boxa/t3"
+            if [ ! -f "$web/web-installed" ] && [ ! -f "$web/web.key" ]; then
+                printf 'declined'
+            elif python3 -IB "$BOXA_DIR/scripts/t3_install.py" --check-web >/dev/null 2>&1; then
+                printf 'ok'
+            else
+                printf 'missing'
+            fi
+            ;;
+        t3-lab)
+            # Lab is elective. A bare doctor --fix must never opt someone in.
+            local lab="$HOME/.local/state/boxa/t3-host-lab"
+            if [ ! -f "$lab/preferences.json" ]; then
+                printf 'declined'
+            elif python3 -IB "$BOXA_DIR/scripts/t3-host-lab/launch.py" --check-install >/dev/null 2>&1; then
+                printf 'ok'
+            else
+                printf 'missing'
+            fi
+            ;;
         https)
             # Shared source of truth: https.conf (read via lib/https.sh).
             # active -> ok; opted out -> declined; neither decided -> missing.
@@ -203,6 +226,12 @@ _boxa::json_bool() {
 boxa::repair_elective() {
     local id="$1"
     case "$id" in
+        t3-web)
+            python3 -I "$BOXA_DIR/scripts/t3.py" install --no-shortcut
+            ;;
+        t3-lab)
+            python3 -I "$BOXA_DIR/scripts/t3.py" install --lab --no-shortcut
+            ;;
         https)
             if declare -F _boxa::run_https_upgrade >/dev/null 2>&1; then
                 _boxa::run_https_upgrade
@@ -360,6 +389,19 @@ _boxa::run_step_a() {
     else
         BOXA_PROVISIONING_OK+=("$id")
     fi
+}
+
+# No image consumes these two files. Fail closed on missing revisions,
+# renames across the boundary or any other changed path.
+boxa::agent_text_only_update() {
+    local previous="$1"
+    [[ "$previous" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+    git -C "$BOXA_DIR" diff --quiet --no-ext-diff --no-renames "$previous" HEAD -- . \
+        ':(exclude)skills/boxa/SKILL.md' ':(exclude)skills/boxa/session-start.md' || return 1
+    local changed
+    changed=$(git -C "$BOXA_DIR" diff --name-only --no-ext-diff --no-renames \
+        "$previous" HEAD -- skills/boxa/SKILL.md skills/boxa/session-start.md) || return 1
+    [ -n "$changed" ]
 }
 
 # True when <id> is a registered step.

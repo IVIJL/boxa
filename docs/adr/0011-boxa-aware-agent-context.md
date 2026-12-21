@@ -155,11 +155,19 @@ container image via `Dockerfile COPY`. They are container-only paths
 the container has its own root filesystem); the host's
 Claude/Codex installs are not touched.
 
-The hook output is ~12 lines: identity (project name), the three
-boundary facts (host-only CLI, default-deny network, dev URL
-bypass), and a pointer to the `boxa` skill for full guidance.
-Cost is fixed per session for Claude Code and Codex (`SessionStart`
-fires once).
+The hook reads plain text from the fixed path
+`/home/node/.agents/skills/boxa/session-start.md` on each SessionStart.
+The host publishes this file by atomic rename as part of the existing
+`boxa-skill` provisioning step. The read-only directory mount lets
+running Containers pick up the replacement. Only `{{project}}` is
+substituted, as data in jq. Never evaluate this text as shell code or
+read it from the working directory. Missing, redirected, oversized or
+empty instructions fall back to a small built-in boundary reminder.
+The hook keeps ownership of the identity prefix and the host no-op.
+Respect user-managed links in the skill tree. Warn and skip a linked
+destination without writing through it or failing unrelated updates.
+Legacy images keep their built-in instructions if the host reader is
+absent. Refuse a redirected or non-executable reader.
 
 ### Upstream agent-browser skill
 
@@ -198,6 +206,7 @@ skill.
 | Container identity file | `/etc/boxa/identity.json` (container) | `scripts/boxa-entrypoint.sh` root phase |
 | Boxa skill source | `<boxa-repo>/skills/boxa/SKILL.md` | committed to git |
 | Boxa skill install | `~/.agents/skills/boxa/` (host) | `install.sh` + `boxa update` |
+| Session text | `skills/boxa/session-start.md` → `~/.agents/skills/boxa/session-start.md` | same provisioning step |
 | Boxa skill per-agent symlinks | `~/.claude/skills/boxa`, `~/.codex/skills/boxa` (host) | same |
 | Upstream agent-browser skill | `~/.agents/skills/agent-browser/` + agent symlinks (host) | `install.sh` + `boxa update` via `npx skills add` |
 | Identity hook script | `/usr/local/bin/boxa-identity-context.sh` (container) | image bake via Dockerfile |
@@ -208,7 +217,17 @@ Host install runs once at `install.sh` and refreshes at every
 `boxa update`. Container artifacts ride with the image rebuild
 cadence. The two cadences are decoupled: skill content (changes
 often) is live from host file system; hook + managed configs (rarely
-change) are baked.
+change) are baked. For old images with managed hooks and no
+`io.boxa.agent-context=shared-v1` label, the launcher mounts the reader
+from the trusted Boxa installation read-only at the existing hook path
+when creating a Container. This fixed reader may stay pinned to its
+original inode. All changing text uses the directory mount. Containers
+created before this transition need a one-time migration or recreation.
+
+After a pull limited to the two agent text files, `boxa update` checks
+that provisioning succeeded and skips the image build. Other changes,
+unknown revisions and explicit build flags retain the normal build path.
+Existing conversations keep their loaded context until a new SessionStart.
 
 ## Considered options
 
@@ -306,7 +325,7 @@ install always runs host-side.
   `install.sh` (the `npx skills add` call) which requires `npx` to
   be available on the host.
 - The container hook adds one small session-start shell exec and
-  emits ~12 lines of static context after the identity guard.
+  emits at most 16 KiB of template text plus identity and substitutions.
 - The `boxa` skill description must remain accurate as the CLI
   surface evolves; routine `boxa <subcommand>` additions don't
   require updates (the skill points to `boxa --help`), but
