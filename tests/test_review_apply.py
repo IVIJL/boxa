@@ -290,6 +290,11 @@ class DisplayedDiff(unittest.TestCase):
             (b"ab\n", "a\u2028b\n".encode(), "\\u2028"),
             (b"ab\n", b"a\x00b\n", "\\x00"),
             (b"ab\n", b"a\xffb\n", "\\xff"),
+            # A content line that looks like a diff file or hunk header.
+            (b"x\n", b"++safe\r\n", "\\r"),
+            (b"x\n", "++a‮b\n".encode(), "\\u202e"),
+            (b"x\n", b"@@ fake\r\n", "\\r"),
+            (b"x\n", b"++tail", "(no newline at end of file)"),
         ]
         for old, new, marker in cases:
             html = self.diff(old, new)

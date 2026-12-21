@@ -102,12 +102,14 @@ def _diff(old: Optional[bytes], new: Optional[bytes], label: str) -> str:
                     "display.</p>")
         return "<p>No textual difference.</p>"
     out = []
-    for line in lines:
-        if line.startswith(("+++", "---")):
-            out.append(f"<span class=\"file\">{escape(line)}</span>")
+    for number, line in enumerate(lines):
+        # Only the first two lines are file headers. A content line may itself
+        # start with "++" or "--" and must still go through _visible().
+        if number < 2:
+            out.append(f"<span class=\"file\">{_visible(line)}</span>")
             continue
         if line.startswith("@@"):
-            out.append(f"<span class=\"hunk\">{escape(line)}</span>")
+            out.append(f"<span class=\"hunk\">{_visible(line)}</span>")
             continue
         cls = {"+": "add", "-": "del"}.get(line[:1], "ctx")
         body = line[1:]
