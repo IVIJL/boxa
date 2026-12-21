@@ -1,0 +1,30 @@
+# 05 — Keep shared sessions while protecting automatic startup
+
+Status: ready-for-agent
+
+## Parent
+
+[ADR 0040 — Review protected changes while sharing a Git checkout](../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed)
+
+## What to build
+
+Implement the proven profile layout for an opt-in test installation.
+Start Claude and Codex from two Containers and from the host without
+letting a Container rewrite startup code on the host.
+
+## Acceptance criteria
+
+- [ ] Pass issue 02's refresh, history, absolute-path and concurrent-session suite. Preserve existing authentication and account selection across restarts without copying credentials into backups, pending proposals or logs.
+- [ ] Protect automatic instructions even when stored under skills, agent hooks, managed policy, plugin and executable paths and status lines. Keep Container setup, wrappers, existing guard hooks and updates working. Verify CLI, T3 and Job launch paths independently.
+- [ ] Reject cross-mount aliases and mixed old and new writable layouts before activation. Never silently stop another Container. Provide actionable compatibility findings and a reversible migration plan.
+- [ ] Exercise an out-of-date Container and an unsupported profile layout. The existing installation remains usable. Document residual access to shared accounts and history.
+- [ ] Demonstrate on opt-in fixtures that a rollback preserves the latest credentials, session state and user changes. No real account migration in this issue.
+
+## Blocked by
+
+- [02 — Prove login refresh and history survive protected profiles](02-profile-proof.md)
+- [03 — Review a proposed change in a host-only browser](03-host-review.md)
+
+## Comments
+
+Preserve ADR 0025's per-path consent, ADR 0028's launch-time injection and the existing Container identity and management hooks.

@@ -17,6 +17,24 @@ an agent to that Project Container. **HOST WSL** labels a native provider
 that runs under the host user. ADR 0039 defines their permissions and the
 trust boundary for host Git.
 
+### Protected changes (proposed in ADR 0040)
+
+**Shared checkout**:
+One **Project** working directory where the user and agent share the
+current branch, staged changes and local history.
+
+**Protected change**:
+A proposed change from a **Container** that requires the user's decision
+before it may affect the specified targets.
+
+**Approved version**:
+The precise content the user authorized for a particular purpose and
+scope, including any code it relies on to run automatically on the host.
+
+**Shared skill**:
+A user skill or command available across the user's **Containers**.
+Its host version may differ until the user accepts a change.
+
 ### Firewall
 
 **Allowlist**:

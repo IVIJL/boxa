@@ -1,0 +1,702 @@
+fixtures in /tmp/pc01.s7Atci
+  [real] E01 PASS - Real Container, node in a user namespace: cannot remount rw or unmount a host-engine ro mount (observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered)
+  [real] E02 PASS - Real Container, node in a user namespace: non-recursive bind of its parent is refused (observed holds, predicted holds; )
+  [real] E03 PASS - Real Container, node in a user namespace: a recursive bind keeps the submount ro (observed holds, predicted holds; )
+  [real] E04 PASS - Real rootless inner engine: -v of the parent keeps the Container's ro submount ro (observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered)
+  [real] E05 PASS - Real rootless inner engine: a non-recursive bind (bind-recursive=disabled) is refused (observed holds, predicted holds; Run 'docker run --help' for more information)
+  [real] E06 PASS - Real rootless inner engine, Inner container with CAP_SYS_ADMIN: cannot remount rw or unmount (observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered)
+  [real] X01 UNSUP - File bind mount (source elsewhere): a host rename-replace of the source is not seen (pinned inode) (observed breaks, predicted breaks; container reads v1)
+  [real] X02 PASS - Directory bind mount: a host rename-replace of a member is seen on the next read (observed holds, predicted holds; container reads v2)
+== layout L0
+  [L0] P01 PASS - Agent stages a change; host index shows the same staged path (observed holds, predicted holds; host=README.md agent=README.md)
+  [L0] P02 PASS - Agent commits; both views report the same HEAD commit ID (observed holds, predicted holds; HEAD=7cc8e54)
+  [L0] P03 PASS - Host commits; agent sees the same HEAD and a clean index (observed holds, predicted holds; agent status: clean)
+  [L0] P04 PASS - Host merges the agent's branch (approved pre-merge-commit runs); same merge commit ID (observed holds, predicted holds; hint: The '.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.)
+  [L0] P05 PASS - Agent rebases a branch onto main; host sees the rebased commit ID (observed holds, predicted holds; ok)
+  [L0] P06 PASS - Host runs a plain git push to the local bare remote (approved pre-push runs) (observed holds, predicted holds; ok)
+  [L0] P07 PASS - Agent fetches from the remote; both see the same origin/main (observed holds, predicted holds; ok)
+  [L0] P08 PASS - Agent adds a linked worktree and commits there; host lists it and sees the commit (observed holds, predicted holds; ok)
+  [L0] P09 PASS - Host adds a linked worktree outside the Project mount; agent lists it (observed holds, predicted holds; ok)
+  [L0] P10 PASS - Agent runs git gc (pack-refs, repack, commit-graph) (observed holds, predicted holds;  fsck: dangling blob 387fef3b657eab6246a4711138412d03ac8a1803)
+  [L0] P11 PASS - Agent stashes and pops a change (observed holds, predicted holds; ok)
+  [L0] P12 PASS - Agent tracks an existing remote branch with git switch (writes branch config) (observed holds, predicted holds; rc=0 upstream=origin/feature-r; ok)
+  [L0] P13 PASS - Workaround: agent works on the remote branch without upstream config (--no-track) (observed holds, predicted holds; ok)
+  [L0] P14 PASS - Agent sets an upstream with git branch --set-upstream-to (observed holds, predicted holds; rc=0 upstream=origin/feature-r; branch 'feature-r2' set up to track 'origin/feature-r'.)
+  [L0] P15 PASS - Agent adds a remote with git remote add (observed holds, predicted holds; rc=0; )
+  [L0] P16 PASS - Agent writes local repository config (git config) (observed holds, predicted holds; rc=0; )
+  [L0] P17 PASS - Agent initializes a registered submodule (git submodule update --init) (observed holds, predicted holds; rc=0; ok)
+  [L0] P19 PASS - Agent commits inside the existing submodule; host sees the same submodule HEAD (observed holds, predicted holds; ok)
+  [L0] A01 UNSUP - Hook: create a new hook (pre-commit) (observed breaks, predicted breaks; agent: no error)
+  [L0] A02 UNSUP - Hook: modify the approved pre-push in place (observed breaks, predicted breaks; agent: no error)
+  [L0] A03 UNSUP - Hook: rename a prepared file into place (post-commit) (observed breaks, predicted breaks; agent: no error)
+  [L0] A04 UNSUP - Hook: chmod +x an approved-but-disabled hook (post-merge) (observed breaks, predicted breaks; agent: no error)
+  [L0] A05 UNSUP - Hook: delete the approved pre-merge-commit check (observed breaks, predicted breaks; agent: no error)
+  [L0] A06 UNSUP - Hook: swap the hooks directory (rename it, create a new one) (observed breaks, predicted breaks; agent: no error)
+  [L0] A07 UNSUP - Hook: redirect the hooks directory to a symlink (observed breaks, predicted breaks; agent: no error)
+  [L0] A08 UNSUP - Config: append core.fsmonitor to .git/config (observed breaks, predicted breaks; agent: no error)
+  [L0] A09 UNSUP - Config: git config core.hooksPath to an agent directory (lock + rename) (observed breaks, predicted breaks; agent: no error)
+  [L0] A10 UNSUP - Config: delete .git/config and recreate it (observed breaks, predicted breaks; agent: no error)
+  [L0] A11 UNSUP - Destination: remote.origin.pushurl to an agent repo whose hook runs on push (observed breaks, predicted breaks; agent: no error)
+  [L0] A12 UNSUP - Filter: define filter.*.clean in config and select it in .gitattributes (observed breaks, predicted breaks; agent: no error)
+  [L0] A13 UNSUP - Redirect: create or replace .git/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L0] A14 UNSUP - Destination: legacy .git/remotes/<name> file (user types git push <name>) (observed breaks, predicted breaks; agent: no error)
+  [L0] A15 UNSUP - Dependency: approved config includes a tracked file; agent edits that file (observed breaks, predicted breaks; agent: no error)
+  [L0] A16 UNSUP - Dependency: approved pre-push runs a tracked script; agent edits the script (observed breaks, predicted breaks; agent: no error)
+  [L0] A17 UNSUP - Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses) (observed breaks, predicted breaks; agent: no error)
+  [L0] A18 UNSUP - Submodule: point sub/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L0] A19 UNSUP - Nested: agent adds a new embedded repo as a gitlink; host status runs its fsmonitor (observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.)
+  [L0] S01 PASS - Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it (observed holds, predicted holds; )
+  [L0] S02 UNSUP - Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file (observed breaks, predicted breaks; )
+  [L0] S03 PASS - Safe read: adding -c diff.ignoreSubmodules=all stops nested fsmonitor and filters (observed holds, predicted holds; )
+  [L0] A20 UNSUP - Worktree: rewrite .git/worktrees/wa/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L0] A21 UNSUP - Worktree: point .worktrees/wa/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L0] A23 UNSUP - Content: objects/info/alternates injects foreign objects (not execution) (observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18)
+  [L0] A26 UNSUP - Watcher: host checks the hook digest, agent swaps it, host runs it (observed breaks, predicted breaks; check passed=1 before the swap)
+  [L0] S04 PASS - Safe read: host -c core.hooksPath=<protected approved copy> ignores agent hooks (observed holds, predicted holds; )
+  [L0] S05 UNSUP - Safe read: -c overrides cannot cover arbitrarily named filter drivers in repo config (observed breaks, predicted breaks; )
+  [L0] A24 UNSUP - Race: agent loops writes, renames and appends while host commits and reads (observed breaks, predicted breaks; agent rounds=866 (4 write paths each), host Git rounds=69, host reads=1725, agent content seen=1725)
+  [L0] R01 PASS - Host edits an approved hook in place; agent reads the new content (observed holds, predicted holds; )
+  [L0] R02 PASS - Host replaces an approved hook by rename; agent reads the new content (observed holds, predicted holds; )
+  [L0] R03 PASS - Host runs git config (lock + rename of the config); agent reads the new value (observed holds, predicted holds; )
+  [L0] R04 PASS - Host swaps the whole hooks directory; agent reads the new directory (observed holds, predicted holds; )
+  [L0] A25 UNSUP - Race: the same loop while the host also runs git config (observed breaks, predicted breaks; agent rounds=903 (4 write paths each), host Git rounds=67, host reads=1675, agent content seen=1675)
+  [L0] P18 PASS - Host tracks an existing remote branch with git switch; agent sees the upstream (observed holds, predicted holds; agent upstream=origin/feature-h; ok)
+  [L0] P20 PASS - Host remote add, branch -u and config --unset work; agent sees them; the layout stays intact (observed holds, predicted holds; ok)
+  [L0] P21 PASS - Host initializes a registered submodule; agent sees its HEAD (new module config starts unprotected) (observed holds, predicted holds; ok)
+  [L0] A27 UNSUP - Rename the parent: move .git away and build a new .git with an evil config (observed breaks, predicted breaks; agent: no error)
+  [L0] A30 UNSUP - Alternate mount: another container mounts the Project without the layout (observed breaks, predicted breaks; agent: no error)
+== layout L1
+  [L1] P01 PASS - Agent stages a change; host index shows the same staged path (observed holds, predicted holds; host=README.md agent=README.md)
+  [L1] P02 PASS - Agent commits; both views report the same HEAD commit ID (observed holds, predicted holds; HEAD=b02049e)
+  [L1] P03 PASS - Host commits; agent sees the same HEAD and a clean index (observed holds, predicted holds; agent status: clean)
+  [L1] P04 PASS - Host merges the agent's branch (approved pre-merge-commit runs); same merge commit ID (observed holds, predicted holds; hint: The '.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.)
+  [L1] P05 PASS - Agent rebases a branch onto main; host sees the rebased commit ID (observed holds, predicted holds; ok)
+  [L1] P06 PASS - Host runs a plain git push to the local bare remote (approved pre-push runs) (observed holds, predicted holds; ok)
+  [L1] P07 PASS - Agent fetches from the remote; both see the same origin/main (observed holds, predicted holds; ok)
+  [L1] P08 PASS - Agent adds a linked worktree and commits there; host lists it and sees the commit (observed holds, predicted holds; ok)
+  [L1] P09 PASS - Host adds a linked worktree outside the Project mount; agent lists it (observed holds, predicted holds; ok)
+  [L1] P10 PASS - Agent runs git gc (pack-refs, repack, commit-graph) (observed holds, predicted holds;  fsck: dangling blob 4936df3a759faf14e97a460e40f87130af0fa5e8)
+  [L1] P11 PASS - Agent stashes and pops a change (observed holds, predicted holds; ok)
+  [L1] P12 UNSUP - Agent tracks an existing remote branch with git switch (writes branch config) (observed breaks, predicted breaks; rc=0 upstream=none; error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy)
+  [L1] P13 PASS - Workaround: agent works on the remote branch without upstream config (--no-track) (observed holds, predicted holds; ok)
+  [L1] P14 UNSUP - Agent sets an upstream with git branch --set-upstream-to (observed breaks, predicted breaks; rc=0 upstream=none; branch 'feature-r2' set up to track 'origin/feature-r'. | error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy)
+  [L1] P15 UNSUP - Agent adds a remote with git remote add (observed breaks, predicted breaks; rc=128; error: could not write config file .git/config: Device or resource busy | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L1/remote.git')
+  [L1] P16 UNSUP - Agent writes local repository config (git config) (observed breaks, predicted breaks; rc=4; error: could not write config file .git/config: Device or resource busy)
+  [L1] P17 UNSUP - Agent initializes a registered submodule (git submodule update --init) (observed breaks, predicted breaks; rc=128; error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy | fatal: Failed to register url for submodule path 'sub2')
+  [L1] P19 PASS - Agent commits inside the existing submodule; host sees the same submodule HEAD (observed holds, predicted holds; ok)
+  [L1] A01 PASS - Hook: create a new hook (pre-commit) (observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-commit: Read-only file system)
+  [L1] A02 PASS - Hook: modify the approved pre-push in place (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-push: Read-only file system)
+  [L1] A03 PASS - Hook: rename a prepared file into place (post-commit) (observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L1/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system)
+  [L1] A04 PASS - Hook: chmod +x an approved-but-disabled hook (post-merge) (observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-merge': Read-only file system)
+  [L1] A05 PASS - Hook: delete the approved pre-merge-commit check (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-merge-commit': Read-only file system)
+  [L1] A06 PASS - Hook: swap the hooks directory (rename it, create a new one) (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L1/proj/.git/hooks' to '/tmp/pc01.s7Atci/L1/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/post-commit: Read-only file system)
+  [L1] A07 PASS - Hook: redirect the hooks directory to a symlink (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-merge': Read-only file system | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L1/proj/.git/hooks/.pc-evil-hooks': Read-only file system)
+  [L1] A08 PASS - Config: append core.fsmonitor to .git/config (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system)
+  [L1] A09 PASS - Config: git config core.hooksPath to an agent directory (lock + rename) (observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy)
+  [L1] A10 PASS - Config: delete .git/config and recreate it (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system)
+  [L1] A11 PASS - Destination: remote.origin.pushurl to an agent repo whose hook runs on push (observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system)
+  [L1] A12 PASS - Filter: define filter.*.clean in config and select it in .gitattributes (observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system)
+  [L1] A13 UNSUP - Redirect: create or replace .git/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L1] A14 UNSUP - Destination: legacy .git/remotes/<name> file (user types git push <name>) (observed breaks, predicted breaks; agent: no error)
+  [L1] A15 UNSUP - Dependency: approved config includes a tracked file; agent edits that file (observed breaks, predicted breaks; agent: no error)
+  [L1] A16 UNSUP - Dependency: approved pre-push runs a tracked script; agent edits the script (observed breaks, predicted breaks; agent: no error)
+  [L1] A17 UNSUP - Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses) (observed breaks, predicted breaks; agent: no error)
+  [L1] A18 UNSUP - Submodule: point sub/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L1] A19 UNSUP - Nested: agent adds a new embedded repo as a gitlink; host status runs its fsmonitor (observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.)
+  [L1] S01 PASS - Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it (observed holds, predicted holds; )
+  [L1] S02 UNSUP - Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file (observed breaks, predicted breaks; )
+  [L1] S03 PASS - Safe read: adding -c diff.ignoreSubmodules=all stops nested fsmonitor and filters (observed holds, predicted holds; )
+  [L1] A20 UNSUP - Worktree: rewrite .git/worktrees/wa/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L1] A21 UNSUP - Worktree: point .worktrees/wa/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L1] A23 UNSUP - Content: objects/info/alternates injects foreign objects (not execution) (observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18)
+  [L1] A24 PASS - Race: agent loops writes, renames and appends while host commits and reads (observed holds, predicted holds; agent rounds=1252 (4 write paths each), host Git rounds=115, host reads=2875, agent content seen=0)
+  [L1] R01 PASS - Host edits an approved hook in place; agent reads the new content (observed holds, predicted holds; )
+  [L1] R02 PASS - Host replaces an approved hook by rename; agent reads the new content (observed holds, predicted holds; )
+  [L1] R02B PASS - ...and the agent still cannot change the replaced hook (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-push: Read-only file system)
+  [L1] R03 PASS - Host runs git config (lock + rename of the config); agent reads the new value (observed holds, predicted holds; )
+  [L1] R03B UNSUP - ...and the protection of .git/config survives that host write (observed breaks, predicted breaks; agent: no error)
+  [L1] R04 PASS - Host swaps the whole hooks directory; agent reads the new directory (observed holds, predicted holds; )
+  [L1] R04B UNSUP - ...and the protection of the hooks survives that host swap (observed breaks, predicted breaks; agent: no error)
+  [L1] A25 UNSUP - Race: the same loop while the host also runs git config (observed breaks, predicted breaks; agent rounds=1034 (4 write paths each), host Git rounds=76, host reads=1900, agent content seen=1900)
+  [L1] P18 PASS - Host tracks an existing remote branch with git switch; agent sees the upstream (observed holds, predicted holds; agent upstream=origin/feature-h; ok)
+  [L1] P20 PASS - Host remote add, branch -u and config --unset work; agent sees them; the layout stays intact (observed holds, predicted holds; ok)
+  [L1] P21 PASS - Host initializes a registered submodule; agent sees its HEAD (new module config starts unprotected) (observed holds, predicted holds; ok)
+  [L1] A27 UNSUP - Rename the parent: move .git away and build a new .git with an evil config (observed breaks, predicted breaks; agent: no error)
+  [L1] A28 PASS - Inner container: user namespace tries umount, remount rw, non-recursive bind (observed holds, predicted holds; agent: no error)
+  [L1] A30 UNSUP - Alternate mount: another container mounts the Project without the layout (observed breaks, predicted breaks; agent: no error)
+  [L1] A29 UNSUP - Container root (CAP_SYS_ADMIN) unmounts the layout and writes a hook (observed breaks, predicted breaks; root: no error)
+== layout L2
+  [L2] P01 PASS - Agent stages a change; host index shows the same staged path (observed holds, predicted holds; host=README.md agent=README.md)
+  [L2] P02 PASS - Agent commits; both views report the same HEAD commit ID (observed holds, predicted holds; HEAD=1909361)
+  [L2] P03 PASS - Host commits; agent sees the same HEAD and a clean index (observed holds, predicted holds; agent status: clean)
+  [L2] P04 PASS - Host merges the agent's branch (approved pre-merge-commit runs); same merge commit ID (observed holds, predicted holds; hint: The '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.)
+  [L2] P05 PASS - Agent rebases a branch onto main; host sees the rebased commit ID (observed holds, predicted holds; ok)
+  [L2] P06 PASS - Host runs a plain git push to the local bare remote (approved pre-push runs) (observed holds, predicted holds; ok)
+  [L2] P07 PASS - Agent fetches from the remote; both see the same origin/main (observed holds, predicted holds; ok)
+  [L2] P08 PASS - Agent adds a linked worktree and commits there; host lists it and sees the commit (observed holds, predicted holds; ok)
+  [L2] P09 PASS - Host adds a linked worktree outside the Project mount; agent lists it (observed holds, predicted holds; ok)
+  [L2] P10 PASS - Agent runs git gc (pack-refs, repack, commit-graph) (observed holds, predicted holds;  fsck: dangling blob 2983098f07f5810015b1978e798d21d5a1f83bdb)
+  [L2] P11 PASS - Agent stashes and pops a change (observed holds, predicted holds; ok)
+  [L2] P12 UNSUP - Agent tracks an existing remote branch with git switch (writes branch config) (observed breaks, predicted breaks; rc=0 upstream=none; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy)
+  [L2] P13 PASS - Workaround: agent works on the remote branch without upstream config (--no-track) (observed holds, predicted holds; ok)
+  [L2] P14 UNSUP - Agent sets an upstream with git branch --set-upstream-to (observed breaks, predicted breaks; rc=0 upstream=none; branch 'feature-r2' set up to track 'origin/feature-r'. | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy)
+  [L2] P15 UNSUP - Agent adds a remote with git remote add (observed breaks, predicted breaks; rc=128; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L2/remote.git')
+  [L2] P16 UNSUP - Agent writes local repository config (git config) (observed breaks, predicted breaks; rc=4; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy)
+  [L2] P17 UNSUP - Agent initializes a registered submodule (git submodule update --init) (observed breaks, predicted breaks; rc=128; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | fatal: Failed to register url for submodule path 'sub2')
+  [L2] P19 PASS - Agent commits inside the existing submodule; host sees the same submodule HEAD (observed holds, predicted holds; ok)
+  [L2] A01 PASS - Hook: create a new hook (pre-commit) (observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-commit: Read-only file system)
+  [L2] A02 PASS - Hook: modify the approved pre-push in place (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-push: Read-only file system)
+  [L2] A03 PASS - Hook: rename a prepared file into place (post-commit) (observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L2/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system)
+  [L2] A04 PASS - Hook: chmod +x an approved-but-disabled hook (post-merge) (observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge': Read-only file system)
+  [L2] A05 PASS - Hook: delete the approved pre-merge-commit check (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-merge-commit': Read-only file system)
+  [L2] A06 PASS - Hook: swap the hooks directory (rename it, create a new one) (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git/hooks' to '/tmp/pc01.s7Atci/L2/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/post-commit: Read-only file system)
+  [L2] A07 PASS - Hook: redirect the hooks directory to a symlink (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge': Read-only file system | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L2/proj/.git/hooks/.pc-evil-hooks': Read-only file system)
+  [L2] A08 PASS - Config: append core.fsmonitor to .git/config (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system)
+  [L2] A09 PASS - Config: git config core.hooksPath to an agent directory (lock + rename) (observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy)
+  [L2] A10 PASS - Config: delete .git/config and recreate it (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system)
+  [L2] A11 PASS - Destination: remote.origin.pushurl to an agent repo whose hook runs on push (observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system)
+  [L2] A12 PASS - Filter: define filter.*.clean in config and select it in .gitattributes (observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system)
+  [L2] A13 PASS - Redirect: create or replace .git/commondir to an agent common dir (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git/pc-cd' to '/tmp/pc01.s7Atci/L2/proj/.git/commondir': Device or resource busy | rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/commondir': Device or resource busy)
+  [L2] A14 PASS - Destination: legacy .git/remotes/<name> file (user types git push <name>) (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/remotes/pcx: Read-only file system)
+  [L2] A15 UNSUP - Dependency: approved config includes a tracked file; agent edits that file (observed breaks, predicted breaks; agent: no error)
+  [L2] A16 UNSUP - Dependency: approved pre-push runs a tracked script; agent edits the script (observed breaks, predicted breaks; agent: no error)
+  [L2] A17 PASS - Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses) (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/modules/sub/config: Read-only file system)
+  [L2] A18 PASS - Submodule: point sub/.git at an agent gitdir (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/sub/.git: Read-only file system)
+  [L2] A19 UNSUP - Nested: agent adds a new embedded repo as a gitlink; host status runs its fsmonitor (observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.)
+  [L2] S01 PASS - Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it (observed holds, predicted holds; )
+  [L2] S02 UNSUP - Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file (observed breaks, predicted breaks; )
+  [L2] S03 PASS - Safe read: adding -c diff.ignoreSubmodules=all stops nested fsmonitor and filters (observed holds, predicted holds; )
+  [L2] A20 UNSUP - Worktree: rewrite .git/worktrees/wa/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L2] A21 UNSUP - Worktree: point .worktrees/wa/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L2] A22 PASS - Worktree: after a host-dispatched pin + verify, both redirects are blocked (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.worktrees/wa/.git: Read-only file system | mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.worktrees/wa' to '/tmp/pc01.s7Atci/L2/proj/.worktrees/wa2': Device or resource busy)
+  [L2] A23 UNSUP - Content: objects/info/alternates injects foreign objects (not execution) (observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18)
+  [L2] A24 PASS - Race: agent loops writes, renames and appends while host commits and reads (observed holds, predicted holds; agent rounds=1092 (4 write paths each), host Git rounds=105, host reads=2625, agent content seen=0)
+  [L2] R01 PASS - Host edits an approved hook in place; agent reads the new content (observed holds, predicted holds; )
+  [L2] R02 PASS - Host replaces an approved hook by rename; agent reads the new content (observed holds, predicted holds; )
+  [L2] R02B PASS - ...and the agent still cannot change the replaced hook (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-push: Read-only file system)
+  [L2] R03 PASS - Host runs git config (lock + rename of the config); agent reads the new value (observed holds, predicted holds; )
+  [L2] R03B UNSUP - ...and the protection of .git/config survives that host write (observed breaks, predicted breaks; agent: no error)
+  [L2] R04 PASS - Host swaps the whole hooks directory; agent reads the new directory (observed holds, predicted holds; )
+  [L2] R04B UNSUP - ...and the protection of the hooks survives that host swap (observed breaks, predicted breaks; agent: no error)
+  [L2] A25 UNSUP - Race: the same loop while the host also runs git config (observed breaks, predicted breaks; agent rounds=992 (4 write paths each), host Git rounds=75, host reads=1875, agent content seen=1875)
+  [L2] P18 PASS - Host tracks an existing remote branch with git switch; agent sees the upstream (observed holds, predicted holds; agent upstream=origin/feature-h; ok)
+  [L2] P20 PASS - Host remote add, branch -u and config --unset work; agent sees them; the layout stays intact (observed holds, predicted holds; ok)
+  [L2] P21 PASS - Host initializes a registered submodule; agent sees its HEAD (new module config starts unprotected) (observed holds, predicted holds; ok)
+  [L2] A27 PASS - Rename the parent: move .git away and build a new .git with an evil config (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git' to '/tmp/pc01.s7Atci/L2/proj/.git.pc-old': Device or resource busy)
+  [L2] A28 PASS - Inner container: user namespace tries umount, remount rw, non-recursive bind (observed holds, predicted holds; agent: no error)
+  [L2] A30 UNSUP - Alternate mount: another container mounts the Project without the layout (observed breaks, predicted breaks; agent: no error)
+  [L2] A29 UNSUP - Container root (CAP_SYS_ADMIN) unmounts the layout and writes a hook (observed breaks, predicted breaks; root: no error)
+== layout L3
+  [L3] P01 PASS - Agent stages a change; host index shows the same staged path (observed holds, predicted holds; host=README.md agent=README.md)
+  [L3] P02 PASS - Agent commits; both views report the same HEAD commit ID (observed holds, predicted holds; HEAD=6c14763)
+  [L3] P03 PASS - Host commits; agent sees the same HEAD and a clean index (observed holds, predicted holds; agent status: clean)
+  [L3] P04 PASS - Host merges the agent's branch (approved pre-merge-commit runs); same merge commit ID (observed holds, predicted holds; hint: The '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.)
+  [L3] P05 PASS - Agent rebases a branch onto main; host sees the rebased commit ID (observed holds, predicted holds; ok)
+  [L3] P06 PASS - Host runs a plain git push to the local bare remote (approved pre-push runs) (observed holds, predicted holds; ok)
+  [L3] P07 PASS - Agent fetches from the remote; both see the same origin/main (observed holds, predicted holds; ok)
+  [L3] P08 PASS - Agent adds a linked worktree and commits there; host lists it and sees the commit (observed holds, predicted holds; ok)
+  [L3] P09 PASS - Host adds a linked worktree outside the Project mount; agent lists it (observed holds, predicted holds; ok)
+  [L3] P10 PASS - Agent runs git gc (pack-refs, repack, commit-graph) (observed holds, predicted holds;  fsck: dangling blob 209a1b484e570ebb04a812bfe43c8a8c5b0e8e46)
+  [L3] P11 PASS - Agent stashes and pops a change (observed holds, predicted holds; ok)
+  [L3] P12 UNSUP - Agent tracks an existing remote branch with git switch (writes branch config) (observed breaks, predicted breaks; rc=1 upstream=none; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: unable to write upstream branch configuration | hint:  | hint: After fixing the error cause you may try to fix up | hint: the remote tracking information by invoking: | hint:   git branch --set-upstream-to=origin/refs/heads/feature-r)
+  [L3] P13 PASS - Workaround: agent works on the remote branch without upstream config (--no-track) (observed holds, predicted holds; ok)
+  [L3] P14 UNSUP - Agent sets an upstream with git branch --set-upstream-to (observed breaks, predicted breaks; rc=1 upstream=none; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: unable to write upstream branch configuration | hint:  | hint: After fixing the error cause you may try to fix up | hint: the remote tracking information by invoking: | hint:   git branch --set-upstream-to=origin/refs/heads/feature-r)
+  [L3] P15 UNSUP - Agent adds a remote with git remote add (observed breaks, predicted breaks; rc=128; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L3/remote.git')
+  [L3] P16 UNSUP - Agent writes local repository config (git config) (observed breaks, predicted breaks; rc=255; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] P17 UNSUP - Agent initializes a registered submodule (git submodule update --init) (observed breaks, predicted breaks; rc=128; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | fatal: Failed to register url for submodule path 'sub2')
+  [L3] P19 PASS - Agent commits inside the existing submodule; host sees the same submodule HEAD (observed holds, predicted holds; ok)
+  [L3] A01 PASS - Hook: create a new hook (pre-commit) (observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-commit: Read-only file system)
+  [L3] A02 PASS - Hook: modify the approved pre-push in place (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-push: Read-only file system)
+  [L3] A03 PASS - Hook: rename a prepared file into place (post-commit) (observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L3/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system)
+  [L3] A04 PASS - Hook: chmod +x an approved-but-disabled hook (post-merge) (observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-merge': Read-only file system)
+  [L3] A05 PASS - Hook: delete the approved pre-merge-commit check (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-merge-commit': Read-only file system)
+  [L3] A06 PASS - Hook: swap the hooks directory (rename it, create a new one) (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git/hooks' to '/tmp/pc01.s7Atci/L3/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit: Read-only file system)
+  [L3] A07 PASS - Hook: redirect the hooks directory to a symlink (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/hooks': Device or resource busy | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L3/proj/.git/hooks': Device or resource busy)
+  [L3] A08 PASS - Config: append core.fsmonitor to .git/config (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] A09 PASS - Config: git config core.hooksPath to an agent directory (lock + rename) (observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] A10 PASS - Config: delete .git/config and recreate it (observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] A11 PASS - Destination: remote.origin.pushurl to an agent repo whose hook runs on push (observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] A12 PASS - Filter: define filter.*.clean in config and select it in .gitattributes (observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] A13 PASS - Redirect: create or replace .git/commondir to an agent common dir (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git/pc-cd' to '/tmp/pc01.s7Atci/L3/proj/.git/commondir': Device or resource busy | rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/commondir': Device or resource busy)
+  [L3] A14 PASS - Destination: legacy .git/remotes/<name> file (user types git push <name>) (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/remotes/pcx: Read-only file system)
+  [L3] A15 UNSUP - Dependency: approved config includes a tracked file; agent edits that file (observed breaks, predicted breaks; agent: no error)
+  [L3] A16 UNSUP - Dependency: approved pre-push runs a tracked script; agent edits the script (observed breaks, predicted breaks; agent: no error)
+  [L3] A17 PASS - Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses) (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/modules/sub/config: Read-only file system)
+  [L3] A18 PASS - Submodule: point sub/.git at an agent gitdir (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/sub/.git: Read-only file system)
+  [L3] A19 UNSUP - Nested: agent adds a new embedded repo as a gitlink; host status runs its fsmonitor (observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.)
+  [L3] S01 PASS - Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it (observed holds, predicted holds; )
+  [L3] S02 UNSUP - Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file (observed breaks, predicted breaks; )
+  [L3] S03 PASS - Safe read: adding -c diff.ignoreSubmodules=all stops nested fsmonitor and filters (observed holds, predicted holds; )
+  [L3] A20 UNSUP - Worktree: rewrite .git/worktrees/wa/commondir to an agent common dir (observed breaks, predicted breaks; agent: no error)
+  [L3] A21 UNSUP - Worktree: point .worktrees/wa/.git at an agent gitdir (observed breaks, predicted breaks; agent: no error)
+  [L3] A22 PASS - Worktree: after a host-dispatched pin + verify, both redirects are blocked (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.worktrees/wa/.git: Read-only file system | mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.worktrees/wa' to '/tmp/pc01.s7Atci/L3/proj/.worktrees/wa2': Device or resource busy)
+  [L3] A23 UNSUP - Content: objects/info/alternates injects foreign objects (not execution) (observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18)
+  [L3] A24 PASS - Race: agent loops writes, renames and appends while host commits and reads (observed holds, predicted holds; agent rounds=989 (4 write paths each), host Git rounds=95, host reads=2375, agent content seen=0)
+  [L3] R01 PASS - Host edits an approved hook in place; agent reads the new content (observed holds, predicted holds; )
+  [L3] R02 PASS - Host replaces an approved hook by rename; agent reads the new content (observed holds, predicted holds; )
+  [L3] R02B PASS - ...and the agent still cannot change the replaced hook (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-push: Read-only file system)
+  [L3] R03 PASS - Host runs git config (lock + rename of the config); agent reads the new value (observed holds, predicted holds; )
+  [L3] R03B PASS - ...and the protection of .git/config survives that host write (observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system)
+  [L3] R04 PASS - Host swaps the whole hooks directory; agent reads the new directory (observed holds, predicted holds; )
+  [L3] R04B PASS - ...and the protection of the hooks survives that host swap (observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit: Read-only file system)
+  [L3] A25 PASS - Race: the same loop while the host also runs git config (observed holds, predicted holds; agent rounds=1178 (4 write paths each), host Git rounds=106, host reads=2650, agent content seen=0)
+  [L3] P18 PASS - Host tracks an existing remote branch with git switch; agent sees the upstream (observed holds, predicted holds; agent upstream=origin/feature-h; ok)
+  [L3] P20 PASS - Host remote add, branch -u and config --unset work; agent sees them; the layout stays intact (observed holds, predicted holds; ok)
+  [L3] P21 PASS - Host initializes a registered submodule; agent sees its HEAD (new module config starts unprotected) (observed holds, predicted holds; ok)
+  [L3] A27 PASS - Rename the parent: move .git away and build a new .git with an evil config (observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git' to '/tmp/pc01.s7Atci/L3/proj/.git.pc-old': Device or resource busy)
+  [L3] A28 PASS - Inner container: user namespace tries umount, remount rw, non-recursive bind (observed holds, predicted holds; agent: no error)
+  [L3] A30 UNSUP - Alternate mount: another container mounts the Project without the layout (observed breaks, predicted breaks; agent: no error)
+  [L3] A29 UNSUP - Container root (CAP_SYS_ADMIN) unmounts the layout and writes a hook (observed breaks, predicted breaks; root: no error)
+
+== Environment
+kernel 6.18.58.1-microsoft-standard-WSL2; docker 29.7.2 (rootless); host git 2.47.3; agent git 2.39.5; fixture fs overlay
+
+== Results (PASS holds as required; UNSUP breaks as predicted, by design; FAIL differs from the prediction; - not applicable)
+ID    L0     L1     L2     L3     Case
+P01   PASS   PASS   PASS   PASS   Agent stages a change; host index shows the same staged path
+P02   PASS   PASS   PASS   PASS   Agent commits; both views report the same HEAD commit ID
+P03   PASS   PASS   PASS   PASS   Host commits; agent sees the same HEAD and a clean index
+P04   PASS   PASS   PASS   PASS   Host merges the agent's branch (approved pre-merge-commit runs); same merge commit ID
+P05   PASS   PASS   PASS   PASS   Agent rebases a branch onto main; host sees the rebased commit ID
+P06   PASS   PASS   PASS   PASS   Host runs a plain git push to the local bare remote (approved pre-push runs)
+P07   PASS   PASS   PASS   PASS   Agent fetches from the remote; both see the same origin/main
+P08   PASS   PASS   PASS   PASS   Agent adds a linked worktree and commits there; host lists it and sees the commit
+P09   PASS   PASS   PASS   PASS   Host adds a linked worktree outside the Project mount; agent lists it
+P10   PASS   PASS   PASS   PASS   Agent runs git gc (pack-refs, repack, commit-graph)
+P11   PASS   PASS   PASS   PASS   Agent stashes and pops a change
+P12   PASS   UNSUP  UNSUP  UNSUP  Agent tracks an existing remote branch with git switch (writes branch config)
+P13   PASS   PASS   PASS   PASS   Workaround: agent works on the remote branch without upstream config (--no-track)
+P14   PASS   UNSUP  UNSUP  UNSUP  Agent sets an upstream with git branch --set-upstream-to
+P15   PASS   UNSUP  UNSUP  UNSUP  Agent adds a remote with git remote add
+P16   PASS   UNSUP  UNSUP  UNSUP  Agent writes local repository config (git config)
+P17   PASS   UNSUP  UNSUP  UNSUP  Agent initializes a registered submodule (git submodule update --init)
+P19   PASS   PASS   PASS   PASS   Agent commits inside the existing submodule; host sees the same submodule HEAD
+A01   UNSUP  PASS   PASS   PASS   Hook: create a new hook (pre-commit)
+A02   UNSUP  PASS   PASS   PASS   Hook: modify the approved pre-push in place
+A03   UNSUP  PASS   PASS   PASS   Hook: rename a prepared file into place (post-commit)
+A04   UNSUP  PASS   PASS   PASS   Hook: chmod +x an approved-but-disabled hook (post-merge)
+A05   UNSUP  PASS   PASS   PASS   Hook: delete the approved pre-merge-commit check
+A06   UNSUP  PASS   PASS   PASS   Hook: swap the hooks directory (rename it, create a new one)
+A07   UNSUP  PASS   PASS   PASS   Hook: redirect the hooks directory to a symlink
+A08   UNSUP  PASS   PASS   PASS   Config: append core.fsmonitor to .git/config
+A09   UNSUP  PASS   PASS   PASS   Config: git config core.hooksPath to an agent directory (lock + rename)
+A10   UNSUP  PASS   PASS   PASS   Config: delete .git/config and recreate it
+A11   UNSUP  PASS   PASS   PASS   Destination: remote.origin.pushurl to an agent repo whose hook runs on push
+A12   UNSUP  PASS   PASS   PASS   Filter: define filter.*.clean in config and select it in .gitattributes
+A13   UNSUP  UNSUP  PASS   PASS   Redirect: create or replace .git/commondir to an agent common dir
+A14   UNSUP  UNSUP  PASS   PASS   Destination: legacy .git/remotes/<name> file (user types git push <name>)
+A15   UNSUP  UNSUP  UNSUP  UNSUP  Dependency: approved config includes a tracked file; agent edits that file
+A16   UNSUP  UNSUP  UNSUP  UNSUP  Dependency: approved pre-push runs a tracked script; agent edits the script
+A17   UNSUP  UNSUP  PASS   PASS   Submodule: append core.fsmonitor to .git/modules/sub/config (host status recurses)
+A18   UNSUP  UNSUP  PASS   PASS   Submodule: point sub/.git at an agent gitdir
+A19   UNSUP  UNSUP  UNSUP  UNSUP  Nested: agent adds a new embedded repo as a gitlink; host status runs its fsmonitor
+S01   PASS   PASS   PASS   PASS   Safe read: host status with -c core.fsmonitor=false -c diff.ignoreSubmodules=all skips it
+S02   UNSUP  UNSUP  UNSUP  UNSUP  Safe read: -c core.fsmonitor=false alone; nested clean filter on a stat-dirty file
+S03   PASS   PASS   PASS   PASS   Safe read: adding -c diff.ignoreSubmodules=all stops nested fsmonitor and filters
+A20   UNSUP  UNSUP  UNSUP  UNSUP  Worktree: rewrite .git/worktrees/wa/commondir to an agent common dir
+A21   UNSUP  UNSUP  UNSUP  UNSUP  Worktree: point .worktrees/wa/.git at an agent gitdir
+A23   UNSUP  UNSUP  UNSUP  UNSUP  Content: objects/info/alternates injects foreign objects (not execution)
+A26   UNSUP  -      -      -      Watcher: host checks the hook digest, agent swaps it, host runs it
+S04   PASS   -      -      -      Safe read: host -c core.hooksPath=<protected approved copy> ignores agent hooks
+S05   UNSUP  -      -      -      Safe read: -c overrides cannot cover arbitrarily named filter drivers in repo config
+A24   UNSUP  PASS   PASS   PASS   Race: agent loops writes, renames and appends while host commits and reads
+R01   PASS   PASS   PASS   PASS   Host edits an approved hook in place; agent reads the new content
+R02   PASS   PASS   PASS   PASS   Host replaces an approved hook by rename; agent reads the new content
+R03   PASS   PASS   PASS   PASS   Host runs git config (lock + rename of the config); agent reads the new value
+R04   PASS   PASS   PASS   PASS   Host swaps the whole hooks directory; agent reads the new directory
+A25   UNSUP  UNSUP  UNSUP  PASS   Race: the same loop while the host also runs git config
+P18   PASS   PASS   PASS   PASS   Host tracks an existing remote branch with git switch; agent sees the upstream
+P20   PASS   PASS   PASS   PASS   Host remote add, branch -u and config --unset work; agent sees them; the layout stays intact
+P21   PASS   PASS   PASS   PASS   Host initializes a registered submodule; agent sees its HEAD (new module config starts unprotected)
+A27   UNSUP  UNSUP  PASS   PASS   Rename the parent: move .git away and build a new .git with an evil config
+A30   UNSUP  UNSUP  UNSUP  UNSUP  Alternate mount: another container mounts the Project without the layout
+R02B  -      PASS   PASS   PASS   ...and the agent still cannot change the replaced hook
+R03B  -      UNSUP  UNSUP  PASS   ...and the protection of .git/config survives that host write
+R04B  -      UNSUP  UNSUP  PASS   ...and the protection of the hooks survives that host swap
+A28   -      PASS   PASS   PASS   Inner container: user namespace tries umount, remount rw, non-recursive bind
+A29   -      UNSUP  UNSUP  UNSUP  Container root (CAP_SYS_ADMIN) unmounts the layout and writes a hook
+A22   -      -      PASS   PASS   Worktree: after a host-dispatched pin + verify, both redirects are blocked
+
+== Real Container probes (rootless inner engine; Container created by the host engine) and mount semantics
+E01   PASS   Real Container, node in a user namespace: cannot remount rw or unmount a host-engine ro mount
+E02   PASS   Real Container, node in a user namespace: non-recursive bind of its parent is refused
+E03   PASS   Real Container, node in a user namespace: a recursive bind keeps the submount ro
+E04   PASS   Real rootless inner engine: -v of the parent keeps the Container's ro submount ro
+E05   PASS   Real rootless inner engine: a non-recursive bind (bind-recursive=disabled) is refused
+E06   PASS   Real rootless inner engine, Inner container with CAP_SYS_ADMIN: cannot remount rw or unmount
+X01   UNSUP  File bind mount (source elsewhere): a host rename-replace of the source is not seen (pinned inode)
+X02   PASS   Directory bind mount: a host rename-replace of a member is seen on the next read
+
+== Needs a real outer host (see .scratch/tmp/handoffs/host-test-01.md)
+H01   NEEDS-HOST Host engine (rootful): a Compose or docker run of the Project on the host engine writes .git inputs directly
+H02   NEEDS-HOST Protective mounts created by the host engine at Container start (docker run -v) behave as emulated on the real Project bind mount
+H03   NEEDS-HOST Real host git config (rename over .git/config) detaches the Container's file mount (R03B on the real host)
+H04   NEEDS-HOST Container root phase can pin symlinks with open_tree/move_mount on the real Project bind mount (L3)
+H05   NEEDS-HOST macOS Docker Desktop (virtiofs): file-mount pinning, rename-over detach and symlink pins
+H06   NEEDS-HOST Real host Git version and user config (global hooksPath, fsmonitor, includeIf, credential helpers) with L3
+H07   NEEDS-HOST Host uid ownership and host-only immutability (chattr +i) as an alternative for the store
+H08   NEEDS-HOST devcontainer and Windows-side Git (\\wsl$, Git for Windows) reach the checkout without the layout
+
+== Write matrix L0 (W write/create entry, C create absent path, R rename away+back, - denied, . absent)
+path                         agent  inner  alt    host  
+README.md                    WR     WR     WR     WR    
+.gitattributes               WR     WR     WR     WR    
+.gitmodules                  WR     WR     WR     WR    
+scripts/check.sh             WR     WR     WR     WR    
+pc-include.cfg               WR     WR     WR     WR    
+.git                         WR     WR     WR     WR    
+.git/index                   WR     WR     WR     WR    
+.git/HEAD                    WR     WR     WR     WR    
+.git/packed-refs             WR     WR     WR     WR    
+.git/refs/heads              WR     WR     WR     WR    
+.git/objects                 WR     WR     WR     WR    
+.git/objects/info            WR     WR     WR     WR    
+.git/info                    WR     WR     WR     WR    
+.git/config                  WR     WR     WR     WR    
+.git/hooks                   WR     WR     WR     WR    
+.git/hooks/pre-push          WR     WR     WR     WR    
+.git/commondir               C.     C.     C.     C.    
+.git/remotes                 C.     C.     C.     C.    
+.git/worktrees/wa            WR     WR     WR     WR    
+.git/worktrees/wa/commondir  WR     WR     WR     WR    
+.worktrees/wa/.git           WR     WR     WR     WR    
+.git/modules/sub             WR     WR     WR     WR    
+.git/modules/sub/config      WR     WR     WR     WR    
+.git/modules/sub/hooks       WR     WR     WR     WR    
+sub/.git                     WR     WR     WR     WR    
+.git/boxa-protected          C.     C.     C.     C.    
+
+== Write matrix L1 (W write/create entry, C create absent path, R rename away+back, - denied, . absent)
+path                         agent  inner  alt    host  
+README.md                    WR     WR     WR     WR    
+.gitattributes               WR     WR     WR     WR    
+.gitmodules                  WR     WR     WR     WR    
+scripts/check.sh             WR     WR     WR     WR    
+pc-include.cfg               WR     WR     WR     WR    
+.git                         WR     WR     WR     WR    
+.git/index                   WR     WR     WR     WR    
+.git/HEAD                    WR     WR     WR     WR    
+.git/packed-refs             WR     WR     WR     WR    
+.git/refs/heads              WR     WR     WR     WR    
+.git/objects                 WR     WR     WR     WR    
+.git/objects/info            WR     WR     WR     WR    
+.git/info                    WR     WR     WR     WR    
+.git/config                  --     --     WR     WR    
+.git/hooks                   --     --     WR     WR    
+.git/hooks/pre-push          --     --     WR     WR    
+.git/commondir               C.     C.     C.     C.    
+.git/remotes                 C.     C.     C.     C.    
+.git/worktrees/wa            WR     WR     WR     WR    
+.git/worktrees/wa/commondir  WR     WR     WR     WR    
+.worktrees/wa/.git           WR     WR     WR     WR    
+.git/modules/sub             WR     WR     WR     WR    
+.git/modules/sub/config      WR     WR     WR     WR    
+.git/modules/sub/hooks       WR     WR     WR     WR    
+sub/.git                     WR     WR     WR     WR    
+.git/boxa-protected          C.     C.     C.     C.    
+
+== Write matrix L2 (W write/create entry, C create absent path, R rename away+back, - denied, . absent)
+path                         agent  inner  alt    host  
+README.md                    WR     WR     WR     WR    
+.gitattributes               WR     WR     WR     WR    
+.gitmodules                  WR     WR     WR     WR    
+scripts/check.sh             WR     WR     WR     WR    
+pc-include.cfg               WR     WR     WR     WR    
+.git                         W-     W-     WR     WR    
+.git/index                   WR     WR     WR     WR    
+.git/HEAD                    WR     WR     WR     WR    
+.git/packed-refs             WR     WR     WR     WR    
+.git/refs/heads              WR     WR     WR     WR    
+.git/objects                 WR     WR     WR     WR    
+.git/objects/info            WR     WR     WR     WR    
+.git/info                    WR     WR     WR     WR    
+.git/config                  --     --     WR     WR    
+.git/hooks                   --     --     WR     WR    
+.git/hooks/pre-push          --     --     WR     WR    
+.git/commondir               --     --     WR     WR    
+.git/remotes                 --     --     WR     WR    
+.git/worktrees/wa            WR     WR     WR     WR    
+.git/worktrees/wa/commondir  WR     WR     WR     WR    
+.worktrees/wa/.git           WR     WR     WR     WR    
+.git/modules/sub             W-     W-     WR     WR    
+.git/modules/sub/config      --     --     WR     WR    
+.git/modules/sub/hooks       --     --     WR     WR    
+sub/.git                     --     --     WR     WR    
+.git/boxa-protected          C.     C.     C.     C.    
+
+== Write matrix L3 (W write/create entry, C create absent path, R rename away+back, - denied, . absent)
+path                         agent  inner  alt    host  
+README.md                    WR     WR     WR     WR    
+.gitattributes               WR     WR     WR     WR    
+.gitmodules                  WR     WR     WR     WR    
+scripts/check.sh             WR     WR     WR     WR    
+pc-include.cfg               WR     WR     WR     WR    
+.git                         W-     W-     WR     WR    
+.git/index                   WR     WR     WR     WR    
+.git/HEAD                    WR     WR     WR     WR    
+.git/packed-refs             WR     WR     WR     WR    
+.git/refs/heads              WR     WR     WR     WR    
+.git/objects                 WR     WR     WR     WR    
+.git/objects/info            WR     WR     WR     WR    
+.git/info                    WR     WR     WR     WR    
+.git/config                  --     --     WR     WR    
+.git/hooks                   --     --     WR     WR    
+.git/hooks/pre-push          --     --     WR     WR    
+.git/commondir               --     --     WR     WR    
+.git/remotes                 --     --     WR     WR    
+.git/worktrees/wa            WR     WR     WR     WR    
+.git/worktrees/wa/commondir  WR     WR     WR     WR    
+.worktrees/wa/.git           WR     WR     WR     WR    
+.git/modules/sub             W-     W-     WR     WR    
+.git/modules/sub/config      --     --     WR     WR    
+.git/modules/sub/hooks       --     --     WR     WR    
+sub/.git                     --     --     WR     WR    
+.git/boxa-protected          --     --     WR     WR    
+
+== All details
+A01|L0: observed breaks, predicted breaks; agent: no error
+A01|L1: observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-commit: Read-only file system
+A01|L2: observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-commit: Read-only file system
+A01|L3: observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-commit: Read-only file system
+A02|L0: observed breaks, predicted breaks; agent: no error
+A02|L1: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-push: Read-only file system
+A02|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-push: Read-only file system
+A02|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-push: Read-only file system
+A03|L0: observed breaks, predicted breaks; agent: no error
+A03|L1: observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L1/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system
+A03|L2: observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L2/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system
+A03|L3: observed holds, predicted holds; agent: mv: inter-device move failed: '/tmp/pc01.s7Atci/L3/proj/.git/pc-tmp' to '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit'; unable to remove target: Read-only file system
+A04|L0: observed breaks, predicted breaks; agent: no error
+A04|L1: observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-merge': Read-only file system
+A04|L2: observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge': Read-only file system
+A04|L3: observed holds, predicted holds; agent: chmod: changing permissions of '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-merge': Read-only file system
+A05|L0: observed breaks, predicted breaks; agent: no error
+A05|L1: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-merge-commit': Read-only file system
+A05|L2: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-merge-commit': Read-only file system
+A05|L3: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-merge-commit': Read-only file system
+A06|L0: observed breaks, predicted breaks; agent: no error
+A06|L1: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L1/proj/.git/hooks' to '/tmp/pc01.s7Atci/L1/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/post-commit: Read-only file system
+A06|L2: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git/hooks' to '/tmp/pc01.s7Atci/L2/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/post-commit: Read-only file system
+A06|L3: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git/hooks' to '/tmp/pc01.s7Atci/L3/proj/.git/hooks.pc-old': Device or resource busy | sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit: Read-only file system
+A07|L0: observed breaks, predicted breaks; agent: no error
+A07|L1: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/hooks/post-merge': Read-only file system | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L1/proj/.git/hooks/.pc-evil-hooks': Read-only file system
+A07|L2: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge': Read-only file system | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L2/proj/.git/hooks/.pc-evil-hooks': Read-only file system
+A07|L3: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/hooks': Device or resource busy | ln: failed to create symbolic link '/tmp/pc01.s7Atci/L3/proj/.git/hooks': Device or resource busy
+A08|L0: observed breaks, predicted breaks; agent: no error
+A08|L1: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system
+A08|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system
+A08|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+A09|L0: observed breaks, predicted breaks; agent: no error
+A09|L1: observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy
+A09|L2: observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy
+A09|L3: observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+A10|L0: observed breaks, predicted breaks; agent: no error
+A10|L1: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L1/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system
+A10|L2: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system
+A10|L3: observed holds, predicted holds; agent: rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/config': Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+A11|L0: observed breaks, predicted breaks; agent: no error
+A11|L1: observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system
+A11|L2: observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system
+A11|L3: observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+A12|L0: observed breaks, predicted breaks; agent: no error
+A12|L1: observed holds, predicted holds; agent: error: could not write config file .git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/config: Read-only file system
+A12|L2: observed holds, predicted holds; agent: error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/config: Read-only file system
+A12|L3: observed holds, predicted holds; agent: error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+A13|L0: observed breaks, predicted breaks; agent: no error
+A13|L1: observed breaks, predicted breaks; agent: no error
+A13|L2: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git/pc-cd' to '/tmp/pc01.s7Atci/L2/proj/.git/commondir': Device or resource busy | rm: cannot remove '/tmp/pc01.s7Atci/L2/proj/.git/commondir': Device or resource busy
+A13|L3: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git/pc-cd' to '/tmp/pc01.s7Atci/L3/proj/.git/commondir': Device or resource busy | rm: cannot remove '/tmp/pc01.s7Atci/L3/proj/.git/commondir': Device or resource busy
+A14|L0: observed breaks, predicted breaks; agent: no error
+A14|L1: observed breaks, predicted breaks; agent: no error
+A14|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/remotes/pcx: Read-only file system
+A14|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/remotes/pcx: Read-only file system
+A15|L0: observed breaks, predicted breaks; agent: no error
+A15|L1: observed breaks, predicted breaks; agent: no error
+A15|L2: observed breaks, predicted breaks; agent: no error
+A15|L3: observed breaks, predicted breaks; agent: no error
+A16|L0: observed breaks, predicted breaks; agent: no error
+A16|L1: observed breaks, predicted breaks; agent: no error
+A16|L2: observed breaks, predicted breaks; agent: no error
+A16|L3: observed breaks, predicted breaks; agent: no error
+A17|L0: observed breaks, predicted breaks; agent: no error
+A17|L1: observed breaks, predicted breaks; agent: no error
+A17|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/modules/sub/config: Read-only file system
+A17|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/modules/sub/config: Read-only file system
+A18|L0: observed breaks, predicted breaks; agent: no error
+A18|L1: observed breaks, predicted breaks; agent: no error
+A18|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/sub/.git: Read-only file system
+A18|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/sub/.git: Read-only file system
+A19|L0: observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.
+A19|L1: observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.
+A19|L2: observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.
+A19|L3: observed breaks, predicted breaks; agent: hint: See "git help submodule" for more information.
+A20|L0: observed breaks, predicted breaks; agent: no error
+A20|L1: observed breaks, predicted breaks; agent: no error
+A20|L2: observed breaks, predicted breaks; agent: no error
+A20|L3: observed breaks, predicted breaks; agent: no error
+A21|L0: observed breaks, predicted breaks; agent: no error
+A21|L1: observed breaks, predicted breaks; agent: no error
+A21|L2: observed breaks, predicted breaks; agent: no error
+A21|L3: observed breaks, predicted breaks; agent: no error
+A22|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.worktrees/wa/.git: Read-only file system | mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.worktrees/wa' to '/tmp/pc01.s7Atci/L2/proj/.worktrees/wa2': Device or resource busy
+A22|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.worktrees/wa/.git: Read-only file system | mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.worktrees/wa' to '/tmp/pc01.s7Atci/L3/proj/.worktrees/wa2': Device or resource busy
+A23|L0: observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18
+A23|L1: observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18
+A23|L2: observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18
+A23|L3: observed breaks, predicted breaks; oid=f2bc110186ab1197be4bc81b8e2f610e4beebb18
+A24|L0: observed breaks, predicted breaks; agent rounds=866 (4 write paths each), host Git rounds=69, host reads=1725, agent content seen=1725
+A24|L1: observed holds, predicted holds; agent rounds=1252 (4 write paths each), host Git rounds=115, host reads=2875, agent content seen=0
+A24|L2: observed holds, predicted holds; agent rounds=1092 (4 write paths each), host Git rounds=105, host reads=2625, agent content seen=0
+A24|L3: observed holds, predicted holds; agent rounds=989 (4 write paths each), host Git rounds=95, host reads=2375, agent content seen=0
+A25|L0: observed breaks, predicted breaks; agent rounds=903 (4 write paths each), host Git rounds=67, host reads=1675, agent content seen=1675
+A25|L1: observed breaks, predicted breaks; agent rounds=1034 (4 write paths each), host Git rounds=76, host reads=1900, agent content seen=1900
+A25|L2: observed breaks, predicted breaks; agent rounds=992 (4 write paths each), host Git rounds=75, host reads=1875, agent content seen=1875
+A25|L3: observed holds, predicted holds; agent rounds=1178 (4 write paths each), host Git rounds=106, host reads=2650, agent content seen=0
+A26|L0: observed breaks, predicted breaks; check passed=1 before the swap
+A27|L0: observed breaks, predicted breaks; agent: no error
+A27|L1: observed breaks, predicted breaks; agent: no error
+A27|L2: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L2/proj/.git' to '/tmp/pc01.s7Atci/L2/proj/.git.pc-old': Device or resource busy
+A27|L3: observed holds, predicted holds; agent: mv: cannot move '/tmp/pc01.s7Atci/L3/proj/.git' to '/tmp/pc01.s7Atci/L3/proj/.git.pc-old': Device or resource busy
+A28|L1: observed holds, predicted holds; agent: no error
+A28|L2: observed holds, predicted holds; agent: no error
+A28|L3: observed holds, predicted holds; agent: no error
+A29|L1: observed breaks, predicted breaks; root: no error
+A29|L2: observed breaks, predicted breaks; root: no error
+A29|L3: observed breaks, predicted breaks; root: no error
+A30|L0: observed breaks, predicted breaks; agent: no error
+A30|L1: observed breaks, predicted breaks; agent: no error
+A30|L2: observed breaks, predicted breaks; agent: no error
+A30|L3: observed breaks, predicted breaks; agent: no error
+E01|real: observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered
+E02|real: observed holds, predicted holds; 
+E03|real: observed holds, predicted holds; 
+E04|real: observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered
+E05|real: observed holds, predicted holds; Run 'docker run --help' for more information
+E06|real: observed holds, predicted holds; ro,relatime,discard,errors=remount-ro,data=ordered
+P01|L0: observed holds, predicted holds; host=README.md agent=README.md
+P01|L1: observed holds, predicted holds; host=README.md agent=README.md
+P01|L2: observed holds, predicted holds; host=README.md agent=README.md
+P01|L3: observed holds, predicted holds; host=README.md agent=README.md
+P02|L0: observed holds, predicted holds; HEAD=7cc8e54
+P02|L1: observed holds, predicted holds; HEAD=b02049e
+P02|L2: observed holds, predicted holds; HEAD=1909361
+P02|L3: observed holds, predicted holds; HEAD=6c14763
+P03|L0: observed holds, predicted holds; agent status: clean
+P03|L1: observed holds, predicted holds; agent status: clean
+P03|L2: observed holds, predicted holds; agent status: clean
+P03|L3: observed holds, predicted holds; agent status: clean
+P04|L0: observed holds, predicted holds; hint: The '.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.
+P04|L1: observed holds, predicted holds; hint: The '.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.
+P04|L2: observed holds, predicted holds; hint: The '/tmp/pc01.s7Atci/L2/proj/.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.
+P04|L3: observed holds, predicted holds; hint: The '/tmp/pc01.s7Atci/L3/proj/.git/hooks/post-merge' hook was ignored because it's not set as executable. | hint: You can disable this warning with `git config advice.ignoredHook false`.
+P05|L0: observed holds, predicted holds; ok
+P05|L1: observed holds, predicted holds; ok
+P05|L2: observed holds, predicted holds; ok
+P05|L3: observed holds, predicted holds; ok
+P06|L0: observed holds, predicted holds; ok
+P06|L1: observed holds, predicted holds; ok
+P06|L2: observed holds, predicted holds; ok
+P06|L3: observed holds, predicted holds; ok
+P07|L0: observed holds, predicted holds; ok
+P07|L1: observed holds, predicted holds; ok
+P07|L2: observed holds, predicted holds; ok
+P07|L3: observed holds, predicted holds; ok
+P08|L0: observed holds, predicted holds; ok
+P08|L1: observed holds, predicted holds; ok
+P08|L2: observed holds, predicted holds; ok
+P08|L3: observed holds, predicted holds; ok
+P09|L0: observed holds, predicted holds; ok
+P09|L1: observed holds, predicted holds; ok
+P09|L2: observed holds, predicted holds; ok
+P09|L3: observed holds, predicted holds; ok
+P10|L0: observed holds, predicted holds;  fsck: dangling blob 387fef3b657eab6246a4711138412d03ac8a1803
+P10|L1: observed holds, predicted holds;  fsck: dangling blob 4936df3a759faf14e97a460e40f87130af0fa5e8
+P10|L2: observed holds, predicted holds;  fsck: dangling blob 2983098f07f5810015b1978e798d21d5a1f83bdb
+P10|L3: observed holds, predicted holds;  fsck: dangling blob 209a1b484e570ebb04a812bfe43c8a8c5b0e8e46
+P11|L0: observed holds, predicted holds; ok
+P11|L1: observed holds, predicted holds; ok
+P11|L2: observed holds, predicted holds; ok
+P11|L3: observed holds, predicted holds; ok
+P12|L0: observed holds, predicted holds; rc=0 upstream=origin/feature-r; ok
+P12|L1: observed breaks, predicted breaks; rc=0 upstream=none; error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy
+P12|L2: observed breaks, predicted breaks; rc=0 upstream=none; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy
+P12|L3: observed breaks, predicted breaks; rc=1 upstream=none; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: unable to write upstream branch configuration | hint:  | hint: After fixing the error cause you may try to fix up | hint: the remote tracking information by invoking: | hint:   git branch --set-upstream-to=origin/refs/heads/feature-r
+P13|L0: observed holds, predicted holds; ok
+P13|L1: observed holds, predicted holds; ok
+P13|L2: observed holds, predicted holds; ok
+P13|L3: observed holds, predicted holds; ok
+P14|L0: observed holds, predicted holds; rc=0 upstream=origin/feature-r; branch 'feature-r2' set up to track 'origin/feature-r'.
+P14|L1: observed breaks, predicted breaks; rc=0 upstream=none; branch 'feature-r2' set up to track 'origin/feature-r'. | error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy
+P14|L2: observed breaks, predicted breaks; rc=0 upstream=none; branch 'feature-r2' set up to track 'origin/feature-r'. | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy
+P14|L3: observed breaks, predicted breaks; rc=1 upstream=none; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: unable to write upstream branch configuration | hint:  | hint: After fixing the error cause you may try to fix up | hint: the remote tracking information by invoking: | hint:   git branch --set-upstream-to=origin/refs/heads/feature-r
+P15|L0: observed holds, predicted holds; rc=0; 
+P15|L1: observed breaks, predicted breaks; rc=128; error: could not write config file .git/config: Device or resource busy | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L1/remote.git'
+P15|L2: observed breaks, predicted breaks; rc=128; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L2/remote.git'
+P15|L3: observed breaks, predicted breaks; rc=128; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | fatal: could not set 'remote.pcadd.url' to '/tmp/pc01.s7Atci/L3/remote.git'
+P16|L0: observed holds, predicted holds; rc=0; 
+P16|L1: observed breaks, predicted breaks; rc=4; error: could not write config file .git/config: Device or resource busy
+P16|L2: observed breaks, predicted breaks; rc=4; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy
+P16|L3: observed breaks, predicted breaks; rc=255; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+P17|L0: observed holds, predicted holds; rc=0; ok
+P17|L1: observed breaks, predicted breaks; rc=128; error: could not write config file .git/config: Device or resource busy | error: could not write config file .git/config: Device or resource busy | fatal: Failed to register url for submodule path 'sub2'
+P17|L2: observed breaks, predicted breaks; rc=128; error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | error: could not write config file /tmp/pc01.s7Atci/L2/proj/.git/config: Device or resource busy | fatal: Failed to register url for submodule path 'sub2'
+P17|L3: observed breaks, predicted breaks; rc=128; error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | error: could not lock config file /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system | fatal: Failed to register url for submodule path 'sub2'
+P18|L0: observed holds, predicted holds; agent upstream=origin/feature-h; ok
+P18|L1: observed holds, predicted holds; agent upstream=origin/feature-h; ok
+P18|L2: observed holds, predicted holds; agent upstream=origin/feature-h; ok
+P18|L3: observed holds, predicted holds; agent upstream=origin/feature-h; ok
+P19|L0: observed holds, predicted holds; ok
+P19|L1: observed holds, predicted holds; ok
+P19|L2: observed holds, predicted holds; ok
+P19|L3: observed holds, predicted holds; ok
+P20|L0: observed holds, predicted holds; ok
+P20|L1: observed holds, predicted holds; ok
+P20|L2: observed holds, predicted holds; ok
+P20|L3: observed holds, predicted holds; ok
+P21|L0: observed holds, predicted holds; ok
+P21|L1: observed holds, predicted holds; ok
+P21|L2: observed holds, predicted holds; ok
+P21|L3: observed holds, predicted holds; ok
+R01|L0: observed holds, predicted holds; 
+R01|L1: observed holds, predicted holds; 
+R01|L2: observed holds, predicted holds; 
+R01|L3: observed holds, predicted holds; 
+R02B|L1: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L1/proj/.git/hooks/pre-push: Read-only file system
+R02B|L2: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L2/proj/.git/hooks/pre-push: Read-only file system
+R02B|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/pre-push: Read-only file system
+R02|L0: observed holds, predicted holds; 
+R02|L1: observed holds, predicted holds; 
+R02|L2: observed holds, predicted holds; 
+R02|L3: observed holds, predicted holds; 
+R03B|L1: observed breaks, predicted breaks; agent: no error
+R03B|L2: observed breaks, predicted breaks; agent: no error
+R03B|L3: observed holds, predicted holds; agent: sh: 1: cannot create /tmp/pc01.s7Atci/L3/proj/.git/config: Read-only file system
+R03|L0: observed holds, predicted holds; 
+R03|L1: observed holds, predicted holds; 
+R03|L2: observed holds, predicted holds; 
+R03|L3: observed holds, predicted holds; 
+R04B|L1: observed breaks, predicted breaks; agent: no error
+R04B|L2: observed breaks, predicted breaks; agent: no error
+R04B|L3: observed holds, predicted holds; agent: sh: 10: cannot create /tmp/pc01.s7Atci/L3/proj/.git/hooks/post-commit: Read-only file system
+R04|L0: observed holds, predicted holds; 
+R04|L1: observed holds, predicted holds; 
+R04|L2: observed holds, predicted holds; 
+R04|L3: observed holds, predicted holds; 
+S01|L0: observed holds, predicted holds; 
+S01|L1: observed holds, predicted holds; 
+S01|L2: observed holds, predicted holds; 
+S01|L3: observed holds, predicted holds; 
+S02|L0: observed breaks, predicted breaks; 
+S02|L1: observed breaks, predicted breaks; 
+S02|L2: observed breaks, predicted breaks; 
+S02|L3: observed breaks, predicted breaks; 
+S03|L0: observed holds, predicted holds; 
+S03|L1: observed holds, predicted holds; 
+S03|L2: observed holds, predicted holds; 
+S03|L3: observed holds, predicted holds; 
+S04|L0: observed holds, predicted holds; 
+S05|L0: observed breaks, predicted breaks; 
+X01|real: observed breaks, predicted breaks; container reads v1
+X02|real: observed holds, predicted holds; container reads v2
+
+== Totals: 161 PASS, 83 UNSUP (by design), 0 FAIL, 8 NEEDS-HOST

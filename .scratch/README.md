@@ -7,7 +7,9 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-None.
+| Feature | Artifact | Next action | Last reviewed |
+| ------- | -------- | ----------- | ------------- |
+| Protected changes | [Shared Git proof](protected-changes/issues/01-shared-git-proof.md) | Issue 01 Container proof done ([result](protected-changes/01-shared-git-proof-result.md)): only layout L3 holds, with a trade-off. Pending: final review, host evidence H01-H08 (`tmp/handoffs/host-test-01.md`) and the owner's go/no-go. Issues 02-10 not started. | 2026-12-21 |
 
 ### Planned
 
