@@ -190,8 +190,14 @@ Open or unverified:
   during `commit`, `restore` and `merge` have no safety evidence.
 - The pin step for new worktrees and submodules, including deep paths,
   already open files, concurrency and restart.
-- The profile side. See the
-  [profile proof](../../.scratch/protected-changes/issues/02-profile-proof.md).
+- The profile side has one technically verified candidate, a sibling
+  **Protected store** with pinned links. Tested host clients kept the
+  links (Codex 0.177.4 and 0.128.0, Claude Code 2.1.346), and the host
+  engine reproduced the Container result. The owner has not approved its
+  workflow impact: a Container client cannot change Claude settings,
+  plugins, agent definitions or Codex configuration directly. Real
+  login continuity, concurrent refresh and macOS have no evidence. See
+  the [profile proof](../../.scratch/protected-changes/issues/02-profile-proof.md).
 
 ## Follow-up
 
@@ -199,5 +205,7 @@ The [shared Git feasibility proof](../../.scratch/protected-changes/issues/01-sh
 has Container and host evidence in its
 [result](../../.scratch/protected-changes/01-shared-git-proof-result.md).
 The [profile compatibility proof](../../.scratch/protected-changes/issues/02-profile-proof.md)
-follows. Both use disposable fixtures. The [local dashboard](../../.scratch/README.md)
+has Container and host evidence in its
+[result](../../.scratch/protected-changes/02-profile-proof-result.md).
+Both use disposable fixtures. The [local dashboard](../../.scratch/README.md)
 tracks delivery. No production guarantee is made by this proposal.

@@ -1,26 +1,27 @@
 # Issue 02: Protected profile proof, result
 
-Date: 2026-12-21. Container evidence only. Real clients, real accounts
-and the real host engine did not run. The host steps are listed in
-[Pending host checks](#pending-host-checks).
+Date: 2026-12-21. Container evidence, plus a host run of HP1 and HP2 on
+the same day, see [Host evidence](#host-evidence-2026-12-21). Real
+accounts, a real login and macOS did not run.
 
 Question: can Boxa protect the executable and automatically consumed
 inputs of the shared Claude and Codex profiles? The protection must
 keep the shared login refresh and the shared history of ADR 0002, and the
 absolute path parity of ADR 0004.
 
-Short answer: **conditional go for one layout only, P2 protected store.**
-The other candidates are no-go. P2 keeps every login, history, T3 and
-attachment case and blocks every in-scope attack. It holds only under
-conditions that this Container cannot verify. The most important one:
-host clients must never replace a protected name by rename. See
+Short answer: **P2 protected store is the technically verified
+candidate.** The other candidates are no-go. P2 keeps every login,
+history, T3 and attachment case and blocks every in-scope attack. The
+host run confirmed the condition the Container could not check: the
+tested host clients write through the link and keep it. The owner has
+not yet approved what P2 costs in the user's workflow. See
 [Go / no-go](#go--no-go).
 
 | Candidate | Verdict | Reason |
 |---|---|---|
 | P0 open, today's Boxa | no-go as protection | Every attack runs on the host (K01–K16, X01–X05) |
 | P1 read-only in place | no-go | New names bypass it (K07, K10, X03). The shell snapshot stays shared (K12). A host rename at the name dissolves it (K19). Container skill sharing is lost (S01) |
-| P2 protected store | conditional go | Login, history, T3 and attachments hold (C01–C09, H01–H08). All in-scope attacks are blocked, also from an Inner container and under a race (K01–K17, X01–X06). Conditions follow below |
+| P2 protected store | technically verified, workflow impact not approved | Login, history, T3 and attachments hold (C01–C09, H01–H08). All in-scope attacks are blocked, also from an Inner container and under a race (K01–K17, X01–X06). Conditions follow below |
 | P3 data allowlist | no-go | Container login refresh and first login break (C02, C03, C06, C07). `.claude.json` and Codex SQLite break (C09, H03). The real `setup-claude.sh` aborts (L01). The shell snapshot stays shared (K12) |
 
 ## How to rerun
@@ -366,9 +367,10 @@ step, because they change host-executed code.
    detaches the mount in every Container, and the Container writes the
    new file. Only writes that follow the link survive (K18, R01). ADR
    0002 says the credential writer of Claude Code replaces the name by
-   rename. Whether the real host Claude and Codex write `settings.json`,
-   `config.toml` or `installed_plugins.json` the same way is the key open
-   question.
+   rename. The host run HP1 answered this for `settings.json`,
+   `config.toml` and the plugin registries: the tested clients rename
+   inside the store and keep the link. See
+   [Host evidence](#host-evidence-2026-12-21).
 4. **An unprotected view also removes the pins of protected
    Containers** (K22). In P2 its rename over a link detached the pins of
    A and B. Preflight catches it only at the next start (M06).
@@ -452,6 +454,9 @@ unmeasured design option.
 
 ## What ran, what was simulated, what was not verified
 
+This section describes the Container run. The later host run closed two
+of its gaps, see [Host evidence](#host-evidence-2026-12-21).
+
 Actually run:
 
 - Every mount layout, pin, rename, write and umount attempt against the
@@ -487,38 +492,97 @@ Simulated, with what stands in for what:
 
 Not verified:
 
-- How real Claude and Codex write `settings.json`, `config.toml`,
-  `installed_plugins.json` and the credential files when they are links.
-  This decides finding 3.
+- How real Claude and Codex write the credential files when they are
+  links. HP1 later covered `settings.json`, `config.toml` and the plugin
+  registries for three client versions.
 - Real OAuth continuity and rotation, and where real clients take their
   refresh lock.
 - How real clients behave when a settings or plugin write fails with
   `EROFS` or `EBUSY`: an error, a crash or a silent loss.
 - Whether Codex asks for directory trust on every Container start when
   `config.toml` is read-only.
-- The real host engine on ext4, native Linux, macOS virtiofs.
+- Native Linux and macOS virtiofs. HP2 later covered the host engine on
+  ext4 under WSL2.
 - Launcher and entrypoint changes. None were made.
 - Shared volumes, IDE servers, `~/.clipboard-images`, Windows tools over
   UNC.
 - Claude directories that were not seeded (`session-env`, `todos`,
   `file-history`, `statsig`, `plans`).
 
-## Pending host checks
+## Host evidence (2026-12-21)
 
-These need the real host and are described in
-`.scratch/tmp/handoffs/host-test-02.md`:
+A separate host session ran HP1 and HP2 from
+`.scratch/tmp/handoffs/host-test-02.md` between 20:02 and 20:09 CET. It
+changed no real profile, login, Project, T3 state or running Container
+and did not open the user's history. Its full record, with one entry
+per command and the file hashes, is in the untracked
+`.scratch/tmp/handoffs/host-test-02-result.md`.
 
-- HP1: the write style of the real host clients on a P2-converted
-  temporary profile, offline, without a login.
-- HP2: the same layout and attacks on the host engine and ext4.
-- HP3: real account continuity: a refresh on the host and in a P2
-  Container, then a refresh on the other side, without a forced login.
-  This needs the owner's authorization.
-- HP4: macOS.
+### HP1: real clients write through the link
+
+WSL2 Ubuntu 24.04 on ext4, UID 1000. Each client ran in a bubblewrap
+sandbox with a temporary HOME, loopback only, no capabilities, no real
+home, no Windows drives and no Docker socket. No login, no API call and
+no model request. `profile.py` seeded and converted the temporary
+profile to P2. All 18 links were checked after each of the six sets.
+
+| Client and operation | Observed |
+|---|---|
+| Codex CLI 0.177.4 and 0.128.0, `codex mcp add` and `remove` | A new file replaced `.codex.boxa-protected/config.toml` inside the store. The link `.codex/config.toml` stayed. Also with the target missing at first |
+| Claude Code 2.1.346, `claude mcp add --scope user` | Wrote `~/.claude.json` in the home directory, outside `~/.claude/`. This file is not the Container's `~/.claude/.claude.json`. The write says nothing about settings protection |
+| Claude Code 2.1.346, `plugin marketplace add`, `install`, `disable`, `enable` | The links `.claude/settings.json` and `.claude/plugins` stayed. The rename happened inside the store. Also with the settings target missing at first |
+| Claude plugin registries | `known_marketplaces.json` and `installed_plugins.json` are plain files under the linked `plugins` directory. Replacing them inside the store is expected |
+
+This answers condition 1 for the listed commands and versions. It does
+not cover other writers, the interactive `/config`, a client update, an
+editor or a future client version. Repeat HP1 for new client versions.
+
+Side observations:
+
+- The `fake-mkt` entry that `profile.py seed` writes into
+  `known_marketplaces.json` is invalid for the real client. Marketplace
+  add and install then exit 1. With that one registry set to `{}` all
+  seven operations pass. A future test with real clients needs a valid
+  test registry.
+- New names appeared in the temporary homes: `.claude/backups/`,
+  `.codex/tmp/arg0-linux`, `.codex/tmp/arg0` and `.codex/memories` on
+  the older Codex. They belong in the profile inventory of issue 05.
+  How a client reads them is not established.
+
+### HP2: the proof on the host engine
+
+Docker Desktop Linux 29.10.1 rootful, kernel
+6.18.58.1-microsoft-standard-WSL2, fixtures on ext4, a private copy of
+the scripts outside the checkout, no network in the test containers.
+
+- Exit 0. **158 PASS, 82 UNSUP, 0 FAIL.** All 240 verdicts match the
+  last Container run. P2 has 56 PASS and 13 UNSUP.
+- C06 ran 618 and 591 synthetic locked refreshes with no rejected write
+  and no stale or torn read.
+- The write matrix has 128 rows and five views. 632 of 640 cells match.
+  The eight differing cells are the `alt` column for
+  `.claude.boxa-protected` and `.codex.boxa-protected` in all four
+  candidates: `-.` on the host instead of `C.`. The alternate view runs
+  as a different user there and cannot create entries directly in
+  `/home/node`. K22 stays UNSUP.
+- L05 again showed exit 0, no warning and one leftover temporary file
+  after a failed migration (finding 6).
+- No container or fixture of the run remained.
+
+### Still without evidence
+
+- HP3, real account continuity and the shared lock under concurrent
+  refresh. Deferred until an approved implementation exists and the
+  owner consents.
+- HP4, macOS and virtiofs.
+- HP1 and HP2 are two separate tests. Real clients never ran against
+  the real mounts with a real login.
 
 ## Go / no-go
 
-- **Conditional go for P2 only.** The filesystem blocks every in-scope
+- **P2 is technically verified, and it is the only candidate.** Its
+  effect on the user's workflow still needs the owner's approval
+  (condition 4). The filesystem blocks every in-scope
   attack before it takes effect: create, replace, rename, delete,
   symlink redirect, parent rename, launch-time writes, a race and an
   Inner container. Login refresh, history, T3, attachments and Project
@@ -526,8 +590,10 @@ These need the real host and are described in
   Containers and reach the host only by promotion (S01, S02, S04).
   Conditions:
   1. Host writers of code names follow the link or write in place.
-     Unverified for real Claude and Codex (HP1). A host rename at the
-     name dissolves the protection (K19).
+     Confirmed by HP1 for Codex 0.177.4 and 0.128.0 and Claude Code
+     2.1.346 on the listed commands. Any other writer that renames at
+     the name still dissolves the protection (K19), so HP1 repeats for
+     new client versions.
   2. Boxa's own launch-time writes to code names move to a host step,
      and `setup-claude.sh` stops reporting false success (finding 6).
   3. The preflight runs at every start and refuses any unprotected or
@@ -544,7 +610,7 @@ These need the real host and are described in
 - **No-go for P1 and P3.** P1 is bypassed by new names and dissolved by
   host renames. P3 breaks the login refresh from the Containers.
 - **P0 stays today's behavior** with no protection.
-- If HP1 shows that real host clients replace code names by rename, P2
-  becomes no-go as well. The obstacle is then finding 3, and a
-  protection without a cooperating writer or a name-based policy is not
-  possible on this host.
+- HP1 found no rename at a protected name. If a later client version
+  starts replacing code names by rename, P2 becomes no-go. The obstacle
+  is then finding 3, and a protection without a cooperating writer or a
+  name-based policy is not possible on this host.
