@@ -291,6 +291,11 @@ class DisplayedDiff(unittest.TestCase):
             (b"ab\n", b"a\x00b\n", "\\x00"),
             (b"ab\n", b"a\xffb\n", "invalid byte 0xff"),
             (b"ab\n", "a\u0085b\n".encode(), "\\u0085"),
+            # Invisible marks, an invisible letter and a look-alike letter.
+            (b"mode = safe\n", "mode = safe\u034f\n".encode(), "\\u034f"),
+            (b"mode = safe\n", "mode = safe\ufe0f\n".encode(), "\\ufe0f"),
+            (b"mode = safe\n", "mode = safe\u3164\n".encode(), "non-ASCII: U+3164"),
+            (b"mode = safe\n", "mode = s\u0430fe\n".encode(), "non-ASCII: U+0430"),
             # A Latin-1 base against the same text spelled with a backslash.
             (b"caf\xe9\n", b"caf\\xe9\n", "invalid byte 0xe9"),
             # A content line that looks like a diff file or hunk header.

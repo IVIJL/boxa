@@ -50,7 +50,7 @@ def page(title: str, body: str, nonce: str) -> bytes:
     return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"referrer\" content=\"no-referrer\">"
             f"<title>{escape(title)}</title><style nonce=\"{escape(nonce)}\">{_CSS}</style>"
-            f"</head><body>{body}</body></html>").encode("utf-8")
+            f"</head><body>{body}</body></html>").encode("utf-8", "backslashreplace")
 
 
 def unauthorized(nonce: str) -> bytes:
@@ -75,24 +75,33 @@ def _lines(data: Optional[bytes]) -> list:
 
 
 def _visible(text: str) -> str:
-    """Escape for HTML and spell out every character a browser would hide.
+    """Escape for HTML and make every character of ``text`` unambiguous.
 
-    Two versions that differ only in a control character, a carriage return,
-    a Unicode line separator or an invisible format character must not look
-    alike, because the user approves what the page shows.
+    The user approves what the page shows, so two different strings must
+    never look alike. Printable ASCII and the tab are shown as they are.
+    Any other letter, digit, punctuation mark or symbol is shown and also
+    listed by code point after the text, which exposes look-alike letters
+    and invisible fillers. Everything else (controls, format characters,
+    combining marks, separators, invalid bytes) is spelled out in place.
     """
     out = []
+    listed = []
     for ch in text:
-        if ch == "\t" or (ch.isprintable() and unicodedata.category(ch) != "Cf"):
+        code = ord(ch)
+        if ch == "\t" or 0x20 <= code <= 0x7E:
             out.append(escape(ch))
+        elif unicodedata.category(ch)[0] in "LNPS":
+            out.append(escape(ch))
+            listed.append(f"U+{code:04X}")
         else:
-            code = ord(ch)
             if 0xDC80 <= code <= 0xDCFF:
                 name = f"invalid byte 0x{code - 0xDC00:02x}"
             else:
                 name = {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
                     f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}")
             out.append(f"<span class=\"ctl\">{escape(name)}</span>")
+    if listed:
+        out.append(f"<span class=\"ctl\">non-ASCII: {escape(' '.join(listed))}</span>")
     return "".join(out)
 
 

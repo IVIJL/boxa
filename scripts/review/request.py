@@ -122,6 +122,10 @@ def parse_request(raw: bytes) -> Request:
     note = doc.get("note", "")
     if not isinstance(note, str) or len(note) > MAX_NOTE_CHARS:
         raise RequestError("schema", f"note must be text of at most {MAX_NOTE_CHARS} characters")
+    try:
+        note.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RequestError("schema", "note is not valid Unicode text") from None
     return Request(rid, target, base_sha, content, scope, note)
 
 

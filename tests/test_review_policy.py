@@ -84,6 +84,7 @@ class RequestParsing(unittest.TestCase):
         big = base64.b64encode(b"a" * (128 * 1024 + 1)).decode()
         self.assert_refused(json.dumps(raw_request(content_b64=big)).encode(), "too-large")
         self.assert_refused(json.dumps(raw_request(note="n" * 501)).encode())
+        self.assert_refused(json.dumps(raw_request(note="\ud800")).encode())
 
     def test_text_only(self):
         for content in (b"\xff\xfe", b"a\0b"):
