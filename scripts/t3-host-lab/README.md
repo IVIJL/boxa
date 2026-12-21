@@ -125,9 +125,12 @@ Container. The optional **HOST WSL** choices (off in new installations)
 run the unmodified host CLIs with the WSL user's access. Choose the provider
 instance and model in a new thread when switching trust level. The initial
 project model defaults to Boxa Codex. The single-model web composer uses
-Full access for a verified Boxa provider and Supervised for HOST. Mixed
-multi-model sends default to Supervised. The server and stored imports use
-Supervised until a web send selects a verified route. See
+Full access for a verified Boxa provider. HOST starts Supervised. You can
+select Auto for the current HOST Claude or Codex conversation. It survives
+turns and visits to other threads in this tab. Changing the provider in
+that thread, switching to multiple models or reloading clears the choice.
+The web composer blocks Full access and Auto-accept edits on HOST.
+Multi-model sends, server defaults and stored imports remain Supervised. See
 [Lab preferences](../../docs/t3.md#lab-preferences) for host settings and
 the built-in Thread details panel. The integrated terminal follows the project into
 Docker even when the agent is native. Git and T3 server features use WSL.

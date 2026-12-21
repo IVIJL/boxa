@@ -29,13 +29,16 @@ VALUE = 'i===`warning`?`text-warning-foreground`:r===null?`text-muted-foreground
 
 # T3 v0.1.16 useComposerSend. nt is its own send-in-flight ref. Et is the
 # chosen model, f the resolved Project, c the thread (also for drafts), n
-# the environment. pn checks for edits/uploads and $e verifies the route.
+# the environment, r the scoped thread key. pn checks for edits/uploads
+# and $e verifies the route.
 # The gate runs before clearing a draft, declining approvals or dispatch.
 GATE = r"""
 nt.current=!0;
-if(globalThis.boxaLab?.unsafeMode(Et.instanceId,C,ft)){
+if(!globalThis.boxaLab || globalThis.boxaLab.unsafeMode(
+    Et.instanceId,C,ft,boxaAuto,r,n,f?.id,c?.projectId)){
   nt.current=!1;
-  Oe(Bt,"Pro HOST nebo více agentů vyber Supervised.");
+  Oe(Bt,ft!==null ? "Pro více agentů vyber Supervised." :
+    "Zkontroluj oprávnění. Pro HOST vyber Supervised nebo znovu ručně zvol Auto.");
   return;
 }
 if(ft===null && /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Et.instanceId)){
@@ -81,8 +84,31 @@ def build(client, html, preferences=None):
         BAR: 'i===`boxaGreen`?`bg-emerald-500`:' + BAR,
         VALUE: 'i===`boxaGreen`?`text-success-foreground`:' + VALUE,
         MODE: "",
-        SELECTED: SELECTED + "ra=globalThis.boxaLab?.mode(zs,Io?.id,gc,Or,Ot,"
-                  "qr?Xr?.runtimeMode:void 0,na)??'approval-required',",
+        # Keep the HOST choice in page memory. E is the environment-scoped
+        # thread key. Both the header and the composer use the n1 callback.
+        SELECTED: SELECTED + "boxaChoice=globalThis.boxaLab?.useHostChoice("
+                  "Z,zs,Io?.id,E,gc,Or,_c?.supportedRuntimeModes),"
+                  "ra=globalThis.boxaLab?.mode(zs,Io?.id,gc,Or,Ot,"
+                  "qr?Xr?.runtimeMode:void 0,na,boxaChoice?.auto)??'approval-required',",
+        "handleRuntimeModeChangeStable:n1,": "handleRuntimeModeChangeStable:boxaNativeMode,",
+        "scheduleComposerFocus:Of}),s1=i1,":
+            # As in K8, cancel a held send and refocus on a permission change.
+            # Do not persist the host choice through T3's shared draft setter.
+            "scheduleComposerFocus:Of}),n1=Z.useCallback(next=>{"
+            "if(!boxaChoice?.choose)return boxaNativeMode(next);"
+            "if(next!==ra){tv(qg);boxaChoice.choose(next);Of()}"
+            "},[boxaChoice?.choose,boxaNativeMode,ra,qg,Of]),s1=i1,",
+        # Bind the send check to the explicitly selected HOST instance.
+        # This prop stays inside useComposerSend and never goes over the wire.
+        "phase:Sc,runtimeMode:ra,sendEnvMode:sh":
+            "phase:Sc,runtimeMode:ra,boxaAuto:boxaChoice?.auto,sendEnvMode:sh",
+        "phase:S,runtimeMode:C,sendEnvMode:w":
+            "phase:S,runtimeMode:C,boxaAuto,sendEnvMode:w",
+        # T3 normally offers the union of provider modes for multi-model sends.
+        "a_(Ur?.snapshot.supportedRuntimeModes,m,H)":
+            'm?.length?["approval-required"]:a_(Ur?.snapshot.supportedRuntimeModes,m,H)',
+        "a_(_c?.supportedRuntimeModes,Or,Vs)":
+            'Or?.length?["approval-required"]:a_(_c?.supportedRuntimeModes,Or,Vs)',
         PROVIDERS: "Vs=globalThis.boxaLab?.useProviders(Z,zs,Io?.id," + PROVIDERS[3:] + ")??" + PROVIDERS[3:],
         BANNER: "Md=_c?.boxaSleeping||B6(_c,jd)?_c:null",
         NOTICE: 'p=n?.boxaSleeping?(0,$.jsx)("div",{role:"status",style:{margin:"6px auto",'

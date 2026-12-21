@@ -75,8 +75,16 @@ under ADR 0017. Seed T3's own visual preferences in each browser. Keep
 server and import defaults Supervised. Resolve the individual web send's
 mode after T3 resolves the effective provider. Apply Full access only to
 registered Boxa routes for the local environment and Project. Default
-offerHost to false on new installations. Keep HOST
-and mixed sends Supervised even when switching from a Full access draft.
+offerHost to false on new installations. Start HOST in Supervised even
+when switching from a Full access or Auto draft. Allow an explicit Auto
+choice for one HOST Claude or Codex instance per thread in the current tab.
+Scope it to the environment, Project, thread and provider. Never infer it
+from a draft or history. Keep it in page memory across ChatView remounts
+and visits to other threads. Clear it on a provider change in the thread,
+a multi-model selection, manual downgrade or page reload. Restrict both
+permission controls and recheck the active choice and target before sending. Reject
+Full access and Auto-accept edits for HOST. Keep multi-model sends
+Supervised.
 Native policies can impose stricter limits. The web default cannot police
 other authenticated clients, the host terminal or direct API access.
 Save any prior global fallback selection outside the active T3 settings.

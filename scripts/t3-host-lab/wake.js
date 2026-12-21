@@ -176,10 +176,14 @@
     const data = React.useSyncExternalStore(subscribe,read);
     return React.useMemo(()=>{
       const asleep = data.environment === env && data.projects.find(p=>p.id===project && p.sleeping);
-      if (!asleep) return providers;
-      return providers.map(p=>asleep.instances.includes(p.instanceId) && p.enabled
-        ? {...p, status:"warning", message:notice, modelsRetained:p.models.length>0, boxaSleeping:true}
-        : p);
+      if (!asleep && !providers.some(p=>hostInstance.test(p.instanceId))) return providers;
+      return providers.map(p=>{
+        if (hostInstance.test(p.instanceId))
+          return {...p,supportedRuntimeModes:hostModes(p.supportedRuntimeModes)};
+        return asleep && asleep.instances.includes(p.instanceId) && p.enabled
+          ? {...p, status:"warning", message:notice, modelsRetained:p.models.length>0, boxaSleeping:true}
+          : p;
+      });
     },[data,env,project,providers]);
   }
   function showWakeProgress() {
@@ -190,8 +194,53 @@
     document.body.append(progress);
     return progress;
   }
-  function mode(environment,project,instance,multiple,draft,previous,fallback) {
-    if (hostInstance.test(instance) || multiple?.length) return supervised;
+  // T3 treats an absent or empty provider list as supporting all modes.
+  // Never drop a provider's own restriction or offer Full access on HOST.
+  function hostModes(supported) {
+    const available = !supported?.length || (supported.includes("auto") && supported.includes(supervised));
+    return available ? [supervised,"auto"] : [supervised];
+  }
+
+  // A turn or a visit to a different thread can unmount ChatView. Remember
+  // only explicit choices in this page, never in T3 defaults or storage.
+  // T3's route key already includes the environment. Bind each choice to
+  // the exact project and provider too. A new selection revokes old sends.
+  const hostChoices = new Map();
+  const choiceListeners = new Set();
+  function subscribeChoice(listener) {
+    choiceListeners.add(listener);
+    return ()=>choiceListeners.delete(listener);
+  }
+  function updateChoice(thread,choice) {
+    if (choice) hostChoices.set(thread,choice);
+    else if (!hostChoices.delete(thread)) return;
+    for (const listener of choiceListeners) listener();
+  }
+  function useHostChoice(React,environment,project,thread,instance,multiple,supported) {
+    const host = hostInstance.test(instance);
+    const known = !!environment && !!project && !!thread && !!instance;
+    const eligible = known && host && multiple === null && hostModes(supported).includes("auto");
+    const selected = React.useSyncExternalStore(subscribeChoice,()=>hostChoices.get(thread));
+    const matches = eligible && selected?.instance === instance &&
+      selected.environment === environment && selected.project === project;
+    const scope = React.useMemo(()=>({}),[environment,project,thread,instance,eligible]);
+    React.useLayoutEffect(()=>{
+      scope.active = true;
+      // Missing provider data during refresh is not a switch. Until the
+      // provider resolves again, the composer can only be Supervised.
+      if (selected && !matches && (known || multiple !== null) && hostChoices.get(thread) === selected)
+        updateChoice(thread,null);
+      return ()=>{scope.active = false;};
+    },[scope,thread,selected,matches,known,multiple]);
+    const choose = React.useCallback(next=>{
+      if (!scope.active || !thread) return;
+      updateChoice(thread,eligible && next === "auto" ? {instance,environment,project} : null);
+    },[scope,thread,eligible,instance,environment,project]);
+    return {auto:matches ? selected : null,choose:host || multiple !== null ? choose : null};
+  }
+  function mode(environment,project,instance,multiple,draft,previous,fallback,auto) {
+    if (!instance || multiple !== null) return supervised;
+    if (hostInstance.test(instance)) return auto?.instance === instance ? "auto" : supervised;
     if (!localInstance.test(instance)) return draft ?? previous ?? fallback;
     if (!environment || snapshot.environment !== environment ||
         !snapshot.projects.some(p=>p.id === project && p.instances.includes(instance))) return supervised;
@@ -199,8 +248,12 @@
     // receives the default, with a manual lower selection kept for this turn.
     return defaults.boxaRuntimeMode === "full-access" ? draft ?? "full-access" : supervised;
   }
-  function unsafeMode(instance,mode,multiple) {
-    return (hostInstance.test(instance) || multiple?.length > 0) && mode !== supervised;
+  function unsafeMode(instance,mode,multiple,auto,thread,environment,project,threadProject) {
+    if (multiple !== null || !instance) return mode !== supervised;
+    if (!hostInstance.test(instance) || mode === supervised) return false;
+    return mode !== "auto" || !auto || auto !== hostChoices.get(thread) ||
+      auto.instance !== instance || auto.environment !== environment ||
+      auto.project !== project || threadProject !== project;
   }
   async function beforeSend(environment,project,threadProject,instance,model) {
     if (!localInstance.test(instance)) return;
@@ -230,6 +283,6 @@
   document.addEventListener("visibilitychange",refresh);
   setInterval(refresh,10000);
   Object.defineProperty(globalThis,"boxaLab",{value:Object.freeze({
-    beforeSend,useProviders,refresh,mode,unsafeMode,displayContext,CacheStatus
+    beforeSend,useProviders,useHostChoice,refresh,mode,unsafeMode,displayContext,CacheStatus
   })});
 })();

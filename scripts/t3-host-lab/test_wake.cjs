@@ -62,14 +62,106 @@ const script=read("wake.js").replace("/*LAB_DEFAULTS*/{}",JSON.stringify(default
 vm.runInNewContext(script,host);
 const gate=read("web_hooks.py").split('GATE = r"""')[1].split('"""')[0];
 const send=vm.runInNewContext('(async input=>{'+
- 'const {Et,ft,n,f,c,nt,$e,pn,ln,K,A,Oe,Bt,C}=input,rt={current:0},cn=()=>true;'+
+ 'const {Et,ft,n,r,f,c,nt,$e,pn,ln,K,A,Oe,Bt,C,boxaAuto}=input,rt={current:0},cn=()=>true;'+
  gate+'return "dispatched";})',host);
 function state(instanceId=codex){
  const selection={instanceId,model:"test"};
- const input={Et:selection,C:"approval-required",ft:null,n:env,f:{id:project},c:{projectId:project},nt:{current:false},
+ const input={Et:selection,C:"approval-required",ft:null,n:env,r:"thread",f:{id:project},c:{projectId:project},nt:{current:false},
   $e:()=>true,pn:()=>false,ln:()=>true,K:null,A:{current:{getSendContext:()=>({selectedModelSelection:selection})}},
   Oe:(_,message)=>input.error=message,Bt:"thread"};
  return input;
+}
+// Minimal hook slots for the mounted ChatView. No browser, accounts or model calls.
+function mountedComposer(hook){
+ let deps,scope,selected=null,cleanup;
+ const React={
+   useMemo(make,next){
+     if (!deps || next.some((v,i)=>!Object.is(v,deps[i]))) { deps=next; scope=make(); }
+     return scope;
+   },
+   useState:()=>[selected,v=>{selected=v;}],
+   useSyncExternalStore:(_,read)=>read(),
+   useLayoutEffect:effect=>{cleanup?.();cleanup=effect();},
+   useCallback:fn=>fn,
+ };
+ return (id,{e=env,p=project,thread="thread",multi=null,supported}={})=>{
+   const choice=hook.useHostChoice(React,e,p,thread,id,multi,supported);
+   const current=hook.mode(e,p,id,multi,"auto","auto","auto",choice.auto);
+   return {...choice,current,unmount:()=>cleanup?.(),
+     input:Object.assign(state(id),{C:current,ft:multi,n:e,r:thread,f:{id:p},boxaAuto:choice.auto})};
+ };
+}
+async function hostPermissions(hook,React){
+ const supervised="approval-required";
+ for (const id of ["codex-host","claudeAgent-host"]) {
+   const other=id==="codex-host"?"claudeAgent-host":"codex-host";
+   for(const stored of ["auto","full-access","auto-accept-edits",null])
+     assert.equal(hook.mode(env,project,id,null,stored,stored,stored),supervised);
+   for(const [supported,expected] of [
+     [undefined,[supervised,"auto"]],[[],[supervised,"auto"]],
+     [[supervised,"full-access"],[supervised]],
+     [[supervised,"auto","full-access","auto-accept-edits"],[supervised,"auto"]]
+   ]){
+     const provider=Object.freeze({instanceId:id,supportedRuntimeModes:supported});
+     const [filtered]=hook.useProviders(React,env,project,[provider]);
+     assert.deepEqual([...filtered.supportedRuntimeModes],expected);
+   }
+   const render=mountedComposer(hook);
+   assert.equal(render(id).current,supervised);
+   render(id).choose("auto");
+   const active=render(id);
+   assert.equal(active.current,"auto");
+   assert.equal(await send(active.input),"dispatched");
+   assert.equal(render(id).current,"auto");
+   // The user visits another thread while the first turn finishes. T3 can
+   // discard the original panel and return via a fresh ChatView.
+   active.unmount();
+   assert.equal(mountedComposer(hook)(id,{thread:"other"}).current,supervised);
+   const back=mountedComposer(hook);
+   assert.equal(back(id).current,"auto","returning after a turn lost the explicit HOST choice");
+   for (let turn=0;turn<3;turn++){
+     assert.equal(back(null).current,supervised);
+     assert.equal(await send(back(id).input),"dispatched");
+     assert.equal(back(id).current,"auto");
+   }
+   for (const change of [{r:"other"},{n:"remote"},{f:{id:"other"}},{c:{projectId:"other"}}])
+     assert.equal(await send({...back(id).input,...change}),undefined);
+   // Reloading the Lab must not infer Auto from history or browser storage.
+   const fresh={...host};
+   delete fresh.boxaLab;
+   fresh.top=fresh.window=fresh;
+   vm.runInNewContext(script,fresh);
+   assert.equal(mountedComposer(fresh.boxaLab)(id).current,supervised);
+   const stale=back(id).input;
+   back(id).choose(supervised);
+   assert.equal(await send(stale),undefined);
+   active.choose("auto");
+   assert.equal(render(id).current,supervised);
+   for(const invalid of ["full-access","auto-accept-edits","unknown"]){
+     render(id).choose(invalid);
+     assert.equal(render(id).current,supervised);
+     const blocked=Object.assign(state(id),{C:invalid,boxaAuto:id});
+     assert.equal(await send(blocked),undefined);
+     assert.ok(blocked.error);
+     assert.equal(blocked.nt.current,false);
+   }
+   for (const mismatch of [{boxaAuto:other},{boxaAuto:null},{ft:[]},{ft:[{instanceId:id},{instanceId:other}]}]){
+     assert.equal(await send(Object.assign(state(id),{C:"auto",boxaAuto:id},mismatch)),undefined);
+   }
+   for(const [target,changes] of [[other,{}],[claude,{}],[codex,{}],[id,{e:"remote"}],
+     [id,{p:"other"}],[id,{multi:[{instanceId:id},{instanceId:other}]}],
+     [id,{supported:[supervised]}]]){
+     const prior=render(id);
+     prior.choose("auto");
+     assert.equal(render(id).current,"auto");
+     const switched=render(target,changes);
+     assert.equal(switched.auto,null);
+     if (target===id || target===other) assert.equal(switched.current,supervised);
+     assert.equal(render(id).current,supervised);
+     prior.choose("auto");
+     assert.equal(render(id).current,supervised);
+   }
+ }
 }
 async function test(){
  const port={postMessage(){throw Error("untrusted response")}};
@@ -128,6 +220,7 @@ async function test(){
   return stop;
  })()});
  const React={useSyncExternalStore:(_,get)=>get(),useMemo:f=>f()};
+ await hostPermissions(hook,React);
  const original=[{instanceId:codex,status:"error",enabled:true,models:[{}],message:"Codex probe failed"}];
  const projected=hook.useProviders(React,env,project,original);
  assert.equal(projected[0].boxaSleeping,true);
@@ -144,12 +237,6 @@ async function test(){
    assert.equal(mode("remote",project,null),"approval-required");
    assert.equal(mode(env,"other",null),"approval-required");
    assert.equal(mode(env,project,"full-access",[id,"codex-host"]),"approval-required");
- }
- for (const id of ["codex-host","claudeAgent-host"]) {
-   assert.equal(hook.mode(env,project,id,null,"full-access","full-access"),"approval-required");
-   const elevated=Object.assign(state(id),{C:"full-access"});
-   assert.equal(await send(elevated),undefined);
-   assert.ok(elevated.error);
  }
  assert.equal(projected[0].status,"warning");
  assert.equal(hook.useProviders(React,"remote",project,original),original);
@@ -187,6 +274,6 @@ async function test(){
  assert.equal(await send(failed),undefined);
  assert.equal(failed.nt.current,false);
  assert.equal(failed.error,"Failed safely");
- console.log("Send gate, origin, route, draft, permissions, model, errors and host bypass OK");
+ console.log("Send gate, origin, route, draft, permissions, model, errors and explicit HOST Auto OK");
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});
