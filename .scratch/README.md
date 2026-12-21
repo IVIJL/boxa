@@ -7,9 +7,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-| Feature | Artifact | Next action | Last reviewed |
-| ------- | -------- | ----------- | ------------- |
-| Protected changes | [Profile proof result](protected-changes/02-profile-proof-result.md) | Issues 01 and 02 done. 01: owner approved L3 as the development direction, nothing enabled. 02: conditional go for profile candidate P2 only (158 PASS, 82 UNSUP, 0 FAIL); it stands or falls with host check HP1 in `tmp/handoffs/host-test-02.md`. Final review of this batch pending. Then stop and discuss with the owner. Issues 03-11 not started; 05 waits for HP1. | 2026-12-21 |
+None.
 
 ### Planned
 
@@ -22,6 +20,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
+| Protected changes | [Profile proof result](protected-changes/02-profile-proof-result.md) | Issues 01 and 02 done, Codex review clean (commits 2c83b87, b4d8633, 7989609, 03b69d5). 01: owner approved L3 as the development direction for shared Git, nothing enabled. 02: conditional go for profile candidate P2 only (158 PASS, 82 UNSUP, 0 FAIL). Owner: discuss the 02 result and accept or reject the P2 trade-off (Container clients lose settings, plugin, agent and Codex config writes). On the host: run `tmp/handoffs/host-test-02.md`, HP1 first (do real host clients follow the link or rename over it; a rename makes P2 a no-go), and write `host-test-02-result.md`. Issues 03-11 not started; 05 waits for HP1. Separate launcher defect to triage: `scripts/setup-claude.sh` exits 0 when a migration `mv` fails. | 2026-12-21 |
 | Dual-engine bind-mount ownership | `dual-engine-bind-mount-ownership/NOTES.md` | Host proofs done 2026-09-15 on universe_media_api after fixing the per-entry fork walks (see issue 01/02 Comments): uid_map, inner chown, `0:0 → U:U` and old-map startup repair, 17 ms scan, doctor remap. Remaining before archive: the postgres cross-engine round trip (issue 01, last criterion) — run `docker compose up` for the db services inside the Container and confirm no restart loop. | 2026-09-15 |
 | glab config seeding | `glab-config-seeding/issues/03-live-proof-docs-adr-note.md` | Issues 01+02 done, 03 docs landed; final Codex review clean apart from declined YAML hardening (recorded in issue 02). On the host: rebuild the image, then `boxa stop --clean playground && boxa` and the plain-restart test per issue 03; record redacted `glab auth status` / `glab api user` output, set 03 to `done`, archive the feature. | 2026-09-03 |
 | Keep-awake during long-running agent work | `keep-awake-long-running-agent/issues/01-long-running-agent-awake-lease.md` | Host refreshed; live container verification passed after fixing owner detection for versioned Claude binaries + test-suite state leakage (uncommitted). Review/commit the fix (`/cr`), sync the container hook, then run the recorded live WSL soak; on pass promote the issue to `done` and archive the feature. | 2026-08-29 |
