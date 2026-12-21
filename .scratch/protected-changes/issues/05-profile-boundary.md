@@ -30,3 +30,5 @@ letting a Container rewrite startup code on the host.
 Preserve ADR 0025's per-path consent, ADR 0028's launch-time injection and the existing Container identity and management hooks.
 
 **2026-12-21:** The opt-in here means a voluntary test installation. The released default is protection for all Projects (issue 10). The approval of L3 covers Git only. The profile layout comes from issue 02.
+
+**2026-12-21, later:** Issue 02 gives a conditional go for candidate P2 only. Do not start this issue before the host answers HP1 (how real host clients write protected names). A rename at the name makes P2 a no-go and returns the trade-off to the owner. The owner also has to accept that Container clients lose settings, plugin, agent and Codex config writes.
