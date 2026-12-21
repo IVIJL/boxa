@@ -141,6 +141,11 @@ and a real browser launch. The host steps are in
   external resource, `Content-Security-Policy: default-src 'none'` with a
   nonce for the one stylesheet, `Cache-Control: no-store` and
   `X-Frame-Options: DENY`.
+- The diff shows only printable ASCII and the tab unmarked. It lists any
+  other letter, digit or symbol by code point after the line, for example
+  `non-ASCII: U+00E9`. It spells out carriage returns, control and format
+  characters, combining marks, invalid bytes and a missing final newline
+  in place. Two different versions never render alike.
 
 The Agent-browser ([ADR 0010](adr/0010-agent-browser-host-broker-and-proxy.md))
 reaches host loopback. It still cannot decide: it runs as another OS user
