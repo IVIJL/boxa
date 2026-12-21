@@ -52,3 +52,18 @@ Use synthetic targets only until issues 01 and 02 establish what can be enforced
 
 **Status after review:** criteria 1, 4 and 5 are proven. Criteria 2 and 3 are proven in the Container against a recorder and a real loopback server, and stay unticked until the host runs `.scratch/tmp/handoffs/host-test-03.md` (real toast and click, default-browser launch, Windows browser reaching a WSL loopback listener). The issue stays `in-progress` until then.
 
+**2026-12-21, host test 03:** The host ran `host-test-03.md` on commit `dd9d9de` (WSL2 in NAT mode, Zen 1.27.1b on Firefox 162). Result in the untracked `.scratch/tmp/handoffs/host-test-03-result.md`.
+
+- PASS on the host: the Windows browser reaches the WSL `127.0.0.1` listener in NAT mode, the toast and its text, coalescing, a click with and without a session, `boxa review open`, the diff page and its headers, hidden-character markers, restart, and nothing written outside the temporary tree.
+- **Blocking FAIL:** every form POST (Approve, Reject, Restore) returned 403 "Cross-origin request refused". The server sent `Referrer-Policy: no-referrer` as a header and as a meta tag. A browser then sends `Origin: null` with a form POST, and the Origin check refuses it. The failure was safe: no target changed. With `same-origin` in both places, in the host's private copy, steps 4 to 9 passed.
+- Fix: both places now say `same-origin`. The Origin check is unchanged and still refuses `Origin: null`.
+- **Why the tests missed it:** they set the Origin header by hand. A unit test with a hand-set Origin cannot cover what a browser derives from a response. `rs.Browser` now remembers the referrer policy of the page it loaded and sends `Origin: null` for a `no-referrer` page, and `BrowserOrigin` in `tests/test_review_session.py` checks that no response declares such a policy and that Approve, Restore and Reject work from loaded pages. Without the fix 20 tests fail. This models one browser rule. It does not replace a real browser, so the host repeats Approve, Reject and Restore (`host-test-03b.md`).
+
+Decisions on the other host findings:
+
+- **Finding 2, PATH without Windows tools (decided, fixed in part).** A T3 or service environment has no `powershell.exe` on PATH, so the toast and the browser launch were skipped silently. `platform.py` now falls back to the fixed System32 location under `/mnt/c`, and an undelivered notification writes a log line that points to `boxa review list`. `boxa review open` already reported a failed launch. Open: a WSL installation with a different automount root, and how `boxa review serve` starts at all. Both belong to the decision on starting the service.
+- **Finding 3, the agent's note (decided, fixed).** The note is free text from the agent and could hold a secret. The store now keeps it only while the proposal is pending and drops it at any decision, including a superseded proposal. A classifier for notes was rejected: the note is not needed after the decision, so removing it is simpler and has no false negatives. While pending, the note still sits in the 0700 state directory and shows in the authorized session only.
+- **Finding 4, T3 cookies reach the review server.** Expected: browsers share `127.0.0.1` cookies across ports. The review server ignores and never logs them. The reverse direction is covered by the cookie path. No change here; it concerns T3 more than review.
+
+Criteria 2 and 3 stay unticked and the issue stays `in-progress` until the host confirms Approve, Reject and Restore on the fixed commit in a real browser.
+

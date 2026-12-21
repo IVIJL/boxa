@@ -327,5 +327,84 @@ class Decisions(SessionBase):
             self.assertNotIn(value, joined)
 
 
+
+class BrowserOrigin(SessionBase):
+    """Host test 03: a real browser sent ``Origin: null`` with every form POST.
+
+    The server declared ``Referrer-Policy: no-referrer``. Tests that set the
+    Origin header by hand cannot see that, so ``rs.Browser`` now derives
+    the Origin of a form POST from the policy of the page it loaded, and
+    this class checks the policy of every kind of response.
+    """
+
+    def responses(self):
+        rid = self.rec["id"]
+        anon = rs.Browser(self.server)
+        fields = self.decide_fields()
+        yield "index", self.user.get("/")
+        yield "proposal", self.user.get(f"/p/{rid}")
+        yield "history", self.user.get("/history")
+        yield "unauthenticated", anon.get("/")
+        yield "unauthenticated proposal", anon.get(f"/p/{rid}")
+        yield "not found", self.user.get("/p/" + "0" * 32)
+        yield "wrong host", self.user.get("/", host="localhost:1")
+        yield "bad launch link", anon.get("/auth/" + "0" * 64)
+        yield "refused decision", self.user.post(f"/p/{rid}/decide", fields, origin="null")
+        yield "decision", self.user.post(f"/p/{rid}/decide", fields)
+        yield "record", self.user.get(f"/h/{rid}")
+        yield "restore", self.user.get(f"/h/{rid}/restore")
+        yield "replayed decision", self.user.post(f"/p/{rid}/decide", fields)
+
+    def test_no_response_makes_a_browser_send_origin_null(self):
+        seen = 0
+        for name, (status, headers, body) in self.responses():
+            with self.subTest(response=name, status=status):
+                policies = rs.referrer_policies(headers, body)
+                if "text/html" in headers.get("content-type", ""):
+                    self.assertTrue(policies, "an HTML response declares a referrer policy")
+                    seen += 1
+                for policy in policies:
+                    self.assertNotIn(policy, rs.NULL_ORIGIN_POLICIES)
+                    self.assertEqual(policy, "same-origin")
+        self.assertGreaterEqual(seen, 8)
+
+    def test_forms_work_from_the_pages_a_browser_loaded(self):
+        # Approve from the loaded proposal page, with the Origin a browser
+        # would send for that page's referrer policy.
+        fields = self.decide_fields()
+        status, _, _ = self.user.post(f"/p/{self.rec['id']}/decide", fields)
+        self.assertLess(status, 400)
+        self.assertEqual(self.f.read_target(), rs.NEW_TEXT)
+        # Restore from the loaded restore page.
+        status, _, body = self.user.get(f"/h/{self.rec['id']}/restore")
+        self.assertEqual(status, 200)
+        restore = rs.form_fields(body, f"/h/{self.rec['id']}/restore")
+        status, _, _ = self.user.post(f"/h/{self.rec['id']}/restore",
+                                      dict(restore, confirm="restore"))
+        self.assertLess(status, 400)
+        self.assertEqual(self.f.read_target(), rs.BASE_TEXT)
+        # Reject a new proposal from its loaded page.
+        self.f.submit(new=b"other\n", base=rs.BASE_TEXT)
+        newer = self.f.svc.sweep()[0]
+        status, _, _ = self.user.post(f"/p/{newer['id']}/decide",
+                                      self.decide_fields(newer, action="reject"))
+        self.assertLess(status, 400)
+        self.assertEqual(self.f.svc.store.load(newer["id"])["state"], "rejected")
+
+    def test_origin_null_is_still_refused(self):
+        fields = self.decide_fields()
+        status, _, body = self.user.post(f"/p/{self.rec['id']}/decide", fields, origin="null")
+        self.assertEqual(status, 403)
+        self.assert_untouched()
+
+    def test_the_model_browser_reproduces_the_host_failure(self):
+        # With the old policy on the loaded page the model browser sends
+        # Origin: null, exactly what the real browser did on the host.
+        fields = self.decide_fields()
+        self.user.page_policies = ["no-referrer"]
+        status, _, _ = self.user.post(f"/p/{self.rec['id']}/decide", fields)
+        self.assertEqual(status, 403)
+        self.assert_untouched()
+
 if __name__ == "__main__":
     unittest.main()

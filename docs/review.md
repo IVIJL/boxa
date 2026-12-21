@@ -93,8 +93,9 @@ and note. At most 256 KiB, UTF-8 text content only, at most the target's
 `max_bytes`. Unknown keys, duplicate keys, host paths, Project keys and
 commands are refused. Symlinks, FIFOs and directories in the outbox are
 refused without being followed. The note is shown escaped and labelled as
-written by the agent. A refused request gets a reason code; it never gets
-content from the host.
+written by the agent. The host keeps the note only while the proposal is
+pending and drops it at any decision, so history never holds it. A refused
+request gets a reason code; it never gets content from the host.
 
 ## Notifications and opening a diff
 
@@ -105,12 +106,16 @@ agent's note or a credential.
 
 - **WSL2**: a Windows toast. A click opens the diff URL in the Windows
   default browser. If that browser has no live review session, the page says
-  to run `boxa review open`.
+  to run `boxa review open`. When `powershell.exe` is not on `PATH`, as in
+  a service environment, Boxa uses its System32 location under `/mnt/c`.
 - **Linux**: `notify-send` with a default action. A click runs
   `boxa review open <id>`, which authorizes a fresh session and opens the
   diff.
 - **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
   the notification cannot be clicked.
+
+If no backend can deliver a notification, the server logs that and points to
+`boxa review list`.
 
 When no notification can be clicked, `boxa review list` and
 `boxa review open` reach every pending proposal. Opening a page never
@@ -141,6 +146,9 @@ and a real browser launch. The host steps are in
   external resource, `Content-Security-Policy: default-src 'none'` with a
   nonce for the one stylesheet, `Cache-Control: no-store` and
   `X-Frame-Options: DENY`.
+- `Referrer-Policy` is `same-origin`. With `no-referrer` a browser sends
+  `Origin: null` with every form, and the server refuses that Origin, so
+  no decision could be made.
 - The diff shows only printable ASCII and the tab unmarked. It lists any
   other letter, digit or symbol by code point after the line, for example
   `non-ASCII: U+00E9`. It spells out carriage returns, control and format

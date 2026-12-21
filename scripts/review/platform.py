@@ -88,6 +88,25 @@ $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, 
 _OPEN_PS = "Start-Process -FilePath $env:BOXA_REVIEW_URL"
 
 
+# A service or T3 environment under WSL often has no Windows directory on
+# PATH. These fixed locations keep notifications and the browser launch
+# working there.
+_POWERSHELL_FALLBACKS = (
+    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
+)
+
+
+def _powershell() -> Optional[str]:
+    exe = shutil.which("powershell.exe")
+    if exe:
+        return exe
+    for candidate in _POWERSHELL_FALLBACKS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 class RealPlatform(Platform):
     """Desktop backends. ``open_command`` is argv that opens one proposal."""
 
@@ -95,7 +114,7 @@ class RealPlatform(Platform):
         self.open_command = list(open_command)
 
     def _ps(self, script: str, env_vars: dict) -> bool:
-        exe = shutil.which("powershell.exe")
+        exe = _powershell()
         if not exe:
             return False
         env = dict(os.environ, **env_vars)
@@ -115,7 +134,7 @@ class RealPlatform(Platform):
         if not safe_review_url(url):
             return False
         hint = "Or run on the host: boxa review open"
-        if _is_wsl() and shutil.which("powershell.exe"):
+        if _is_wsl() and _powershell():
             return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
                                         "BOXA_TOAST_BODY": f"{body}\n{hint}",
                                         "BOXA_TOAST_LAUNCH": url})
@@ -140,7 +159,7 @@ class RealPlatform(Platform):
     def open_url(self, url: str) -> bool:
         if not url.startswith("http://127.0.0.1:"):
             return False
-        if _is_wsl() and shutil.which("powershell.exe"):
+        if _is_wsl() and _powershell():
             return self._ps(_OPEN_PS, {"BOXA_REVIEW_URL": url})
         if sys.platform == "darwin":
             return _detach(["open", url])

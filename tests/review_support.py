@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -143,12 +144,32 @@ class Fixture:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+# Referrer policies under which a real browser serializes the Origin of a
+# same-origin form POST as "null" (Fetch, "serializing a request origin").
+NULL_ORIGIN_POLICIES = {"no-referrer"}
+_META_REFERRER_RE = re.compile(r'<meta name="referrer" content="([^"]*)">')
+
+
+def referrer_policies(headers: dict, html: str) -> list:
+    """Every referrer policy a response declares, header and meta tag."""
+    found = [v.strip().lower() for v in headers.get("referrer-policy", "").split(",") if v.strip()]
+    found += [m.lower() for m in _META_REFERRER_RE.findall(html)]
+    return found
+
+
 class Browser:
-    """Minimal HTTP client that can send any Host, Origin and cookies."""
+    """Minimal HTTP client that can send any Host, Origin and cookies.
+
+    Like a real browser it remembers the referrer policy of the page it
+    last loaded. A form POST from a page with a ``no-referrer`` policy goes
+    out with ``Origin: null``. Host test 03 found that hand-set Origin
+    headers hide exactly this failure.
+    """
 
     def __init__(self, server: ReviewServer) -> None:
         self.server = server
         self.cookies = {}
+        self.page_policies = []
 
     def request(self, method: str, path: str, body: Optional[dict] = None,
                 headers: Optional[dict] = None, host: Optional[str] = None,
@@ -163,7 +184,8 @@ class Browser:
         data = None
         if method == "POST":
             if origin == "same":
-                hdrs["Origin"] = self.server.origin
+                hdrs["Origin"] = "null" if NULL_ORIGIN_POLICIES & set(self.page_policies) \
+                    else self.server.origin
             elif origin is not None:
                 hdrs["Origin"] = origin
             data = urlencode(body or {}).encode()
@@ -180,6 +202,8 @@ class Browser:
         payload = resp.read()
         result = (resp.status, {k.lower(): v for k, v in resp.getheaders()},
                   payload.decode("utf-8", "replace"))
+        if method == "GET" and "text/html" in result[1].get("content-type", ""):
+            self.page_policies = referrer_policies(result[1], result[2])
         set_cookie = resp.getheader("Set-Cookie")
         if set_cookie:
             name, _, rest = set_cookie.partition("=")

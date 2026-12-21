@@ -184,6 +184,10 @@ class Store:
     def save(self, rec: dict) -> None:
         if not _ID_RE.match(rec.get("id", "")):
             raise StoreError("invalid record id")
+        # The agent's note is free text and may hold a secret. It is needed
+        # only while the user decides, so history never keeps it.
+        if rec.get("state") != PENDING and rec.get("note"):
+            rec["note"] = ""
         rec["updated_at"] = self.clock()
         self._write_json(self._p("proposals", rec["id"] + ".json"), rec)
 

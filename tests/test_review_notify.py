@@ -310,5 +310,44 @@ class HostCommands(unittest.TestCase):
         self.assertIsNone(self.f.svc.store.read_server_info())
 
 
+
+class BackendMissing(unittest.TestCase):
+    """Host test 03, finding 2: a service PATH without Windows tools."""
+
+    def test_undelivered_notification_is_logged_not_silent(self):
+        f = rs.Fixture()
+        self.addCleanup(f.cleanup)
+
+        class Dead(rs.Recorder):
+            def notify(self, title, body, url, proposal_id):
+                super().notify(title, body, url, proposal_id)
+                return False
+
+        f.submit()
+        f.svc.sweep()
+        f.svc.notify(Dead(), "i" * 32, "http://127.0.0.1:1/r/" + "0" * 16)
+        lines = [m for m in f.log if "notification not delivered" in m]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("boxa review list", lines[0])
+
+    def test_powershell_found_without_windows_path(self):
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="boxa-review-ps-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        fake = os.path.join(tmp, "powershell.exe")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        os.chmod(fake, 0o755)
+        old_path = os.environ.get("PATH", "")
+        old_fallbacks = review_platform._POWERSHELL_FALLBACKS
+        os.environ["PATH"] = os.path.join(tmp, "empty")
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
+        self.addCleanup(lambda: setattr(review_platform, "_POWERSHELL_FALLBACKS", old_fallbacks))
+        review_platform._POWERSHELL_FALLBACKS = (os.path.join(tmp, "missing.exe"),)
+        self.assertIsNone(review_platform._powershell())
+        review_platform._POWERSHELL_FALLBACKS = (os.path.join(tmp, "missing.exe"), fake)
+        self.assertEqual(review_platform._powershell(), fake)
+
+
 if __name__ == "__main__":
     unittest.main()

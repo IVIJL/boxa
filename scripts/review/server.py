@@ -173,7 +173,12 @@ class ReviewServer:
                 self.send_header("Pragma", "no-cache")
                 self.send_header("X-Frame-Options", "DENY")
                 self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
+                # Not "no-referrer": under that policy a browser sends
+                # "Origin: null" with every form POST, which the Origin check
+                # below refuses, so no decision could be made (host test 03).
+                # "same-origin" keeps Origin and still sends no referrer to
+                # any other origin.
+                self.send_header("Referrer-Policy", "same-origin")
                 self.send_header("Cross-Origin-Opener-Policy", "same-origin")
                 self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("Content-Security-Policy",

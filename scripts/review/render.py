@@ -48,7 +48,7 @@ def _ts(value: Optional[float]) -> str:
 
 def page(title: str, body: str, nonce: str) -> bytes:
     return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"referrer\" content=\"no-referrer\">"
+            "<meta name=\"referrer\" content=\"same-origin\">"
             f"<title>{escape(title)}</title><style nonce=\"{escape(nonce)}\">{_CSS}</style>"
             f"</head><body>{body}</body></html>").encode("utf-8", "backslashreplace")
 

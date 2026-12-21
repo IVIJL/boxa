@@ -231,8 +231,13 @@ class ReviewService:
             for rec in due:
                 rec["notified_instance"] = instance
                 self.store.save(rec)
-        for title, body, url, rec_id in messages:
-            platform.notify(title, body, url, rec_id)
+        failed = sum(1 for title, body, url, rec_id in messages
+                     if platform.notify(title, body, url, rec_id) is False)
+        if failed:
+            # Never silent: without a notification the user learns about
+            # pending work only from this line or from `boxa review list`.
+            self.log(f"notification not delivered for {failed} pending change(s): no working "
+                     "desktop notification backend. See them with: boxa review list")
         return len(messages)
 
     # --- decisions ----------------------------------------------------------

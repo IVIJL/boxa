@@ -215,5 +215,36 @@ class HistoryPages(unittest.TestCase):
         self.assertEqual(status, 409)
 
 
+
+class AgentNote(Clocked):
+    """Host test 03, finding 3: the agent's note may hold a secret."""
+
+    def note_of(self, rec_id):
+        return self.f.svc.store.load(rec_id)["note"]
+
+    def test_note_is_kept_only_while_pending(self):
+        self.f.submit(new=b"one\n", base=self.f.read_target(), note="password=hunter2")
+        first = self.f.svc.sweep()[0]
+        self.assertEqual(self.note_of(first["id"]), "password=hunter2")
+        # Superseded by a different proposal for the same target.
+        self.f.submit(new=b"two\n", base=self.f.read_target(), note="token=abc")
+        second = self.f.svc.sweep()[0]
+        self.assertEqual(self.note_of(first["id"]), "")
+        self.assertEqual(self.note_of(second["id"]), "token=abc")
+        self.f.svc.decide(second["id"], "approve", second["digest"], second["scope"])
+        self.assertEqual(self.note_of(second["id"]), "")
+        self.f.submit(new=b"three\n", base=self.f.read_target(), note="key=xyz")
+        third = self.f.svc.sweep()[0]
+        self.f.svc.decide(third["id"], "reject", third["digest"], third["scope"])
+        self.assertEqual(self.note_of(third["id"]), "")
+        state = self.f.paths.state_dir
+        for root, _dirs, files in os.walk(state):
+            for name in files:
+                with open(os.path.join(root, name), "rb") as fh:
+                    data = fh.read()
+                for marker in (b"hunter2", b"token=abc", b"key=xyz"):
+                    self.assertNotIn(marker, data, os.path.join(root, name))
+
+
 if __name__ == "__main__":
     unittest.main()
