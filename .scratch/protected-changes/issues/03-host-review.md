@@ -1,6 +1,6 @@
 # 03 — Review a proposed change in a host-only browser
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -17,10 +17,10 @@ without T3 running.
 
 - [x] Host-owned policy resolves a Project key, target and allowed scope. Treat request content and attribution as untrusted. No caller-supplied host destination, executable command or arbitrary host file reads. Keep decisions, snapshots and credentials outside all Project and profile mounts.
   Proven by `tests/test_review_policy.py` and `tests/test_review_transport.py` (including an inner `golang:1.22` container writing through the real `boxa-review` and planting a symlink to a host file and a FIFO). The outbox mount into real Containers is not wired.
-- [ ] Windows and Linux notifications open a local, escaped, colored diff that identifies effect and target. A non-clickable notification has a host-only way to open pending changes. Opening a link never grants approval. Coalesce repeats and keep pending work across restarts.
-  Proven in the Container with a recorder and stubbed `powershell.exe` and `notify-send` (`tests/test_review_notify.py`). A real toast, a real `notify-send` click and a real browser launch wait for `host-test-03`.
-- [ ] Use a separate host-authorized session with safe browser launch and no credentials in logs, notifications or shared files. Test that the agent browser, unauthenticated loopback, T3 cookies and cross-origin requests cannot read sensitive content or decide. Reject stale, replayed and wrong-scope actions.
-  The session model and every negative case are proven against a real loopback server (`tests/test_review_session.py`). The agent browser is modelled as a loopback client without the state directory or the cookie jar. The real browser launch and Windows reaching WSL loopback wait for `host-test-03`.
+- [x] Windows and Linux notifications open a local, escaped, colored diff that identifies effect and target. A non-clickable notification has a host-only way to open pending changes. Opening a link never grants approval. Coalesce repeats and keep pending work across restarts.
+  Proven in the Container with a recorder and stubbed `powershell.exe` and `notify-send` (`tests/test_review_notify.py`). Proven on the host for WSL2 in NAT mode: a real Windows toast, its click, coalescing, restart and `boxa review open` in host test 03 (`.scratch/tmp/handoffs/host-test-03-result.md`), and the toast and browser launch without Windows directories on PATH in host test 03b (`.scratch/tmp/handoffs/host-test-03b-result.md`). A real `notify-send` click on native Linux has no host evidence.
+- [x] Use a separate host-authorized session with safe browser launch and no credentials in logs, notifications or shared files. Test that the agent browser, unauthenticated loopback, T3 cookies and cross-origin requests cannot read sensitive content or decide. Reject stale, replayed and wrong-scope actions.
+  The session model and every negative case are proven against a real loopback server (`tests/test_review_session.py`). The agent browser is modelled as a loopback client without the state directory or the cookie jar. Proven on the host: the Windows browser reaches the WSL `127.0.0.1` listener in NAT mode and opens the session (host test 03, `.scratch/tmp/handoffs/host-test-03-result.md`); Approve, Restore and Reject work in Zen 1.27.1b (Firefox 162) and Edge 159 (Chromium) on `95f5b55`, and a POST with `Origin: null`, no Origin or a foreign port returns 403 even with a valid session and token (host test 03b, `.scratch/tmp/handoffs/host-test-03b-result.md`).
 - [x] Approve only the displayed base, new bytes, destination and scope. Recheck before applying from host-owned storage. Concurrent edits or changed targets require a new diff. Rejection, crash or no answer leaves the active version intact. Demonstrate recovery without partial activation.
   Proven by `tests/test_review_apply.py`, including a real SIGKILL at each of the four activation steps for approval and for restore.
 - [x] Record decisions and restorable non-secret versions for 30 days. Enforce expiry, withhold secret-bearing changes from stored diffs and notifications, and explain when restore is unavailable. Restore requires a fresh conflict check and explicit confirmation.
@@ -67,3 +67,12 @@ Decisions on the other host findings:
 
 Criteria 2 and 3 stay unticked and the issue stays `in-progress` until the host confirms Approve, Reject and Restore on the fixed commit in a real browser.
 
+**2026-12-21, host test 03b, done:** The host ran `host-test-03b.md` on commit `95f5b55` (WSL2 in NAT mode). Result in the untracked `.scratch/tmp/handoffs/host-test-03b-result.md`. Every step passed.
+
+- Approve, Restore and Reject work in Zen 1.27.1b (Firefox 162, the default browser) and in Edge 159 (Chromium). Both send `Origin: http://127.0.0.1:<port>` and `Sec-Fetch-Site: same-origin`.
+- With a valid session and token, `Origin: null`, a missing Origin and a foreign port each return 403. The target stays unchanged.
+- The agent's note is gone from the state, the inbox and the blobs after a decision.
+- The toast and `boxa review open` work with no Windows directory on PATH, through the PowerShell fallback path.
+- New limit, documented in `docs/review.md`: when the default browser is not running yet, the consumed `/auth/` link stays in the command line of the browser process, readable by Windows processes of the same user. The ticket is single-use and lasts two minutes, so the risk is low.
+
+Criteria 2 and 3 are ticked on the evidence of host tests 03 and 03b. Still without host evidence: WSL mirrored mode, native Linux with `notify-send`, macOS, a real Container with a mounted outbox, and `boxa review serve` started as a service or under T3.

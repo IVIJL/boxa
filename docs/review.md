@@ -122,9 +122,13 @@ When no notification can be clicked, `boxa review list` and
 approves anything. Pending proposals survive a restart of
 `boxa review serve`; after a restart it announces them once more.
 
-**Not verified here:** a real Windows toast, a real Linux notification click
-and a real browser launch. The host steps are in
-`.scratch/tmp/handoffs/host-test-03.md`.
+**Verified on a host:** WSL2 in NAT mode, with a real Windows toast, its
+click, the default-browser launch, and Approve, Restore and Reject in a
+Firefox-based browser and in Edge.
+
+**Not verified:** WSL mirrored mode, native Linux with `notify-send`, macOS,
+a real Container with a mounted outbox, and `boxa review serve` started as a
+service.
 
 ## The browser session
 
@@ -163,9 +167,15 @@ browser's cookies. A T3 cookie or any other loopback cookie is ignored.
 
 Limits: browsers share cookies for `127.0.0.1` across ports. The root path
 keeps the browser from sending the review cookie to another local web app,
-unless that app is visited under the same random root. The launch URL
-appears briefly in the host process list of the browser launch. Containers
-run in their own PID namespace and do not see it.
+unless that app is visited under the same random root.
+
+The launch URL appears in the host process list of the browser launch.
+When the default browser is not running yet, the launched browser process
+keeps the `/auth/` link in its command line for as long as it runs, after
+the secret is consumed. On WSL2 any Windows process of the same user can
+read it. The secret is single-use and valid for two minutes, so a link read
+this way opens nothing, and the risk is low. Containers run in their own PID
+namespace and do not see the process list.
 
 ## Approval, conflicts and recovery
 
