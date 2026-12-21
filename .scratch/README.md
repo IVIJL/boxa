@@ -7,9 +7,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-| Feature | Artifact | Next action | Last reviewed |
-| ------- | -------- | ----------- | ------------- |
-| Protected changes | [Shared Git proof](protected-changes/issues/01-shared-git-proof.md) | Issue 01 Container proof done ([result](protected-changes/01-shared-git-proof-result.md)): only layout L3 holds, with a trade-off. Pending: final review, host evidence H01-H08 (`tmp/handoffs/host-test-01.md`) and the owner's go/no-go. Issues 02-10 not started. | 2026-12-21 |
+None.
 
 ### Planned
 
@@ -22,6 +20,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
+| Protected changes | [Shared Git proof](protected-changes/issues/01-shared-git-proof.md) | Issue 01 Container proof done and Codex review clean (commits 5cfdf2b, a27b5eb, ec8696f; [result](protected-changes/01-shared-git-proof-result.md)): only layout L3 holds, and only when every ancestor of a protected path is a mount point. On the host: run `tmp/handoffs/host-test-01.md` (H01-H08) and write `host-test-01-result.md`. Owner: go/no-go on the L3 trade-off. Then close criteria 2, 3, 5 and set 01 to `done`. Issues 02-10 not started; 03-10 should wait for that decision. | 2026-12-21 |
 | Dual-engine bind-mount ownership | `dual-engine-bind-mount-ownership/NOTES.md` | Host proofs done 2026-09-15 on universe_media_api after fixing the per-entry fork walks (see issue 01/02 Comments): uid_map, inner chown, `0:0 → U:U` and old-map startup repair, 17 ms scan, doctor remap. Remaining before archive: the postgres cross-engine round trip (issue 01, last criterion) — run `docker compose up` for the db services inside the Container and confirm no restart loop. | 2026-09-15 |
 | glab config seeding | `glab-config-seeding/issues/03-live-proof-docs-adr-note.md` | Issues 01+02 done, 03 docs landed; final Codex review clean apart from declined YAML hardening (recorded in issue 02). On the host: rebuild the image, then `boxa stop --clean playground && boxa` and the plain-restart test per issue 03; record redacted `glab auth status` / `glab api user` output, set 03 to `done`, archive the feature. | 2026-09-03 |
 | Keep-awake during long-running agent work | `keep-awake-long-running-agent/issues/01-long-running-agent-awake-lease.md` | Host refreshed; live container verification passed after fixing owner detection for versioned Claude binaries + test-suite state leakage (uncommitted). Review/commit the fix (`/cr`), sync the container hook, then run the recorded live WSL soak; on pass promote the issue to `done` and archive the feature. | 2026-08-29 |
