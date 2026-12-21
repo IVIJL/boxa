@@ -71,6 +71,24 @@ class History(Clocked):
         self.assertEqual(self.blobs(), [])
         self.assertEqual(self.f.read_target(), rs.NEW_TEXT, "expiry never touches the target")
 
+    def test_restore_refused_after_policy_revokes_the_target(self):
+        applied = self.approved()
+        view = self.f.svc.restore_view(applied["id"])
+        self.assertTrue(view["available"])
+        # The owner narrows the policy after the restore page was shown.
+        self.f.targets[0]["scopes"] = ["all-containers"]
+        self.f.write_policy()
+        with self.assertRaises(DecisionError) as ctx:
+            self.f.svc.restore(applied["id"], view["digest"], confirmed=True)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(self.f.read_target(), rs.NEW_TEXT)
+        after = self.f.svc.restore_view(applied["id"])
+        self.assertFalse(after["available"])
+        self.assertIn("policy", after["reason"])
+        self.f.targets.clear()
+        self.f.write_policy()
+        self.assertFalse(self.f.svc.restore_view(applied["id"])["available"])
+
     def test_restore_with_fresh_conflict_check(self):
         applied = self.approved()
         view = self.f.svc.restore_view(applied["id"])

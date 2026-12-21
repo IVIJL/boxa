@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import os
 import time
+import unicodedata
 from html import escape
 from typing import Optional
 
@@ -25,6 +26,7 @@ table.meta td{padding:.15rem .8rem .15rem 0;vertical-align:top}
 table.meta td:first-child{color:#57606a;white-space:nowrap}
 pre.diff{background:#f6f8fa;border:1px solid #d0d7de;padding:.5rem 0;overflow:auto}
 pre.diff span{display:block;padding:0 .6rem;white-space:pre}
+pre.diff span.ctl{display:inline;padding:0 .15rem;background:#fff8c5;color:#7d4e00;border:1px solid #d4a72c}
 .add{background:#dafbe1;color:#116329}.del{background:#ffebe9;color:#82071e}
 .hunk{color:#0550ae;background:#ddf4ff}.ctx{color:#1b1f24}.file{color:#57606a}
 .note{border-left:4px solid #d4a72c;background:#fff8c5;padding:.4rem .8rem;white-space:pre-wrap}
@@ -63,26 +65,57 @@ def message(title: str, text: str, nonce: str, css: str = "warn") -> bytes:
                        "<p><a href=\"/\">Back to pending changes</a></p>", nonce)
 
 
+def _lines(data: Optional[bytes]) -> list:
+    """Split on LF only and keep it, so every other byte stays part of a line."""
+    text = (data or b"").decode("utf-8", "backslashreplace")
+    return [part + "\n" for part in text.split("\n")[:-1]] + \
+        ([text.rsplit("\n", 1)[-1]] if not text.endswith("\n") and text else [])
+
+
+def _visible(text: str) -> str:
+    """Escape for HTML and spell out every character a browser would hide.
+
+    Two versions that differ only in a control character, a carriage return,
+    a Unicode line separator or an invisible format character must not look
+    alike, because the user approves what the page shows.
+    """
+    out = []
+    for ch in text:
+        if ch == "\t" or (ch.isprintable() and unicodedata.category(ch) != "Cf"):
+            out.append(escape(ch))
+        else:
+            code = ord(ch)
+            name = {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
+                f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+            out.append(f"<span class=\"ctl\">{escape(name)}</span>")
+    return "".join(out)
+
+
 def _diff(old: Optional[bytes], new: Optional[bytes], label: str) -> str:
-    a = (old or b"").decode("utf-8", "replace").splitlines()
-    b = (new or b"").decode("utf-8", "replace").splitlines()
+    a = _lines(old)
+    b = _lines(new)
     lines = list(difflib.unified_diff(a, b, f"active: {label}" if old is not None else "(no file)",
                                       f"proposed: {label}", lineterm="", n=3))
     if not lines:
+        if (old or b"") != (new or b""):
+            return ("<p class=\"warn\">The versions differ in bytes that this page cannot "
+                    "display.</p>")
         return "<p>No textual difference.</p>"
     out = []
     for line in lines:
         if line.startswith(("+++", "---")):
-            cls = "file"
-        elif line.startswith("@@"):
-            cls = "hunk"
-        elif line.startswith("+"):
-            cls = "add"
-        elif line.startswith("-"):
-            cls = "del"
+            out.append(f"<span class=\"file\">{escape(line)}</span>")
+            continue
+        if line.startswith("@@"):
+            out.append(f"<span class=\"hunk\">{escape(line)}</span>")
+            continue
+        cls = {"+": "add", "-": "del"}.get(line[:1], "ctx")
+        body = line[1:]
+        if body.endswith("\n"):
+            shown = _visible(body[:-1])
         else:
-            cls = "ctx"
-        out.append(f"<span class=\"{cls}\">{escape(line) or ' '}</span>")
+            shown = _visible(body) + "<span class=\"ctl\">(no newline at end of file)</span>"
+        out.append(f"<span class=\"{cls}\">{escape(line[:1])}{shown or ' '}</span>")
     return "<pre class=\"diff\">" + "".join(out) + "</pre>"
 
 

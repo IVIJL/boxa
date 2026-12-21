@@ -327,6 +327,10 @@ class ReviewService:
             view["reason"] = ("Before this change the target did not exist. Removing a target is "
                               "not supported by restore.")
             return view
+        if not self._target_still_allowed(rec):
+            view["reason"] = ("The host policy no longer allows this target, destination or "
+                              "scope, so restore is unavailable.")
+            return view
         if self.clock() - (rec.get("decided_at") or 0) > RETENTION_SECONDS:
             view["reason"] = "This version is older than 30 days and has expired."
             return view

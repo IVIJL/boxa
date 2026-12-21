@@ -272,5 +272,43 @@ class JournalContent(ApplyBase):
         self.assertEqual(captured[0]["expected_sha256"], rs.sha(rs.BASE_TEXT))
 
 
+
+class DisplayedDiff(unittest.TestCase):
+    """The page must show every byte difference the approval would apply."""
+
+    def diff(self, old, new):
+        from review.render import _diff
+        return _diff(old, new, "t")
+
+    def test_changes_a_browser_would_hide_are_spelled_out(self):
+        cases = [
+            (b"first\nsecond\n", b"first\vsecond\n", "\\v"),
+            (b"a\nb\n", b"a\r\nb\n", "\\r"),
+            (b"a\n", b"a", "(no newline at end of file)"),
+            (b"a", b"a\n", "(no newline at end of file)"),
+            (b"ab\n", "a\u202eb\n".encode(), "\\u202e"),
+            (b"ab\n", "a\u2028b\n".encode(), "\\u2028"),
+            (b"ab\n", b"a\x00b\n", "\\x00"),
+            (b"ab\n", b"a\xffb\n", "\\xff"),
+        ]
+        for old, new, marker in cases:
+            html = self.diff(old, new)
+            self.assertNotIn("No textual difference", html, (old, new))
+            self.assertIn(marker, html, (old, new))
+            self.assertIn('class="add"', html)
+
+    def test_identical_versions_and_undisplayable_bytes(self):
+        self.assertIn("No textual difference", self.diff(b"a\n", b"a\n"))
+        # A literal backslash escape in one version and the raw byte in the other
+        # render alike, so the page must say that the bytes differ.
+        html = self.diff(b"a\\xffb\n", b"a\xffb\n")
+        self.assertIn("cannot display", html)
+
+    def test_markup_stays_escaped(self):
+        html = self.diff(b"x\n", b"<script>alert(1)</script>\n")
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+
 if __name__ == "__main__":
     unittest.main()
