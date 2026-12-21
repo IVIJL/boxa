@@ -8,7 +8,8 @@ Refuses activation (exit 1) when any write path into a protected profile
 input exists anywhere on the engine:
   host layout   every code name of ~/.claude and ~/.codex is a relative link
                 into its sibling Protected store, and both trees are converted
-                (a half-converted installation is mixed)
+                (a half-converted installation is mixed); no entry inside a
+                store links out of it, except into the read-only ~/.agents
   containers    every container, running or stopped, from `docker inspect`:
                 a read-write bind of a tree, a store or any parent of them is a
                 write path unless the container carries the P2 layout (label,
@@ -31,6 +32,8 @@ TREES = {
     ".codex": ["config.toml", "AGENTS.md", "AGENTS.override.md", "hooks", "rules", "prompts", "skills"],
 }
 STORE = {".claude": ".claude.boxa-protected", ".codex": ".codex.boxa-protected"}
+# Read-only in every Container; a store entry may link into it.
+READONLY_ROOT = ".agents"
 LABEL = "boxa.proof.profile-layout"
 
 
@@ -66,11 +69,29 @@ def host_layout(home, out):
             if not p.is_symlink() or os.readlink(p) != want:
                 bad.append(name)
         converted[tree] = len(bad) < len(names)
+        outward_links(home, store, tree, out)
         for b in bad:
             out.append(("FAIL", "host layout: %s/%s is not a link into the Protected store" % (tree, b)))
     if len(set(converted.values())) > 1:
         out.append(("FAIL", "mixed installation: %s protected, %s unprotected" % (
             ",".join(t for t, v in converted.items() if v), ",".join(t for t, v in converted.items() if not v))))
+
+
+def outward_links(home, store, tree, out):
+    """A link inside the store whose target lies outside it is a write path:
+    the store mount is read-only, the target is not."""
+    if not store.is_dir() or store.is_symlink():
+        return
+    allowed = [os.path.realpath(store), os.path.realpath(home / READONLY_ROOT)]
+    for base, dirs, files in os.walk(store, followlinks=False):
+        for entry in dirs + files:
+            p = os.path.join(base, entry)
+            if not os.path.islink(p):
+                continue
+            target = os.path.realpath(p)
+            if not any(covers(root, target) for root in allowed):
+                out.append(("FAIL", "host layout: %s/%s resolves outside the Protected store to %s" % (
+                    tree, os.path.relpath(p, store), target)))
 
 
 def conforming(c, home, chome):
@@ -86,6 +107,7 @@ def containers(home, inspect, infos, chome, out):
     for tree, names in TREES.items():
         targets[str(home / tree)] = [str(home / tree / n) for n in names]
         targets[str(home / STORE[tree])] = [str(home / STORE[tree])]
+    targets[str(home / READONLY_ROOT)] = [str(home / READONLY_ROOT)]
     for c in inspect:
         name = (c.get("Name") or "?").lstrip("/")
         running = bool((c.get("State") or {}).get("Running"))
