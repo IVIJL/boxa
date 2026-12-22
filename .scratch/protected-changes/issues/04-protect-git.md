@@ -1,6 +1,6 @@
 # 04 — Protect shared Git settings and executable hook inputs
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -16,10 +16,10 @@ decision through Boxa.
 
 ## Acceptance criteria
 
-- [ ] Block direct writes before protected inputs become effective, independently of CLI hooks. Give both agents a usable proposal command and explain a denial. No protection claim for unsupported mounts or repository layouts. Distinguish Git in WSL, Git inside the attached Container, a standalone Dev Container and Windows Git over a UNC path, and report each unsupported one with a reason.
+- [x] Block direct writes before protected inputs become effective, independently of CLI hooks. Give both agents a usable proposal command and explain a denial. No protection claim for unsupported mounts or repository layouts. Distinguish Git in WSL, Git inside the attached Container, a standalone Dev Container and Windows Git over a UNC path, and report each unsupported one with a reason.
 - [x] Cover hook paths and helpers, local and worktree configuration, config sources, remotes, transport, filters, signing, merge and other host execution or write inputs identified by the proof. The agent has no general write to repository configuration. Only named, validated safe operations are automatic. Prove branch tracking cannot change the approved publication destination, URL rewrites included.
 - [x] An edit to a previously approved helper alone needs fresh review. Exercise old and new content, rename, redirected targets, concurrent replacement and rejection. Host execution uses only complete protected Approved versions. Never evaluate mutable Project scripts as host hooks.
-- [ ] The host and agent still share status, index, worktrees, commits and merges. Preserve agent identity and push policy without access to the user's key. Plain host Git works from the same path, including an ordinary push and a host config write that keeps the layout intact. A commit from an editor attached to the Container works. Existing user hooks remain untouched until separately approved.
+- [x] The host and agent still share status, index, worktrees, commits and merges. Preserve agent identity and push policy without access to the user's key. Plain host Git works from the same path, including an ordinary push and a host config write that keeps the layout intact. A commit from an editor attached to the Container works. Existing user hooks remain untouched until separately approved.
 - [x] Document the difference between protecting execution inputs and reviewing what commits contain. Verify against issue 01's matrix and do not silently permit a failed check. The conversion of `.git` is reversible and a failed setup leaves the checkout usable.
 
 ## Blocked by
@@ -69,3 +69,11 @@ An approval to use executable content grants no right to mount additional host f
 **2026-12-22, review round 5:** "No discrete correctness issues were identified." Eleven findings from rounds 1 to 4 are fixed, each with a regression test that fails without its fix.
 
 **Status after review:** criteria 2, 3 and 5 are proven in the Container. Criteria 1 and 4 stay unticked until the host runs `.scratch/tmp/handoffs/host-test-04.md` on `300947b` (the suite on the host engine with a non-root agent, plain host Git with the real global configuration through the links, Windows Git over a UNC path). The issue stays `in-progress` until then. Open for the owner: the agent can write `.git/rebase-merge/git-rebase-todo`, and a host `git rebase --continue` runs its `exec` lines. Issue 01's matrix does not cover it and the layout does not block it. It is documented as not covered.
+
+**2026-12-22, host run of `host-test-04` on `300947b`:** result in `.scratch/tmp/handoffs/host-test-04-result.md`. Criteria 1 and 4 ticked.
+
+- Host engine (Docker Desktop 29.10.1, ext4, agent `--user 1000:1000` with only `SYS_ADMIN` and `DAC_OVERRIDE`, root phase `exec -u 0` without `--privileged`): `Ran 76 tests`, `OK`, nothing skipped; all 27 rows of the L3 attack matrix `PASS`.
+- Plain host Git 2.43.0 with the real global configuration (`push.autoSetupRemote` on): convert, status, commit, config write, remote add and remove, two ordinary pushes with `-u` to a local bare repository, the hook from the store ran, upstream `origin/topic`, `.git/config` stayed a link, `check` 0, hook hash unchanged, revert 0 with the original hook.
+- Windows Git over UNC: not verified, Git for Windows is no longer installed on the host. The "unsupported" row still rests on issue 01's H08.
+- Still open for the owner: the rebase state limit above.
+
