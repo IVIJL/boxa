@@ -136,6 +136,22 @@ class Processes(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(self.servers(), [pid])
 
+    def test_a_relative_policy_override_reaches_the_server_as_the_same_file(self):
+        # The launcher resolves the override in its own directory; the
+        # server runs in the state directory and must read the same file.
+        rs.set_protected(self.env, ["c0ffee"])
+        env = dict(self.env,
+                   BOXA_REVIEW_POLICY=os.path.relpath(self.f.paths.policy_path, self.f.home))
+        proc = subprocess.Popen([sys.executable, "-I", "-c", _ENSURE, rs.SCRIPTS, self.interval,
+                                 ""], env=env, cwd=self.f.home, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out, err = proc.communicate(timeout=60)
+        self.assertIn("STATE=started", out, err)
+        info = lifecycle.running_server(self.store)
+        self.assertIsNotNone(info)
+        time.sleep(1.0)  # several idle checks later it still runs
+        self.assertEqual(self.servers(), [info["pid"]])
+
     def test_racing_launchers_start_exactly_one_server(self):
         rs.set_protected(self.env, ["c0ffee"])
         go = os.path.join(self.f.tmp, "go")

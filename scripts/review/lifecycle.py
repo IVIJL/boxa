@@ -165,8 +165,12 @@ def _spawn(paths: Paths, argv: list) -> tuple:
         pass
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600)
+    # The server runs in another directory, so a relative override from the
+    # launcher's environment would name a different file there.
+    env = dict(os.environ, BOXA_REVIEW_STATE_DIR=paths.state_dir,
+               BOXA_REVIEW_INBOX_DIR=paths.inbox_root, BOXA_REVIEW_POLICY=paths.policy_path)
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd,
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=env,
                                 cwd=paths.state_dir, start_new_session=True, close_fds=True)
     finally:
         os.close(fd)
