@@ -141,6 +141,19 @@ if [ "$(id -u)" = "0" ]; then
         shopt -u dotglob nullglob
     fi
 
+    # Git protection (ADR 0040, issue 13). Only the launcher turns it on, from
+    # the host review policy, never the checkout. Pin the links before the
+    # MCP broker namespace and the drop to node, and stop the start on any
+    # failure: an unprotected start of a protected Project is never a silent
+    # choice.
+    if [ "${BOXA_GIT_PROTECTION:-}" = 1 ]; then
+        if ! /usr/local/bin/boxa-git-protection; then
+            echo "boxa: ERROR: The Git protection of this Project could not be set up, so the Container stops." >&2
+            echo "boxa: On the host: boxa review git-layout check ${BOXA_PROJECT_HOST_PATH:-<project>}" >&2
+            exit 1
+        fi
+    fi
+
     /usr/local/bin/init-firewall.sh
 
     # Container identity file (ADR 0011 Layer 1). Single source of truth

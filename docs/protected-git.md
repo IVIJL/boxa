@@ -1,11 +1,13 @@
 # Protected Git inputs in a Shared checkout
 
-> **Status: proposed, not enabled.** This implements layout L3 of
-> [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md) for issue 04.
-> It runs only on disposable fixtures. No Container mounts the layout, the
-> entrypoint does not pin anything, and no Project is converted. Converting a
-> real checkout and wiring the mounts into the launcher need the owner's
-> consent (ADR 0040, "Default, opt-out and migration").
+> **Status: proposed, opt-in for a voluntary test Project.** This implements
+> layout L3 of [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md)
+> (issues 04, 12 and 13). Nothing is on by default. The launcher protects a
+> Project only when the host review policy names it with a `git-store`
+> target, see [Turning it on for a Project](#turning-it-on-for-a-project).
+> No real Project is converted. A real boxa Container started this way has
+> no host evidence yet. Converting a real checkout needs the owner's consent
+> (ADR 0040, "Default, opt-out and migration").
 
 The user and the agent share one checkout: the index, branches, commits,
 merges and worktrees. Git on the host also runs things from that checkout:
@@ -45,8 +47,10 @@ conversion a new hard link to any of them fails with `EXDEV`, because each
 is its own mount in the Container.
 
 The Container root phase then pins every link with `open_tree` and
-`move_mount` (`python3 -m review.gitlayout pin PROJECT`, here run by a
-privileged `docker exec`). A pinned link cannot be removed, renamed or
+`move_mount` (`boxa-git-protection`, which runs `review.gitlayout pin
+PROJECT`; the entrypoint calls it when the launcher set
+`BOXA_GIT_PROTECTION=1`, and the tests call it from a privileged
+`docker exec`). A pinned link cannot be removed, renamed or
 replaced. `docker run -v` cannot express this pin. After pinning, the same
 command checks the whole view against the mount table and fails with the
 missing pieces, and with the content errors of the host check (an include or
@@ -195,6 +199,51 @@ such include is in effect the operation is refused as
 `boxa-review git config` proposal instead. The operation is recorded in
 history and can be restored like an approved change.
 
+## Turning it on for a Project
+
+The opt-in is the `git-store` target of the Project in the host policy
+(`~/.config/boxa/review/policy.json`). No Container can write that file. The
+manifest in `.git/boxa-protected` is a file of the checkout, so it never turns
+the protection on: a converted checkout without the target starts as before.
+Without a policy file the launcher runs nothing for the protection at all.
+
+At each start of a Project with the target, the launcher (`boxa`, T3
+included) does this:
+
+1. It stops the start with the reason, before anything starts, when the
+   host is not WSL2 ("not verified on this platform yet": native Linux and
+   macOS have no evidence), when the policy cannot be read, when the
+   checkout has no complete Protected store, when the manifest was made for
+   another path than the policy names, or when `git-layout check` reports an
+   error. Removing the target from the policy starts the Project without the
+   protection.
+2. A new Container gets the mounts of `git-layout mounts` (without a second
+   Project mount), the Project's outbox at `/run/boxa-review/outbox` and
+   `BOXA_GIT_PROTECTION=1`. `lib/protection.sh` is the one place that adds
+   them (`review.launch.protection_mounts` decides them).
+3. The entrypoint root phase runs `boxa-git-protection`, before the MCP
+   broker starts and before the drop to `node`. A failed pin or verification
+   stops the Container; the launcher shows the reason from its log.
+4. After the start the launcher runs the rebase check: on a terminal it
+   prints the `!!! DANGER` block, without one (T3) it sends the danger
+   notification. It never blocks the start. Then it runs
+   `boxa-review git status` as `node` and prints its first line. An image
+   built before the protection has no `boxa-review`: the Container starts
+   and the launcher reports that the protection is NOT in effect. A newer
+   image whose view does not verify is not attached.
+5. A stopped Container without these mounts is removed and created again
+   ("Recreating container to add the Git protection mounts"). A running one
+   is never stopped or recreated: the launcher refuses to attach to it (the
+   shell, T3 and `boxa code`/`boxa cursor`) and names `boxa stop <project>`.
+
+Processes the agent starts inside the Container share its view. A Job of
+`boxa-job` is a child process there, so its `git config` fails with the same
+`Read-only file system` (tested). After `git-layout revert`, or after removing
+the target, remove the old Container with `boxa stop <project>`. A stopped
+Container keeps its mounts and its marker, and for a `-v` mount Docker can
+create a missing source as an empty directory owned by root (not measured
+here).
+
 ## Protecting execution inputs is not reviewing commits
 
 This layout decides what Git on the host **executes and where it
@@ -327,6 +376,9 @@ made hard to miss:
   a red warning icon (Windows toast; `notify-send -u critical` on Linux)
   and no click action, because the review page cannot act on a rebase. The server also
   logs the event, also with `--no-notify`.
+- At each start of a protected Container the launcher runs the same check:
+  the `!!! DANGER` block on a terminal, the same notification without one
+  (T3). The Container starts anyway.
 
 What stays with you: before `git rebase --continue` or `--skip` on the
 host, read the to-do (`git rebase --edit-todo` or the check). `git status`
@@ -356,13 +408,25 @@ documentation. None of them was tried with a crafted state.
 - **Linked worktrees and new submodules** stay unprotected until a host step
   pins them (issue 11). New nested repositories and gitlinks are not
   protected by the filesystem (issue 01: A19, S02).
-- **Rebase state.** Reported, not blocked. See the next section.
+- **Rebase state.** Reported, not blocked. See
+  [Rebase state](#rebase-state-reported-not-blocked).
 - **Content, not execution.** `objects/info/alternates`, `.gitmodules` URLs
   and every tracked file (issue 01: A23).
 - **Dependencies the scan cannot see.** A hook may call a host program that
   reads Project files on its own. The review shows the hook; the scan is a
   heuristic.
 - **Container root and other views** defeat any layout (issue 01: A29, A30).
-- The real launcher, the root phase in the entrypoint, an IDE attached to a
-  real Container and its effective user, Zed, Windows Git writes, a real
-  GitLab, T3 publication and macOS were not exercised.
+- **MCP servers.** The entrypoint starts the MCP broker in its own mount
+  namespace and binds the Project there again, without recursion and with an
+  idmap for `boxa-mcp`. By how bind mounts work, that view has none of the
+  layout mounts, so a server could write the Protected store. Found by
+  reading the entrypoint, not measured; open for the owner.
+- **The launcher on the host.** The launcher functions run in the tests with
+  a recording `docker` and the real plan; the root-phase script, the image
+  layout and a Job run in a real inner container of this Container's
+  rootless engine. A real boxa Container from the launcher, the entrypoint
+  with the rootful host engine and a non-root agent, the built image and the
+  start notification on a real desktop have no host evidence yet
+  (`.scratch/tmp/handoffs/host-test-13.md`).
+- An IDE attached to a real Container and its effective user, Zed, Windows
+  Git writes, a real GitLab, T3 publication and macOS were not exercised.

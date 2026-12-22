@@ -557,6 +557,10 @@ source "$BOXA_DIR/lib/cert.sh"
 source "$BOXA_DIR/lib/host-platform.sh"
 # shellcheck source=lib/keep-awake-probe.sh
 source "$BOXA_DIR/lib/keep-awake-probe.sh"
+# Protection mounts of a Project's Container (ADR 0040, issue 13). Inert
+# without a host review policy file.
+# shellcheck source=lib/protection.sh
+source "$BOXA_DIR/lib/protection.sh"
 
 # --- Helper functions --------------------------------------------------------
 
@@ -2961,6 +2965,14 @@ stop_dns_if_idle() {
 
 attach_to_container() {
     local name="$1" project_path="${2:-}"
+    # A Container of a protected Project without its protection mounts is
+    # never attached, T3 included (ADR 0040). No-op without a review policy.
+    if protection::policy_exists; then
+        if [ -z "$project_path" ]; then
+            project_path="$(_boxa::container_project_path "$name" 2>/dev/null || true)"
+        fi
+        protection::refuse_unprotected_running "$name" "$project_path" || exit 1
+    fi
     # The T3 launcher continues in the parent process, with no interactive shell.
     if [ "${MODE:-}" = t3-start ]; then exit 0; fi
     if [ -z "$project_path" ]; then
@@ -3437,6 +3449,15 @@ restart_exited_container() {
         _boxa::remove_container_after_oom_sweep "$name"
         return 1
     fi
+    # A stopped Container of a Project with the Git protection (ADR 0040)
+    # that lacks its mounts would start unprotected: recreate it. No-op
+    # without a review policy; a refused opt-in stops here with its reason.
+    protection::plan "$mcp_project_path" || exit 1
+    if ! protection::container_complete "$name"; then
+        echo "Recreating container to add the Git protection mounts (ADR 0040)..."
+        _boxa::remove_container_after_oom_sweep "$name"
+        return 1
+    fi
     # Refresh the DNS upstream file before start: the entrypoint re-runs
     # init-firewall on every start, so a daemon-DNS change since create is
     # picked up here without recreating the container (ADR 0015).
@@ -3458,6 +3479,7 @@ restart_exited_container() {
     if ! wait_for_boxa_ready "$name"; then
         exit 1
     fi
+    protection::after_start "$name" "$mcp_project_path" || exit 1
     _boxa::record_project "$mcp_project_path" "${name#boxa-}"
     # Root-context setup (firewall, gitconfig, host-home symlink) is handled by
     # the entrypoint on every container start. Here we only run the user-mode
@@ -3859,6 +3881,7 @@ attach_ide() {
         echo "Restart it to pick up the new mount: boxa stop $container && boxa" >&2
         exit 1
     fi
+    protection::refuse_unprotected_running "$container" "$hostpath" || exit 1
 
     local attach_json="{\"containerName\":\"/${container}\"}"
     local hex
@@ -7227,6 +7250,8 @@ if [ -d "${1:-.}" ]; then
     boxa::names_from_path "$PROJECT_PATH"
     PROJECT_NAME="$BOXA_PROJECT_NAME"
     CONTAINER_NAME="$BOXA_CONTAINER_NAME"
+    # Git protection (ADR 0040): a refused opt-in stops before anything starts.
+    protection::plan "$PROJECT_PATH" || exit 1
 
     if docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .; then
         if [ "$SSH_CONFIG_MOUNT" = true ]; then
@@ -8025,6 +8050,9 @@ DOCKER_ARGS+=(-v "$CLIPBOARD_DIR:/home/node/.clipboard-images")
 # path — which is what plugin/session parity hinges on (see docs/adr/0004).
 DOCKER_ARGS+=(-v "$PROJECT_PATH:$PROJECT_PATH")
 DOCKER_ARGS+=(-e "BOXA_PROJECT_HOST_PATH=$PROJECT_PATH")
+# Protection mounts (ADR 0040): the Git layout, the review outbox and the pin
+# marker for a protected Project; nothing otherwise.
+protection::append_docker_args
 
 # --- Start detached container ------------------------------------------------
 
@@ -8076,6 +8104,7 @@ docker run -d --name "$CONTAINER_NAME" --stop-timeout 45 "${DOCKER_ARGS[@]}" "$I
 if ! wait_for_boxa_ready "$CONTAINER_NAME"; then
     exit 1
 fi
+protection::after_start "$CONTAINER_NAME" "$PROJECT_PATH" || exit 1
 
 _boxa::record_project "$PROJECT_PATH" "$PROJECT_NAME"
 

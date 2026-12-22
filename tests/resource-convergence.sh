@@ -195,6 +195,10 @@ if [ ! -s "$extracted" ]; then
 else
     # shellcheck source=/dev/null
     source "$extracted"
+    # The Git protection (ADR 0040) is inert without a review policy file.
+    # shellcheck source-path=SCRIPTDIR source=../lib/protection.sh disable=SC1091
+    source "$BOXA_DIR/lib/protection.sh"
+    BOXA_REVIEW_POLICY="$_TMPROOT/no-review-policy.json"
     calls="$_TMPROOT/restart.calls"
     : > "$calls"
     SHARED_CONFIG_CONTAINER_DIR=/etc/boxa-shared/config

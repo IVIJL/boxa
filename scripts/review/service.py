@@ -43,6 +43,23 @@ class DecisionError(Exception):
         self.status = status
 
 
+REBASE_ALERT_TITLE = "DANGER: do NOT continue the rebase yet"
+
+
+def rebase_alert(key: str, findings: list) -> tuple:
+    """``(title, body)`` of the danger notification for ``rebase_findings``.
+
+    Names the Project and the count only: the lines are the agent's text."""
+    count = sum(len(f["lines"]) for f in findings) or len(findings)
+    body = (f"Project {os.path.basename(key)}: the rebase to-do has {count} line(s) "
+            "that run a program on this machine. The Container can write them and "
+            "Boxa cannot block it.\n"
+            "Do not run git rebase --continue or --skip. In a terminal on this machine "
+            f"run: boxa review git-layout check {key} - it lists the lines and how to "
+            "remove them or abort the rebase.")
+    return REBASE_ALERT_TITLE, body
+
+
 def _log(msg: str) -> None:
     print(f"boxa-review: {msg}", file=sys.stderr, flush=True)
 
@@ -360,16 +377,9 @@ class ReviewService:
             if self._rebase_announced.get(key) == digest:
                 continue
             self._rebase_announced[key] = digest
-            count = sum(len(f["lines"]) for f in findings) or len(findings)
-            body = (f"Project {os.path.basename(key)}: the rebase to-do has {count} line(s) "
-                    "that run a program on this machine. The Container can write them and "
-                    "Boxa cannot block it.\n"
-                    "Do not run git rebase --continue or --skip. In a terminal on this machine "
-                    f"run: boxa review git-layout check {key} - it lists the lines and how to "
-                    "remove them or abort the rebase.")
             self.log(f"DANGER: rebase to-do with program lines in {key}; do not continue the "
                      f"rebase before: boxa review git-layout check {key}")
-            alerts.append(("DANGER: do NOT continue the rebase yet", body))
+            alerts.append(rebase_alert(key, findings))
         return alerts
 
     def notify_rebase(self, platform) -> int:

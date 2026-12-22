@@ -398,6 +398,13 @@ COPY scripts/mcp-run.sh /usr/local/bin/boxa-mcp-run
 # work whose lifetime belongs to the Container, not to their shell call.
 COPY scripts/jobs/ /usr/local/share/boxa/jobs/
 COPY scripts/job.sh /usr/local/bin/boxa-job
+# Review of Protected changes (ADR 0040). boxa-review is the agent's proposal
+# command; boxa-git-protection pins the Git layout in the entrypoint root
+# phase when the launcher protects the Project (issue 13). Both resolve
+# `import review` from the fixed share dir.
+COPY scripts/review/ /usr/local/share/boxa/review/
+COPY scripts/review-submit.sh /usr/local/bin/boxa-review
+COPY scripts/git-protection.sh /usr/local/bin/boxa-git-protection
 # Container MCP broker launcher (ADR 0014, issue 15). Runs the Python broker as
 # boxa-mcp (started from the entrypoint root phase before the node drop).
 COPY scripts/mcp-broker.sh /usr/local/bin/boxa-mcp-broker
@@ -478,6 +485,8 @@ RUN chmod +x /usr/local/bin/init-firewall.sh /usr/local/bin/setup-chezmoi.sh \
     /usr/local/bin/agent-browser \
     /usr/local/bin/boxa-mcp-run \
     /usr/local/bin/boxa-job \
+    /usr/local/bin/boxa-review \
+    /usr/local/bin/boxa-git-protection \
     /usr/local/bin/boxa-mcp-broker \
     /usr/local/bin/mcp-broker-namespace \
     /usr/local/bin/stage-mcp-secrets \

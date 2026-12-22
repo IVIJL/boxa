@@ -4,9 +4,10 @@
 > [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md), built for
 > synthetic `file` targets (issue 03) and for the Protected store of a
 > Shared checkout's Git directory, kind `git-store` (issue 04, see
-> [protected-git.md](protected-git.md)). No Container mounts a review outbox
-> yet, and nothing runs until you start it. Profile files come in later
-> issues.
+> [protected-git.md](protected-git.md)). Only the Container of a Project
+> whose policy entry has a `git-store` target mounts its review outbox
+> (issue 13), and nothing runs until you start it. Profile files come in
+> later issues.
 
 An agent in a **Container** proposes a change to a target the host policy
 names. The host notifies you. You open a local diff in a browser session
@@ -87,7 +88,7 @@ writable, never a symlink:
 | --- | --- | --- |
 | `~/.config/boxa/review/policy.json` | policy | no |
 | `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets | no |
-| `~/.local/state/boxa/review-inbox/<channel>/` | one Project's outbox and status files | yes, that Project's only (once mounted) |
+| `~/.local/state/boxa/review-inbox/<channel>/` | one Project's outbox and status files | yes, that Project's only (mounted for a Project with a `git-store` target) |
 
 The channel name is derived from the Project key. The host takes the Project
 from the channel a request arrived in, never from the request. The service
@@ -141,9 +142,12 @@ approves anything. Pending proposals survive a restart of
 click, the default-browser launch, and Approve, Restore and Reject in a
 Firefox-based browser and in Edge.
 
+The launcher sends the same rebase warning when a protected Container
+starts without a terminal (T3); on a terminal it prints the `DANGER` block.
+
 **Not verified:** WSL mirrored mode, native Linux with `notify-send`, macOS,
-a real Container with a mounted outbox, and `boxa review serve` started as a
-service.
+a real boxa Container with a mounted outbox, the start warning on a real
+desktop, and `boxa review serve` started as a service.
 
 ## The browser session
 
@@ -226,10 +230,13 @@ approve.
 
 ## Not done yet
 
-- No Container mounts an outbox. The final product needs
-  `-v ~/.local/state/boxa/review-inbox/<channel>:/run/boxa-review/outbox`
-  for each Project and `boxa-review` in the image.
+- The launcher mounts
+  `~/.local/state/boxa/review-inbox/<channel>` at `/run/boxa-review/outbox`
+  only for a Project with a `git-store` target, and the image ships
+  `boxa-review` (issue 13, see
+  [protected-git.md](protected-git.md#turning-it-on-for-a-project)). A
+  Project with only `file` targets gets no outbox. A real Container started
+  this way has no host evidence yet.
 - `boxa review serve` does not start automatically.
 - Kinds `file` and `git-store`. Profile files and scope fan-out are later
-  issues of ADR 0040. The Git layout is not wired into the launcher or the
-  entrypoint, see [protected-git.md](protected-git.md).
+  issues of ADR 0040.
