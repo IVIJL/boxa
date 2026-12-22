@@ -363,18 +363,21 @@ class ReviewService:
             count = sum(len(f["lines"]) for f in findings) or len(findings)
             body = (f"Project {os.path.basename(key)}: the rebase to-do has {count} line(s) "
                     "that run a program on this machine. The Container can write them and "
-                    "Boxa cannot block it. Before `git rebase --continue` or `--skip`, run: "
-                    f"boxa review git-layout check {key}")
+                    "Boxa cannot block it.\n"
+                    "Do not run git rebase --continue or --skip. In a terminal on this machine "
+                    f"run: boxa review git-layout check {key} - it lists the lines and how to "
+                    "remove them or abort the rebase.")
             self.log(f"DANGER: rebase to-do with program lines in {key}; do not continue the "
                      f"rebase before: boxa review git-layout check {key}")
             alerts.append(("DANGER: do NOT continue the rebase yet", body))
         return alerts
 
-    def notify_rebase(self, platform, base_url: str) -> int:
-        """Send :meth:`rebase_alerts`; returns how many were due."""
+    def notify_rebase(self, platform) -> int:
+        """Send :meth:`rebase_alerts` as danger notifications; returns how
+        many were due. They have no click action: the review page cannot
+        act on a rebase."""
         alerts = self.rebase_alerts()
-        failed = sum(1 for title, body in alerts
-                     if platform.notify(title, body, f"{base_url}/", None) is False)
+        failed = sum(1 for title, body in alerts if platform.warn(title, body) is False)
         if failed:
             self.log(f"notification not delivered for {failed} rebase warning(s): no working "
                      "desktop notification backend")

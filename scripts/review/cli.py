@@ -91,7 +91,7 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 svc.sweep()
                 if not args.no_notify:
                     svc.notify(platform, server.instance, server.base_url)
-                    svc.notify_rebase(platform, server.base_url)
+                    svc.notify_rebase(platform)
                 else:
                     svc.rebase_alerts()  # still logged
                 if time.time() - last_gc > GC_INTERVAL:

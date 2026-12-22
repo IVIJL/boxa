@@ -321,8 +321,11 @@ made hard to miss:
 - `boxa review serve` looks at every Project in the policy once per second
   and sends one notification titled "DANGER: do NOT continue the rebase
   yet" when program lines appear or change. It names the Project and the
-  count, says that Boxa cannot block them and gives the check command. It
-  never shows the lines, because the agent writes them. The server also
+  count, says that Boxa cannot block them, tells you not to continue and
+  gives the check command, which lists the lines and the two ways out. It
+  never shows the lines, because the agent writes them. The notification has
+  a red warning icon (Windows toast; `notify-send -u critical` on Linux)
+  and no click action, because the review page cannot act on a rebase. The server also
   logs the event, also with `--no-notify`.
 
 What stays with you: before `git rebase --continue` or `--skip` on the

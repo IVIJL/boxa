@@ -44,6 +44,7 @@ class Recorder(Platform):
 
     def __init__(self) -> None:
         self.notifications = []
+        self.warnings = []
         self.opened = []
 
     def notify(self, title, body, url, proposal_id):
@@ -53,6 +54,10 @@ class Recorder(Platform):
 
     def open_url(self, url):
         self.opened.append(url)
+        return True
+
+    def warn(self, title, body):
+        self.warnings.append({"title": title, "body": body})
         return True
 
 

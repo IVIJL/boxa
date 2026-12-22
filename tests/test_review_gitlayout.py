@@ -663,23 +663,26 @@ class RebaseState(Base):
     def test_the_service_warns_once_per_set_of_lines_without_agent_text(self):
         import review_support as rs
         svc, plat = self.fx.start_review(), rs.Recorder()
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0)
+        self.assertEqual(svc.notify_rebase(plat), 0)
         self.state_from_nothing("exec echo AGENT-TEXT\n")
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1)
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0, "not repeated")
-        note = plat.notifications[0]
+        self.assertEqual(svc.notify_rebase(plat), 1)
+        self.assertEqual(svc.notify_rebase(plat), 0, "not repeated")
+        self.assertEqual(plat.notifications, [], "a warning, not a review notification")
+        note = plat.warnings[0]
         self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
+        self.assertIn("git rebase --continue", note["body"])
+        self.assertIn("abort the rebase", note["body"])
         self.assertIn("DANGER", note["title"])
         self.assertIn("cannot block", note["body"])
         self.assertIn("git-layout check " + self.fx.project, note["body"])
         self.assertTrue(any("DANGER: rebase to-do" in line for line in self.fx.log), self.fx.log)
         with open(self.todo, "a") as fh:
             fh.write("exec echo more\n")
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1, "a changed set")
+        self.assertEqual(svc.notify_rebase(plat), 1, "a changed set")
         self.fx.git("rebase", "--abort")
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0)
+        self.assertEqual(svc.notify_rebase(plat), 0)
         self.state_from_nothing("exec echo AGENT-TEXT\n")
-        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1, "again after it left")
+        self.assertEqual(svc.notify_rebase(plat), 1, "again after it left")
 
 
 if __name__ == "__main__":

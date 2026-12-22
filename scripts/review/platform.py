@@ -17,6 +17,10 @@ Click behavior:
 * **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
   cannot be clicked, the body names ``boxa review open``.
 
+:meth:`Platform.warn` is the danger notification (rebase state): the same
+backends with a warning icon (WSL2 toast, ``notify-send -u critical``), no
+click action and no review hint, because the review page cannot act on it.
+
 Values reach PowerShell through environment variables, never through string
 interpolation. Not verified in this repository: see
 ``.scratch/tmp/handoffs/host-test-03.md``.
@@ -36,6 +40,7 @@ __all__ = ["Platform", "RealPlatform", "safe_review_url"]
 
 _URL_RE = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$")
 _WSL_APP_ID = "Boxa.AllowFor"  # provisioned by ensure-allow-for-host-state.sh
+_DANGER_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "danger.png")
 
 
 def safe_review_url(url: str) -> bool:
@@ -48,6 +53,11 @@ class Platform:
         raise NotImplementedError
 
     def open_url(self, url: str) -> bool:
+        raise NotImplementedError
+
+    def warn(self, title: str, body: str) -> bool:
+        """A danger notification: warning icon where the backend has one,
+        no click action and no review hint."""
         raise NotImplementedError
 
 
@@ -73,12 +83,24 @@ $ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null
 $title  = [System.Security.SecurityElement]::Escape($env:BOXA_TOAST_TITLE)
-$launch = [System.Security.SecurityElement]::Escape($env:BOXA_TOAST_LAUNCH)
+$open = "<toast scenario='reminder'>"
+if ($env:BOXA_TOAST_LAUNCH) {
+    $launch = [System.Security.SecurityElement]::Escape($env:BOXA_TOAST_LAUNCH)
+    $open = "<toast activationType='protocol' launch='$launch' scenario='reminder'>"
+}
 $bodyXml = ""
 foreach ($p in ($env:BOXA_TOAST_BODY -split "`n", 2)) {
     if ($p) { $bodyXml += "<text>" + [System.Security.SecurityElement]::Escape($p) + "</text>" }
 }
-$xml = "<toast activationType='protocol' launch='$launch' scenario='reminder'><visual><binding template='ToastGeneric'><text>$title</text>$bodyXml</binding></visual><actions><action content='Dismiss' arguments='dismiss' activationType='system'/></actions></toast>"
+if ($env:BOXA_TOAST_ICON) {
+    $dir = Join-Path $env:LOCALAPPDATA 'Boxa'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $icon = Join-Path $dir 'review-danger.png'
+    [System.IO.File]::WriteAllBytes($icon, [System.Convert]::FromBase64String($env:BOXA_TOAST_ICON))
+    $src = [System.Security.SecurityElement]::Escape(([System.Uri]$icon).AbsoluteUri)
+    $bodyXml += "<image placement='appLogoOverride' src='$src'/>"
+}
+$xml = "$open<visual><binding template='ToastGeneric'><text>$title</text>$bodyXml</binding></visual><actions><action content='Dismiss' arguments='dismiss' activationType='system'/></actions></toast>"
 $doc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]::new()
 $doc.LoadXml($xml)
 $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($doc)
@@ -154,6 +176,25 @@ class RealPlatform(Platform):
             listener = ('a=$(notify-send -t 0 -a boxa -A "default=Open review" "$1" "$2" '
                         '2>/dev/null); shift 2; [ "$a" = default ] && exec "$@"')
             return _detach(["sh", "-c", listener, "sh", title, f"{body}\n{hint}"] + open_argv)
+        return False
+
+    def warn(self, title: str, body: str) -> bool:
+        if _is_wsl() and _powershell():
+            with open(_DANGER_ICON, "rb") as fh:
+                icon = base64.b64encode(fh.read()).decode("ascii")
+            return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
+                                        "BOXA_TOAST_BODY": body, "BOXA_TOAST_ICON": icon})
+        if sys.platform == "darwin":
+            if shutil.which("terminal-notifier"):
+                return _detach(["terminal-notifier", "-title", title, "-message", body])
+            if shutil.which("osascript"):
+                script = ("on run argv\ndisplay notification (item 2 of argv) with title "
+                          "(item 1 of argv)\nend run")
+                return _detach(["osascript", "-e", script, title, body])
+            return False
+        if shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return _detach(["notify-send", "-u", "critical", "-i", "dialog-warning", "-a", "boxa",
+                            title, body])
         return False
 
     def open_url(self, url: str) -> bool:

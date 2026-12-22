@@ -26,8 +26,10 @@ What is load-bearing here:
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import os
+import re
 import sys
 import threading
 import unittest
@@ -187,6 +189,28 @@ class RealPlatformArgv(unittest.TestCase):
         shown = self.wait_for(os.path.join(self.rec, "notify"))
         self.assertIn("default=Open review", shown)
         self.assertIn("boxa review open", shown)
+
+    def test_wsl_warning_has_the_icon_and_no_click_action(self):
+        self.stub("powershell.exe", f'env | grep -E "^(BOXA_TOAST|WSLENV)" | sort > {self.rec}/env\n')
+        review_platform._is_wsl = lambda: True
+        self.assertTrue(review_platform.RealPlatform(["/unused"]).warn("DANGER", "Body"))
+        env = self.wait_for(os.path.join(self.rec, "env"))
+        self.assertIn("WSLENV=BOXA_TOAST_APPID:BOXA_TOAST_TITLE:BOXA_TOAST_BODY:BOXA_TOAST_ICON",
+                      env)
+        self.assertNotIn("BOXA_TOAST_LAUNCH", env)
+        self.assertNotIn("boxa review open", env)
+        icon = re.search(r"^BOXA_TOAST_ICON=(.*)$", env, re.M).group(1)
+        self.assertTrue(base64.b64decode(icon).startswith(b"\x89PNG"))
+
+    def test_linux_warning_is_critical_and_runs_nothing_on_click(self):
+        self.stub("notify-send", f'printf "%s\\n" "$@" > {self.rec}/notify\necho default\n')
+        review_platform._is_wsl = lambda: False
+        os.environ["DISPLAY"] = ":99"
+        self.assertTrue(review_platform.RealPlatform(["/unused"]).warn("DANGER", "Body"))
+        shown = self.wait_for(os.path.join(self.rec, "notify")).split("\n")
+        self.assertEqual(shown[:2], ["-u", "critical"])
+        self.assertNotIn("-A", shown)
+        self.assertNotIn("boxa review open", "\n".join(shown))
 
     def test_unsafe_url_is_never_handed_to_the_desktop(self):
         self.stub("powershell.exe", f"touch {self.rec}/ran\n")
