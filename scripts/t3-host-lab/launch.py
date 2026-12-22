@@ -2,27 +2,27 @@
 """Experimental WSL T3 server with selectable Boxa projects and explicit native providers."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
+import shutil
 import signal
 import socket
 import subprocess as sp
 import sys
-import time
-import hashlib
-import shutil
 import tempfile
+import time
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import t3
 
 sys.path.insert(0, str(HERE))
-import routing
 import preferences
-from routing import ROOTS, LAB, DATA, ATTACH, PID
+import routing
+from routing import ATTACH, DATA, LAB, PID, ROOTS
 
 PORT = 39830
 WEB = f"http://127.0.0.1:{PORT}"
@@ -68,6 +68,9 @@ def agent(target, kind, args):
             and any(s.startswith("/tmp/t3code-codex-") for s in args)):
         import codex_text
         sys.exit(codex_text.generate(argv, cid, args, PID.read_text().strip()))
+    if kind in ("codex", "claude"):
+        import lab_mcp
+        args = lab_mcp.prepare(kind, args)
     os.execvp("docker", [*argv, cid, binary, *args])
 
 
@@ -130,7 +133,7 @@ def private_runtime():
         with tempfile.TemporaryDirectory(dir=LAB) as tmp:
             shutil.copytree(source, Path(tmp) / "dist", symlinks=True).rename(dest)
     import web_hooks
-    for rel, content in web_hooks.build(source / "client", html, preferences.load(install=True)):
+    for rel, content in web_hooks.build(source / "client", html, preferences.desktop(install=True)):
         path = dest / "client" / rel
         if not path.exists() or path.read_bytes() != content:
             tmp = path.with_suffix(".lab.tmp")
@@ -146,7 +149,7 @@ def check_install():
     if not (root/"t3").is_file() or not preferences.FILE.exists():
         raise RuntimeError("Missing Lab runtime or preferences")
     client = t3.CACHE/t3.VERSION/"client"
-    for rel, content in web_hooks.build(client,(client/"index.html").read_bytes(),preferences.load()):
+    for rel, content in web_hooks.build(client,(client/"index.html").read_bytes(),preferences.desktop()):
         if (root/"client"/rel).read_bytes() != content:
             raise RuntimeError("Lab assets need refreshing")
 
@@ -177,6 +180,19 @@ def start(binary):
 
 
 def open_picker(url):
+    if t3.is_wsl() and preferences.desktop()["windowsBrowser"] == "chrome-app":
+        import re
+        if not re.fullmatch(r"http://127[.]0[.]0[.]1:39831/#launch=[0-9]{10}[.][a-f0-9]{32}[.][a-f0-9]{64}",url):
+            raise ValueError("Invalid Lab launch URL")
+        shell = shutil.which("powershell.exe")
+        if not shell:
+            raise RuntimeError("Chrome app mode requires Windows PowerShell via WSL interop.")
+        script = (HERE / "open-chrome.ps1").read_text(encoding="ascii")
+        result = sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                        input=url.encode("ascii"), stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=False)
+        if result.returncode:
+            raise RuntimeError("Chrome app launch failed. Check Chrome or set windowsBrowser to system.")
+        return True
     return t3.open_url(url,lab=True)
 
 

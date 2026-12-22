@@ -1,11 +1,11 @@
 """Offline routing invariants, no real providers or credentials."""
-from pathlib import Path
 import contextlib
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,7 +33,7 @@ class Enrollment(unittest.TestCase):
                         patch.object(projects.t3,"start_container") as resume:
                     started = []
                     self.assertEqual(projects.regular_container(root, wake=True,
-                                     on_start=lambda p,c: started.append((p,c))), "id")
+                                     on_start=lambda p,c,events=started: events.append((p,c))), "id")
                     self.assertEqual(started, [] if initial == running else [(root,"id")])
                     self.assertEqual(create.called, initial is None)
                     self.assertEqual(resume.called, initial == stopped)
@@ -70,13 +70,19 @@ class Routing(unittest.TestCase):
         settings = r.configure({}, {keys[0]: "one", keys[1]: "two"})
         for pid, route in zip(("one","two"),keys):
             entry = settings["projectSettingsOverrides"][pid]
-            self.assertEqual(entry["defaultModelSelection"]["instanceId"], "codex-" + route)
+            self.assertNotIn("defaultModelSelection", entry)
             self.assertEqual({k for k,v in entry["providerInstances"].items() if v["enabled"]},
                              {"codex-" + route,"claudeAgent-" + route})
-            entry["defaultModelSelection"]["model"] = "local-choice"
+        self.assertNotIn("defaultModelSelection", settings)
+        projects = settings["projectSettingsOverrides"]
+        chosen = {"instanceId": "claudeAgent-" + keys[0], "model": "local-choice"}
+        projects["one"]["defaultModelSelection"] = chosen.copy()
         r.configure(settings, {keys[0]:"one", keys[1]:"two"})
-        for entry in settings["projectSettingsOverrides"].values():
-            self.assertEqual(entry["defaultModelSelection"]["model"], "local-choice")
+        self.assertEqual(projects["one"]["defaultModelSelection"], chosen)
+        self.assertNotIn("defaultModelSelection", projects["two"])
+        del projects["one"]["defaultModelSelection"]
+        r.configure(settings, {keys[0]:"one", keys[1]:"two"})
+        self.assertNotIn("defaultModelSelection", projects["one"])
 
     def test_exact_instance_choices(self):
         self.assertEqual(r.ROOTS,{})
@@ -96,7 +102,8 @@ class Routing(unittest.TestCase):
             self.assertEqual(providers, {"codex-host", "claudeAgent-host",
                                          "codex" + suffix, "claudeAgent" + suffix})
             self.assertEqual(entry["defaultRuntimeMode"], "approval-required")
-            for key in ("defaultModelSelection", "textGenerationModelSelection",
+            self.assertNotIn("defaultModelSelection", entry)
+            for key in ("textGenerationModelSelection",
                         "sourceControlWriterModelSelection", "reviewGuideModelSelection"):
                 self.assertEqual(entry[key]["instanceId"], "codex" + suffix)
 

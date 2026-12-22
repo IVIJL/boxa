@@ -19,6 +19,14 @@ Use a private, version-pinned client with a checked import map. Verify the
 upstream HTML and ChatView digests and each replacement point. Abort the
 installation on a mismatch. Review the upstream send path on every upgrade.
 
+In T3 0.1.16, omit T3's reserved `t3-code` and `t3-code-direct` MCP
+registrations before starting a Boxa provider or passing it thread settings.
+The endpoint is on host loopback. Leave HOST WSL, other MCP servers and
+the Container profile from ADR 0028 alone. Do not bridge the host API into
+the Container. Recheck Codex thread configuration and Claude SDK startup
+and server updates on each upgrade. This addresses an unavailable service.
+The filter is not an authorization boundary for cross-thread operations.
+
 The Lab web origin may ask the picker origin to prepare a registered
 Project. The bridge checks its direct parent and origin. Only the picker
 origin holds the picker session. The picker requires its exact loopback
@@ -75,16 +83,20 @@ under ADR 0017. Seed T3's own visual preferences in each browser. Keep
 server and import defaults Supervised. Resolve the individual web send's
 mode after T3 resolves the effective provider. Apply Full access only to
 registered Boxa routes for the local environment and Project. Default
-offerHost to false on new installations. Start HOST in Supervised even
-when switching from a Full access or Auto draft. Allow an explicit Auto
-choice for one HOST Claude or Codex instance per thread in the current tab.
-Scope it to the environment, Project, thread and provider. Never infer it
-from a draft or history. Keep it in page memory across ChatView remounts
-and visits to other threads. Clear it on a provider change in the thread,
-a multi-model selection, manual downgrade or page reload. Restrict both
-permission controls and recheck the active choice and target before sending. Reject
-Full access and Auto-accept edits for HOST. Keep multi-model sends
-Supervised.
+offerHost to false on new installations. Start HOST in Supervised unless the owner explicitly
+opts into a web composer default of Auto in private `desktop.json`.
+Apply the default only to a supported HOST WSL provider for a single
+agent in a registered local Project listed by the picker. Recheck that
+binding on send. Keep manual Auto in page memory, bound to the exact
+environment, Project, thread and provider. Never grant it from a draft,
+browser storage or thread history. Session storage can only lower the
+configured default to Supervised for that tab and scope. Block Full
+access and Auto-accept edits on HOST in both web controls and the send
+gate. Keep multi-model sends, server and import defaults Supervised.
+The optional Windows Chrome app uses a separate browser profile with the
+same server. The launcher passes the single-use picker ticket to Windows
+through stdin and writes a private, user-only local redirect. Keep the
+ticket out of the Chrome command line. The window does not isolate providers.
 Native policies can impose stricter limits. The web default cannot police
 other authenticated clients, the host terminal or direct API access.
 Save any prior global fallback selection outside the active T3 settings.

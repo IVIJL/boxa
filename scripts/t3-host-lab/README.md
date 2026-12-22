@@ -123,12 +123,18 @@ picker again to retry. No model request is part of import.
 The two **Boxa <project>** providers run Codex and Claude in the matching
 Container. The optional **HOST WSL** choices (off in new installations)
 run the unmodified host CLIs with the WSL user's access. Choose the provider
-instance and model in a new thread when switching trust level. The initial
-project model defaults to Boxa Codex. The single-model web composer uses
-Full access for a verified Boxa provider. HOST starts Supervised. You can
-select Auto for the current HOST Claude or Codex conversation. It survives
-turns and visits to other threads in this tab. Changing the provider in
-that thread, switching to multiple models or reloading clears the choice.
+instance and model in a new thread when switching trust level. When the
+picker needs to create an empty thread, it starts with Boxa Codex. Lab leaves
+the project's chat model unset so T3 can carry the active model into new
+threads. Reopening the Project keeps your choice or reset.
+The single-model web composer uses
+Full access for a verified Boxa provider. HOST starts Supervised unless
+the owner opts into Auto for single-agent web sends in local Lab Projects.
+Use `desktop.json` next to `preferences.json` to select `hostComposerMode`
+(`approval-required` or `auto`) and `windowsBrowser` (`system` or `chrome-app`).
+Changing the provider or reloading the page rechecks the default. Under
+the Auto default, a manual Supervised selection persists for that thread
+and provider across page navigation in the same tab, storage permitting.
 The web composer blocks Full access and Auto-accept edits on HOST.
 Multi-model sends, server defaults and stored imports remain Supervised. See
 [Lab preferences](../../docs/t3.md#lab-preferences) for host settings and
@@ -163,8 +169,13 @@ An offline Boxa never falls back to running the agent on WSL.
 - Each Boxa has its own Codex and Claude instance keyed by the registered
   path, with global enablement off and project overrides on. Codex may
   start in the server directory and serve multiple threads. Wrappers bind
-  each process to its assigned Boxa. Standard Codex app-server and Claude
-  Agent SDK protocols are unchanged. Legacy unscoped providers are disabled.
+  each process to its assigned Boxa. Legacy unscoped providers are disabled.
+- T3's internal MCP endpoint runs on WSL loopback. The Boxa launcher
+  omits the reserved `t3-code` and `t3-code-direct` entries from Codex
+  thread start, resume and fork requests and from Claude SDK startup and
+  server updates. HOST WSL keeps them. Boxa Jobs and project MCP profiles
+  are independent. After updating, restart the Lab when idle to replace
+  long-lived provider processes. Check both transports on T3 upgrades.
 - The watcher uses T3's read-only SQLite projection to map committed
   attachment IDs to one project. Pending, ambiguous and unknown IDs stay
   private. Containers get per-project copies over Docker exec at the path
@@ -180,8 +191,10 @@ From this directory use `python3 -IB test_lab.py`,
 `python3 -IB test_wake.py`, `node test_wake.cjs`, `node test_ready.cjs`,
 `python3 -IB test_controls.py`,
 `python3 -IB test_worktrees.py`,
-`python3 -IB test_routing.py`, `node test_history.cjs`, `node test_register.cjs`
+`python3 -IB test_lab_mcp.py`, `python3 -IB test_routing.py`, `node test_history.cjs`, `node test_register.cjs`
 and `node test_picker.cjs` for local checks without a browser.
+On Windows run `powershell.exe -NoProfile -File .\test_chrome.ps1` to check
+private launch files and command arguments with a stand-in for Chrome.
 `node check-routing.cjs` checks registered providers in local settings
 without calling agents. For a live test pass explicit, unique Project names
 to `python3 -IB smoke.py`. It can start those Boxas, import recent history

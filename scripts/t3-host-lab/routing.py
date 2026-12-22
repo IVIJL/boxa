@@ -1,13 +1,14 @@
 """Project-scoped provider routes and attachment delivery for T3 on WSL."""
+import functools
 import hashlib
-import subprocess as sp
 import json
 import os
-import functools
-from pathlib import Path
 import re
 import sqlite3
+import subprocess as sp
 import time
+from pathlib import Path
+
 import preferences
 
 ROOTS = {}
@@ -68,7 +69,7 @@ def node():
     for folder in trusted_bins():
         path = folder / "node"
         if path.is_file() and os.access(path, os.X_OK):
-            result = sp.run([path,"--version"], capture_output=True, timeout=6, text=True)
+            result = sp.run([path,"--version"], capture_output=True, check=False, timeout=6, text=True)
             match = re.match(r"v(\d+)\.",result.stdout)
             if result.returncode == 0 and match and int(match.group(1)) >= 22:
                 return path
@@ -139,8 +140,13 @@ def project_ids():
     return {k: found[str(p)] for k, p in ROOTS.items() if str(p) in found}
 
 
-def configure(settings, ids):
-    options = preferences.load()
+def boxa_codex_model(target, options):
+    return {"instanceId": INSTANCES[target, "codex"], "model": options["defaultCodexModel"]}
+
+
+def configure(settings, ids, *, options=None):
+    if options is None:
+        options = preferences.load()
     overrides = settings.setdefault("projectSettingsOverrides", {})
     instances = settings.setdefault("providerInstances", {})
     settings.update(environmentName="Boxa Lab · WSL", defaultRuntimeMode="approval-required",
@@ -173,8 +179,9 @@ def configure(settings, ids):
                     project.setdefault("providerInstances", {})[INSTANCES["host", cli]] = {"enabled":False}
             continue
         project = overrides.setdefault(pid, {})
-        model = {"instanceId": INSTANCES[target, "codex"], "model": options["defaultCodexModel"]}
-        project.update(defaultModelSelection=model, textGenerationModelSelection=model,
+        # Leave the chat model unset so T3 can carry the active thread's selection.
+        model = boxa_codex_model(target, options)
+        project.update(textGenerationModelSelection=model,
                        sourceControlWriterModelSelection=model, reviewGuideModelSelection=model,
                        defaultRuntimeMode="approval-required")
         project["providerInstances"] = {

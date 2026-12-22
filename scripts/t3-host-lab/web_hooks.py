@@ -41,12 +41,15 @@ if(!globalThis.boxaLab || globalThis.boxaLab.unsafeMode(
     "Zkontroluj oprávnění. Pro HOST vyber Supervised nebo znovu ručně zvol Auto.");
   return;
 }
-if(ft===null && /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Et.instanceId)){
+const boxaDefaultHost=C==="auto" && boxaAuto?.automatic && /^(codex|claudeAgent)-host$/.test(Et.instanceId);
+if(ft===null && (boxaDefaultHost || /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Et.instanceId))){
   try {
     if(!$e()) throw Error("Vlákno se změnilo. Zpráva nebyla odeslána.");
-    await globalThis.boxaLab.beforeSend(n,f.id,c.projectId,Et.instanceId,Et.model);
+    if(boxaDefaultHost) await globalThis.boxaLab.checkHostDefault(n,f.id);
+    else await globalThis.boxaLab.beforeSend(n,f.id,c.projectId,Et.instanceId,Et.model);
     const selection=A.current?.getSendContext()?.selectedModelSelection;
     if(!$e() || pn() || !ln(n,"orchestration:operate") ||
+       (boxaDefaultHost && globalThis.boxaLab.unsafeMode(Et.instanceId,C,ft,boxaAuto,r,n,f?.id,c?.projectId)) ||
        (!K && (selection?.instanceId!==Et.instanceId || selection?.model!==Et.model))){
       throw Error("Vlákno, agent nebo zpráva se změnily. Zkontroluj zprávu a odešli ji znovu.");
     }
@@ -98,7 +101,7 @@ def build(client, html, preferences=None):
             "if(!boxaChoice?.choose)return boxaNativeMode(next);"
             "if(next!==ra){tv(qg);boxaChoice.choose(next);Of()}"
             "},[boxaChoice?.choose,boxaNativeMode,ra,qg,Of]),s1=i1,",
-        # Bind the send check to the explicitly selected HOST instance.
+        # Bind the send check to the current HOST choice or local default.
         # This prop stays inside useComposerSend and never goes over the wire.
         "phase:Sc,runtimeMode:ra,sendEnvMode:sh":
             "phase:Sc,runtimeMode:ra,boxaAuto:boxaChoice?.auto,sendEnvMode:sh",
@@ -126,6 +129,8 @@ def build(client, html, preferences=None):
         public = {key: preferences[key] for key in ("boxaRuntimeMode", "showBranch",
                   "showUsageLimits", "showContextWindow", "showRemaining", "keepComposerContext",
                   "claudeContextDisplayLimit")}
+        if preferences.get("offerHost") and preferences.get("hostComposerMode") == "auto":
+            public["hostComposerMode"] = "auto"
         wake = wake.replace(b"/*LAB_DEFAULTS*/{}", json.dumps(public).encode())
     sidebar = (HERE / "boxa-lab.js").read_bytes()
     chat_file = asset("chat", chat)

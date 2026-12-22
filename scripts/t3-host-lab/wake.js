@@ -201,11 +201,21 @@
     return available ? [supervised,"auto"] : [supervised];
   }
 
-  // A turn or a visit to a different thread can unmount ChatView. Remember
-  // only explicit choices in this page, never in T3 defaults or storage.
+  // A turn or a visit to a different thread can unmount ChatView. A manual
+  // grant of Auto lives in page memory only. Never infer it from T3 history.
   // T3's route key already includes the environment. Bind each choice to
   // the exact project and provider too. A new selection revokes old sends.
   const hostChoices = new Map();
+  const liveDefaults = new WeakSet();
+  // Only a downgrade can survive a full page navigation in the same tab.
+  function supervisedOverride(key, enabled) {
+    if (defaults.hostComposerMode !== "auto") return false;
+    try {
+      if (enabled === true) sessionStorage.setItem(key,"1");
+      if (enabled === false) sessionStorage.removeItem(key);
+      return sessionStorage.getItem(key) === "1";
+    } catch { return false; }
+  }
   const choiceListeners = new Set();
   function subscribeChoice(listener) {
     choiceListeners.add(listener);
@@ -216,6 +226,17 @@
     else if (!hostChoices.delete(thread)) return;
     for (const listener of choiceListeners) listener();
   }
+  function hostDefault(environment,project) {
+    return defaults.hostComposerMode === "auto" && !!environment && environment === snapshot.environment &&
+      snapshot.projects.some(p=>p.id === project);
+  }
+  async function checkHostDefault(environment,project) {
+    // Refresh only the route. Do not warm up providers or wake any Boxa.
+    const data = await request({action:"sleep"});
+    if (data.environment !== environment || !Array.isArray(data.projects) ||
+        !data.projects.some(p=>p.id === project))
+      throw Error("Projekt už není v nabídce Boxy. Otevři Projekty a zkontroluj ho.");
+  }
   function useHostChoice(React,environment,project,thread,instance,multiple,supported) {
     const host = hostInstance.test(instance);
     const known = !!environment && !!project && !!thread && !!instance;
@@ -223,20 +244,28 @@
     const selected = React.useSyncExternalStore(subscribeChoice,()=>hostChoices.get(thread));
     const matches = eligible && selected?.instance === instance &&
       selected.environment === environment && selected.project === project;
-    const scope = React.useMemo(()=>({}),[environment,project,thread,instance,eligible]);
+    // The local default is valid only for this mount and a known Lab Project.
+    // A manual Supervised choice overrides it, including after a remount.
+    const key = "boxa.supervised:" + JSON.stringify([environment,project,thread,instance]);
+    const automatic = eligible && !selected && hostDefault(environment,project) && !supervisedOverride(key);
+    const scope = React.useMemo(()=>({instance,environment,project,thread,automatic}),
+      [environment,project,thread,instance,eligible,automatic]);
     React.useLayoutEffect(()=>{
       scope.active = true;
+      if (automatic) liveDefaults.add(scope);
       // Missing provider data during refresh is not a switch. Until the
       // provider resolves again, the composer can only be Supervised.
       if (selected && !matches && (known || multiple !== null) && hostChoices.get(thread) === selected)
         updateChoice(thread,null);
-      return ()=>{scope.active = false;};
-    },[scope,thread,selected,matches,known,multiple]);
+      return ()=>{scope.active = false; liveDefaults.delete(scope);};
+    },[scope,thread,selected,matches,known,multiple,automatic]);
     const choose = React.useCallback(next=>{
       if (!scope.active || !thread) return;
-      updateChoice(thread,eligible && next === "auto" ? {instance,environment,project} : null);
-    },[scope,thread,eligible,instance,environment,project]);
-    return {auto:matches ? selected : null,choose:host || multiple !== null ? choose : null};
+      if (eligible) supervisedOverride(key,next !== "auto");
+      updateChoice(thread,eligible ? {instance,environment,project,allow:next === "auto"} : null);
+    },[scope,thread,eligible,instance,environment,project,key]);
+    const auto = matches && selected.allow ? selected : automatic ? scope : null;
+    return {auto,choose:host || multiple !== null ? choose : null};
   }
   function mode(environment,project,instance,multiple,draft,previous,fallback,auto) {
     if (!instance || multiple !== null) return supervised;
@@ -251,9 +280,11 @@
   function unsafeMode(instance,mode,multiple,auto,thread,environment,project,threadProject) {
     if (multiple !== null || !instance) return mode !== supervised;
     if (!hostInstance.test(instance) || mode === supervised) return false;
-    return mode !== "auto" || !auto || auto !== hostChoices.get(thread) ||
-      auto.instance !== instance || auto.environment !== environment ||
-      auto.project !== project || threadProject !== project;
+    if (mode !== "auto" || !auto || auto.instance !== instance || auto.environment !== environment ||
+        auto.project !== project || threadProject !== project) return true;
+    if (auto.automatic) return !liveDefaults.has(auto) || auto.thread !== thread ||
+      hostChoices.has(thread) || !hostDefault(environment,project);
+    return !auto.allow || auto !== hostChoices.get(thread);
   }
   async function beforeSend(environment,project,threadProject,instance,model) {
     if (!localInstance.test(instance)) return;
@@ -283,6 +314,6 @@
   document.addEventListener("visibilitychange",refresh);
   setInterval(refresh,10000);
   Object.defineProperty(globalThis,"boxaLab",{value:Object.freeze({
-    beforeSend,useProviders,useHostChoice,refresh,mode,unsafeMode,displayContext,CacheStatus
+    beforeSend,checkHostDefault,useProviders,useHostChoice,refresh,mode,unsafeMode,displayContext,CacheStatus
   })});
 })();

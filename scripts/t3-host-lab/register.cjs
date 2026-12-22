@@ -6,7 +6,7 @@ const {readFileSync} = require("node:fs");
 const {randomUUID} = require("node:crypto");
 const {setTimeout: wait} = require("node:timers/promises");
 const {syncHistory,recover}=require("./history.cjs");
-const {projectId,root,providers,override,projectIds,history,manageOnly,recoveryOnly}=JSON.parse(readFileSync(0,"utf8"));
+const {projectId,root,providers,override,initialModel,projectIds,history,manageOnly,recoveryOnly}=JSON.parse(readFileSync(0,"utf8"));
 // T3 treats a translated placeholder as a deliberate title and skips generation.
 const emptyTitle = "New thread";
 const emptyTitles = new Set([emptyTitle, "Nové vlákno"]);
@@ -54,15 +54,19 @@ async function main(){
     }
     const allowed=Object.keys(choices).filter(id=>choices[id].enabled);
     if(!allowed.every(id=>desired.includes(id))) throw Error("Unexpected provider set");
-    const configured=allowed.includes(old.defaultModelSelection?.instanceId)
-        &&desired.every(id=>!!old.providerInstances?.[id]?.enabled===choices[id].enabled);
+    // A picker still running the previous Python code sends the initial
+    // thread model inside override. Never persist it as a project default.
+    const {defaultModelSelection:legacyModel,...defaults}=override;
+    const validDefault=old.defaultModelSelection==null || allowed.includes(old.defaultModelSelection.instanceId);
+    const runtimeMode=old.defaultRuntimeMode ?? settings.defaultRuntimeMode ?? "approval-required";
+    const configured=validDefault && runtimeMode==="approval-required" &&
+        desired.every(id=>!!old.providerInstances?.[id]?.enabled===choices[id].enabled);
     if(!configured){
       step="project settings";
-      const next={...override,...old,
-        defaultModelSelection:allowed.includes(old.defaultModelSelection?.instanceId)
-          ? old.defaultModelSelection : override.defaultModelSelection,
+      const next={...defaults,...old,
         defaultRuntimeMode:"approval-required",
         providerInstances:{...old.providerInstances,...choices}};
+      if(!validDefault) delete next.defaultModelSelection;
       await post({patch:{projectSettingsOverrides:{[projectId]:next}}});
       changed=true;
     }
@@ -104,10 +108,14 @@ async function main(){
     let thread=(active.find(t=>t.itemCount || !emptyTitles.has(t.title)) || active[0])?.threadId;
     if(!thread){
       step="thread create";
+      // T3 requires a concrete model for this one empty thread.
+      const modelSelection=initialModel ?? legacyModel;
+      if(!box.includes(modelSelection?.instanceId) || providers[modelSelection.instanceId].driver!=="codex")
+        throw Error("Unexpected initial provider");
       thread=randomUUID();
       await c.rpc("orchestration.dispatchCommand",{
         type:"thread.create",createdBy:"user",creationSource:"web",commandId:randomUUID(),
-        threadId:thread,projectId,title:emptyTitle,modelSelection:override.defaultModelSelection,
+        threadId:thread,projectId,title:emptyTitle,modelSelection,
         runtimeMode:"approval-required",interactionMode:"default",branch:null,worktreePath:null
       });
     }

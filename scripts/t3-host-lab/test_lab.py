@@ -1,9 +1,6 @@
 """Offline tests for host controls, installation and the loopback protocol."""
-from pathlib import Path
 import contextlib
-from concurrent.futures import ThreadPoolExecutor, wait
 import http.client
-from http.server import ThreadingHTTPServer
 import io
 import json
 import os
@@ -12,7 +9,10 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch, Mock
+from concurrent.futures import ThreadPoolExecutor, wait
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import controls
@@ -53,6 +53,36 @@ class Lab(unittest.TestCase):
             preferences.FILE.write_text(raw)
             with self.assertRaises(ValueError):
                 preferences.load()
+
+    def test_private_host_and_browser_preferences(self):
+        self.assertEqual(preferences.load()["hostRuntimeMode"], "approval-required")
+        desktop = preferences.FILE.with_name("desktop.json")
+        self.assertEqual(preferences.desktop()["windowsBrowser"], "system")
+        for bad in [{"hostComposerMode":"auto-accept-edits"},{"windowsBrowser":"custom.exe"}]:
+            desktop.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                preferences.desktop()
+        desktop.write_text(json.dumps({"hostComposerMode":"auto",
+                                                 "windowsBrowser":"chrome-app"}))
+        self.assertEqual(preferences.desktop()["hostComposerMode"],"auto")
+        self.assertEqual(preferences.load()["hostRuntimeMode"], "approval-required")
+        self.assertNotIn("hostComposerMode", preferences.load())
+        config = routing.configure({}, {})
+        self.assertEqual(config["defaultRuntimeMode"],"approval-required")
+        url = "http://127.0.0.1:39831/#launch=" + t3_web.ticket(b"test")
+        with patch.object(t3, "is_wsl", return_value=True), patch.object(t3,"open_url") as browser, \
+                patch.object(launch.shutil, "which", return_value="/system/powershell.exe"), \
+                patch.object(launch.sp, "run") as process:
+            process.return_value.returncode = 0
+            self.assertTrue(launch.open_picker(url))
+            browser.assert_not_called()
+            self.assertEqual(process.call_args.kwargs["input"],url.encode("ascii"))
+            self.assertNotIn(url, str(process.call_args.args[0]))
+            with self.assertRaises(ValueError):
+                launch.open_picker("http://example.invalid/#launch=wrong")
+            desktop.write_text("{}")
+            launch.open_picker(url)
+            browser.assert_called_once_with(url,lab=True)
 
     def test_custom_labels_survive_restart_without_enabling_host_fallback(self):
         settings = {"providerInstances":{"codex":{"displayName":"Mine","accentColor":"#abcdef"}},

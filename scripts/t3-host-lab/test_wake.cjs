@@ -11,7 +11,7 @@ const codex = "codex-p"+"a".repeat(20);
 const claude = "claudeAgent-p"+"a".repeat(20);
 const env="env",project="project";
 const requests=[], banners=[];
-let slow=false;
+let slow=false, missing=false, unavailable=false;
 let fail=false, sleeping=true;
 let bridgeListener, onInput;
 const settingsKey="t3code:client-settings:v1";
@@ -45,8 +45,8 @@ const frame={parent:host,top:host,localStorage:{getItem:key=>key==="boxa.lab.ses
     assert.equal(params.headers["X-Boxa"],frame.localStorage.getItem("boxa.lab.session") || "t3-browser");
     const body=JSON.parse(params.body);
     requests.push({url,body});
-    if (url==="/sleep") return {ok:true,json:async()=>({environment:env,
-      projects:[{id:project,sleeping,instances:[codex,claude]}]})};
+    if (url==="/sleep") return {ok:!unavailable,json:async()=>({environment:env,
+      projects:missing ? [] : [{id:project,sleeping,instances:[codex,claude]}]})};
     assert.equal(url,"/wake");
     // Slow enough to cross the progress delay even for an already running Boxa.
     if(slow) await new Promise(resolve=>setTimeout(resolve,700));
@@ -221,6 +221,63 @@ async function test(){
  })()});
  const React={useSyncExternalStore:(_,get)=>get(),useMemo:f=>f()};
  await hostPermissions(hook,React);
+ // Explicit host preference, same pinned browser script and send gate.
+ const overrides=new Map();
+ const enabled={...host,sessionStorage:{getItem:k=>overrides.get(k),
+   setItem:(k,v)=>overrides.set(k,v),removeItem:k=>overrides.delete(k)}};
+ delete enabled.boxaLab;
+ enabled.top=enabled.window=enabled;
+ vm.runInNewContext(read("wake.js").replace("/*LAB_DEFAULTS*/{}",JSON.stringify(
+   {...defaults,hostComposerMode:"auto"})),enabled);
+ const local=enabled.boxaLab;
+ const submit=vm.runInNewContext('(async input=>{'+
+   'const {Et,ft,n,r,f,c,nt,$e,pn,ln,K,A,Oe,Bt,C,boxaAuto}=input,rt={current:0},cn=()=>true;'+
+   gate+'return "dispatched";})',enabled);
+ const pending=mountedComposer(local);
+ assert.equal(pending("codex-host").current,"approval-required");
+ let unlisten;
+ await new Promise(resolve=>local.useProviders({useSyncExternalStore(sub,get){
+   unlisten=sub(resolve);return get()},useMemo:f=>f()},env,project,[]));
+ unlisten();
+ for(const id of ["codex-host","claudeAgent-host"]){
+   const render=mountedComposer(local);
+   const get=(changes={})=>render(id,{thread:id,...changes});
+   const first=get();
+   assert.equal(first.current,"auto");
+   // The picker can lose a route after rendering, before the next poll.
+   for (const reason of ["removed","offline"]) {
+     missing=reason==="removed";
+     unavailable=reason==="offline";
+     assert.equal(await submit(first.input),undefined);
+     assert.equal(first.input.nt.current,false);
+     assert.deepEqual(requests.at(-1),{url:"/sleep",body:{}});
+     missing=unavailable=false;
+   }
+   assert.equal(await submit(first.input),"dispatched");
+   const waiting=submit(first.input);
+   first.unmount();
+   assert.equal(await waiting,undefined,"a remount during validation must cancel the send");
+   get();
+   assert.equal(await submit({...first.input,C:"full-access"}),undefined);
+   for(const edits of [{r:"stale"},{n:"elsewhere"},{c:{projectId:"unrelated"}},{ft:[]}]){
+     assert.equal(await submit({...first.input,...edits}),undefined);
+   }
+   assert.equal(await submit({...first.input,boxaAuto:{...first.auto}}),undefined);
+   first.choose("approval-required");
+   assert.deepEqual([...overrides.values()],["1"]);
+   assert.equal(await submit(first.input),undefined);
+   assert.equal(get().current,"approval-required");
+   assert.equal(mountedComposer(local)(id,{thread:id}).current,"approval-required");
+   get().choose("auto");
+   assert.equal(overrides.size,0);
+   assert.equal(await submit(get().input),"dispatched");
+   assert.equal(get({e:"remote"}).current,"approval-required");
+   assert.equal(get({p:"unknown"}).current,"approval-required");
+   assert.equal(get({multi:[id]}).current,"approval-required");
+   assert.equal(get({supported:["approval-required"]}).current,"approval-required");
+   assert.equal(get({thread:id+"-new"}).current,"auto");
+ }
+
  const original=[{instanceId:codex,status:"error",enabled:true,models:[{}],message:"Codex probe failed"}];
  const projected=hook.useProviders(React,env,project,original);
  assert.equal(projected[0].boxaSleeping,true);

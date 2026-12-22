@@ -1,16 +1,17 @@
 """Host-side project enrollment. Only catalog IDs cross the web boundary."""
 import hashlib
 import json
-from pathlib import Path
 import re
 import sqlite3
 import subprocess as sp
 import sys
 import time
+from pathlib import Path
 
+import preferences
+import routing as r
 import t3
 import t3_web
-import routing as r
 from stacks import ControlError
 
 HERE = Path(__file__).resolve().parent
@@ -152,7 +153,8 @@ def open_project(key, *, manage_only=False, on_start=None):
         launch.wrappers()
         # Re-export any previously claimed attachments after recreation.
         r.signal_sync(target)
-        cfg = r.configure({}, {target: pid})
+        options = preferences.load()
+        cfg = r.configure({}, {target: pid}, options=options)
         # The registry is changed through the stock server's authenticated API.
         # Scanner access is limited to this selection, never a catalog refresh.
         desired = {key: cfg["providerInstances"][key]
@@ -169,6 +171,7 @@ def open_project(key, *, manage_only=False, on_start=None):
                 refresh = True
         payload = {"projectId":pid, "root":str(root), "projectIds":list(r.registered().values()),
                    "history":refresh, "manageOnly":manage_only,
+                   "initialModel":r.boxa_codex_model(target, options),
                    "providers":desired, "override":cfg["projectSettingsOverrides"][pid]}
         try:
             answer = sp.run([r.node(), HERE / "register.cjs"], input=json.dumps(payload),
