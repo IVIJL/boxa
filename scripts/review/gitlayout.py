@@ -733,7 +733,21 @@ def _single_name(path: str, shown: str, errors: list) -> None:
 # --- rebase state -----------------------------------------------------------------------------
 
 REBASE_TODO = os.path.join("rebase-merge", "git-rebase-todo")
+REBASE_STRATEGY = os.path.join("rebase-merge", "strategy")
+SEQUENCER_OPTS = os.path.join("sequencer", "opts")
 _TODO_LIMIT = 4 * 1024 * 1024
+_OPTS_LIMIT = 64 * 1024
+# Merge strategies Git carries out itself: ``ort`` and ``recursive`` in
+# process, the others with programs from Git's own exec path, which Git puts
+# before ``PATH``. Any other name makes the next pick of a rebase or
+# cherry-pick run ``git-merge-NAME``: from ``PATH``, or, for a name with a
+# ``/``, as a path below the top of the work tree, which the Container can
+# write (issue 15, measured with Git 2.47.3). A revert ignores the strategy.
+_GIT_STRATEGIES = frozenset(("ort", "recursive", "resolve", "octopus", "ours", "subtree"))
+# The host commands that run what a finding names, by the operation not to
+# continue.
+CONTINUE_COMMANDS = {"rebase": "git rebase --continue or --skip",
+                     "cherry-pick": "git cherry-pick --continue or --skip"}
 # Far above any real to-do: the report shows every program line in full. Past
 # these bounds it says that it is incomplete instead of hiding the rest.
 _SHOWN_LINES = 500
@@ -774,34 +788,89 @@ def _rebase_gitdirs(gitdir: str) -> list:
     return found
 
 
-def rebase_findings(project: str) -> list:
-    """Rebase state that makes host Git run a program on ``rebase --continue``.
+def _strategy_finding(where: str, op: str, name: str) -> Optional[dict]:
+    """The finding for a merge strategy Git does not carry out itself."""
+    if name in _GIT_STRATEGIES:
+        return None
+    if len(name) > _SHOWN_CHARS:
+        message = (f"{where}: {CONTINUE_COMMANDS[op]} would run a merge program whose name "
+                   "is too long to show here; read the file yourself")
+    else:
+        origin = ("a path below the top of the work tree, which the Container can write"
+                  if "/" in name else "looked up in PATH")
+        message = (f"{where}: {CONTINUE_COMMANDS[op]} would run the merge program "
+                   f"{_printable('git-merge-' + name)} ({origin})")
+    return {"where": where, "op": op, "lines": [name], "message": message}
 
-    The agent can write ``rebase-merge/git-rebase-todo`` in a Shared
-    checkout, also for a rebase the host started, and the layout cannot
-    protect it: an empty ``rebase-merge`` on the host already reads as a
-    rebase in progress, so the Container cannot get its own. Each finding
-    is ``{"where", "lines", "message"}``; ``lines`` holds the raw to-do
-    lines, the message shows every one of them in full, one per row, with
-    control characters replaced."""
+
+def _unknown(where: str, op: str, what: str) -> dict:
+    return {"where": where, "op": op, "lines": [], "message":
+            f"{where} is not a plain file below a plain directory or is too large to read, "
+            f"so {what} unknown"}
+
+
+def rebase_findings(project: str) -> list:
+    """In-progress state that makes host Git run a program the Container chose.
+
+    The agent can write this state in a Shared checkout, also for a rebase
+    or cherry-pick the host started, and the layout cannot protect it: an
+    empty ``rebase-merge`` on the host already reads as a rebase in
+    progress, so the Container cannot get its own. Two kinds run something
+    (issues 12 and 15): ``exec`` lines in ``rebase-merge/git-rebase-todo``,
+    and a merge strategy in ``rebase-merge/strategy`` or ``sequencer/opts``
+    that Git does not carry out itself. Each finding is ``{"where", "op",
+    "lines", "message"}``: ``op`` is the operation not to continue
+    (``rebase`` or ``cherry-pick``), ``lines`` holds the raw to-do lines or
+    strategy names, the message shows every one of them in full, one per
+    row, with control characters replaced."""
     findings = []
     for shown, gitdir in _rebase_gitdirs(_gitdir(os.path.normpath(project))):
         where = f"{shown}/{REBASE_TODO}"
         try:
             data = fsops.read_regular(os.path.join(gitdir, REBASE_TODO), _TODO_LIMIT)
         except fsops.FsError:
-            findings.append({"where": where, "lines": [], "message":
-                             f"{where} is not a plain file below a plain directory or is too "
-                             "large to read, so its commands are unknown"})
-            continue
+            findings.append(_unknown(where, "rebase", "its commands are"))
+            data = None
         lines = _program_lines(data) if data else []
-        if not lines:
-            continue
-        rows = [f"{where}: {len(lines)} program line(s):"]
-        rows += [f"    {_printable(line)[:_SHOWN_CHARS]}" for line in lines[:_SHOWN_LINES]]
-        if len(lines) > _SHOWN_LINES or any(len(line) > _SHOWN_CHARS for line in lines):
-            rows.append(f"    {_INCOMPLETE}")
-        findings.append({"where": where, "lines": lines, "message": "\n".join(rows)})
+        if lines:
+            rows = [f"{where}: {len(lines)} program line(s):"]
+            rows += [f"    {_printable(line)[:_SHOWN_CHARS]}" for line in lines[:_SHOWN_LINES]]
+            if len(lines) > _SHOWN_LINES or any(len(line) > _SHOWN_CHARS for line in lines):
+                rows.append(f"    {_INCOMPLETE}")
+            findings.append({"where": where, "op": "rebase", "lines": lines,
+                             "message": "\n".join(rows)})
+        where = f"{shown}/{REBASE_STRATEGY}"
+        try:
+            data = fsops.read_regular(os.path.join(gitdir, REBASE_STRATEGY), _SHOWN_CHARS)
+        except fsops.FsError:
+            findings.append(_unknown(where, "rebase", "the merge program it names is"))
+            data = None
+        if data is not None:
+            # Git drops the newline it writes after the name.
+            name = data.decode("utf-8", "replace")
+            found = _strategy_finding(where, "rebase", name[:-1] if name.endswith("\n") else name)
+            if found:
+                findings.append(found)
+        where = f"{shown}/{SEQUENCER_OPTS}"
+        try:
+            data = fsops.read_regular(os.path.join(gitdir, SEQUENCER_OPTS), _OPTS_LIMIT)
+        except fsops.FsError:
+            findings.append(_unknown(where, "cherry-pick", "the merge program it names is"))
+            data = None
+        if data is not None:
+            try:
+                entries = parse_config(data)
+            except (OSError, subprocess.SubprocessError):
+                entries = None
+            if entries is None:
+                findings.append({"where": where, "op": "cherry-pick", "lines": [], "message":
+                                 f"{where} cannot be read as Git configuration, so the merge "
+                                 "program it names is unknown"})
+            for key, value in entries or []:
+                found = (_strategy_finding(where, "cherry-pick", value)
+                         if key.lower() == "options.strategy" else None)
+                if found:
+                    findings.append(found)
     return findings
 
 

@@ -232,20 +232,22 @@ def _loud(text: str) -> str:
 
 
 def _print_danger(items: list) -> None:
-    """Rebase state that runs a program on the host. Boxa cannot block it,
-    so the report must be impossible to read past."""
+    """Rebase or cherry-pick state that runs a program on the host. Boxa
+    cannot block it, so the report must be impossible to read past."""
     bar = "!" * 78
     print(_loud(bar))
-    print(_loud("!!! DANGER: `git rebase --continue` or `--skip` here would RUN A PROGRAM"))
-    print(_loud("!!! on this machine, taken from a file the Container can write."))
+    print(_loud("!!! DANGER: `--continue` or `--skip` of the rebase or cherry-pick here would"))
+    print(_loud("!!! RUN A PROGRAM on this machine, chosen by a file the Container can write."))
     print(_loud("!!! Boxa could NOT block this. Nothing has run yet."))
     print(_loud(bar))
     for item in items:
         print(f"  {item}")
-    print("Do NOT continue or skip this rebase until you have read every line above.")
-    print("  A line you did not write yourself:  git rebase --edit-todo   (remove it)")
-    print("  A rebase you did not start:         git rebase --abort")
-    print("  `git rebase --abort` runs none of these lines.")
+    print("Do NOT continue or skip until you have read every line above.")
+    print("  A to-do line you did not write yourself:  git rebase --edit-todo   (remove it)")
+    print("  A merge strategy you did not choose:      remove the file or setting named above")
+    print("  A rebase you did not start:               git rebase --abort")
+    print("  A cherry-pick you did not start:          git cherry-pick --abort")
+    print("  `git rebase --abort` and `git cherry-pick --abort` run none of these programs.")
     print(_loud(bar) + "\n")
 
 
@@ -301,7 +303,7 @@ def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
         return 1
     print("\nThe layout on disk is intact.")
     if danger:
-        print(_loud("!!! DANGER above: read the rebase to-do before you continue the rebase. !!!"))
+        print(_loud("!!! DANGER above: read it before you continue the rebase or cherry-pick. !!!"))
         return 3
     return 0
 

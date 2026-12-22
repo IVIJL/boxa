@@ -614,7 +614,7 @@ class LauncherFunctions(Base):
         self.assertIn("rc=0", proc.stdout)
         # No terminal here (T3): the warning goes to the log and to the
         # desktop notification.
-        self.assertIn("boxa: DANGER: the rebase to-do", proc.stderr)
+        self.assertIn("boxa: DANGER: the rebase state", proc.stderr)
         self.assertNotIn("AGENT-TEXT", proc.stderr)
         with open(os.path.join(self.fx.tmp, "warned")) as fh:
             self.assertEqual(fh.read(), "DANGER: do NOT continue the rebase yet\n")

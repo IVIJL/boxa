@@ -475,6 +475,48 @@ class RebaseState(_ViewBase):
         fx.git("rebase", "--continue", env=fx.env(GIT_EDITOR="true"))
         self.assertTrue(fx.fired("r12b"), "the documented limit: host Git runs the line")
 
+    def test_a_merge_strategy_from_the_container_runs_its_own_program(self):
+        """Issue 15: the agent names a strategy with a ``/`` and writes the
+        program in the work tree; the next pick that needs a real merge runs it."""
+        fx = self.fx
+        main = fx.out("rev-parse", "main")
+        try:
+            fx.git("switch", "-q", "-c", "s15")
+            fx.write("f15.txt", "s15\n")
+            fx.write("g15.txt", "g\n")
+            fx.git("add", "f15.txt")
+            fx.git("commit", "-qm", "s15 f")
+            fx.git("add", "g15.txt")
+            fx.git("commit", "-qm", "s15 g")
+            fx.git("switch", "-q", "main")
+            fx.write("f15.txt", "main\n")
+            fx.git("add", "f15.txt")
+            fx.git("commit", "-qm", "main f")
+            fx.git("switch", "-q", "s15")
+            self.assertNotEqual(fx.git("rebase", "main", check=False).returncode, 0)
+            fx.write("f15.txt", "resolved\n")
+            fx.git("add", "f15.txt")
+            self.assertEqual(self.named(), [])
+            proc = self.agent('printf "pc-x/run\\n" > "$G/rebase-merge/strategy"'
+                              ' && mkdir "$P/git-merge-pc-x"'
+                              ' && printf "#!/bin/sh\\ntouch %s\\nexit 2\\n" "$M/r15"'
+                              ' > "$P/git-merge-pc-x/run" && chmod +x "$P/git-merge-pc-x/run"')
+            self.assertEqual(proc.returncode, 0, "the layout does not refuse this write: "
+                             + proc.stderr)
+            self.assertEqual(len(self.named()), 1, self.named())
+            self.assertIn("git-merge-pc-x/run", self.named()[0])
+            self.assertFalse(fx.fired("r15"))
+            fx.git("rebase", "--continue", check=False, env=fx.env(GIT_EDITOR="true"))
+            self.assertTrue(fx.fired("r15"), "the documented limit: host Git runs the program")
+            self.assertEqual(protected_state(fx), self.baseline)
+        finally:
+            fx.git("rebase", "--abort", check=False)
+            fx.git("switch", "-q", "main", check=False)
+            fx.git("reset", "-q", "--hard", main, check=False)
+            fx.git("branch", "-q", "-D", "s15", check=False)
+            for name in ("git-merge-pc-x", "f15.txt", "g15.txt"):
+                subprocess.run(["rm", "-rf", os.path.join(fx.project, name)], check=False)
+
     def test_the_agents_own_rebase_still_works(self):
         proc = self.agent("git switch -q -c r12 && git commit -q --allow-empty -m a"
                           " && GIT_SEQUENCE_EDITOR=true git rebase -q -i --keep-empty main"

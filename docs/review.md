@@ -169,8 +169,10 @@ agent's note or a credential.
   the notification cannot be clicked.
 
 The server also warns when the rebase to-do of a Project in the policy
-contains lines that run a program, because the Container can write that
-file and host Git runs the lines on `git rebase --continue`. See
+contains lines that run a program, or its rebase or cherry-pick state names
+a merge strategy that runs a program, because the Container can write that
+state and host Git runs them on `git rebase --continue` or
+`git cherry-pick --continue`. See
 [Rebase state](protected-git.md#rebase-state-reported-not-blocked).
 
 If no backend can deliver a notification, the server logs that and points to

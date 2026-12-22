@@ -38,7 +38,7 @@ from .cli import _loud, _print_danger
 from .paths import LocationError, Paths, check_locations, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id, load_policy
-from .service import rebase_alert
+from .service import danger_scope, rebase_alert
 
 __all__ = ["Refused", "PROTECTION_ENV", "OUTBOX_IN_CONTAINER", "plan", "protection_mounts",
            "rebase_warning", "ensure_server", "main"]
@@ -149,12 +149,13 @@ def rebase_warning(project: str, platform: Platform, terminal: bool) -> int:
         return 0
     if terminal:
         _print_danger([f["message"] for f in findings])
-        print(_loud("!!! The Container starts anyway: Boxa cannot block these lines. !!!"))
+        print(_loud("!!! The Container starts anyway: Boxa cannot block these programs. !!!"))
         return len(findings)
     title, body = rebase_alert(key, findings)
     delivered = platform.warn(title, body)
-    print(f"boxa: DANGER: the rebase to-do of {key} has lines that run a program on this "
-          f"machine. Do not continue the rebase before: boxa review git-layout check {key}",
+    scope = danger_scope(findings)
+    print(f"boxa: DANGER: the {scope} state of {key} would run a program on this "
+          f"machine. Do not continue the {scope} before: boxa review git-layout check {key}",
           file=sys.stderr)
     if delivered is False:
         print("boxa: the danger notification was not delivered: no working desktop "

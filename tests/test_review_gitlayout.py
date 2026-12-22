@@ -675,7 +675,7 @@ class RebaseState(Base):
         self.assertIn("DANGER", note["title"])
         self.assertIn("cannot block", note["body"])
         self.assertIn("git-layout check " + self.fx.project, note["body"])
-        self.assertTrue(any("DANGER: rebase to-do" in line for line in self.fx.log), self.fx.log)
+        self.assertTrue(any("DANGER: rebase state" in line for line in self.fx.log), self.fx.log)
         with open(self.todo, "a") as fh:
             fh.write("exec echo more\n")
         self.assertEqual(svc.notify_rebase(plat), 1, "a changed set")
@@ -683,6 +683,173 @@ class RebaseState(Base):
         self.assertEqual(svc.notify_rebase(plat), 0)
         self.state_from_nothing("exec echo AGENT-TEXT\n")
         self.assertEqual(svc.notify_rebase(plat), 1, "again after it left")
+
+
+class MergeStrategyState(Base):
+    """Issue 15: a merge strategy in rebase or cherry-pick state makes the
+    next pick that needs a real merge run ``git-merge-NAME``. A name with a
+    ``/`` is a path below the top of the work tree, so the agent can make
+    the host run a program it wrote. Each case runs host Git as well."""
+
+    submodule = False
+
+    def setUp(self):
+        super().setUp()
+        gitlayout.convert(self.fx.project)
+        self.bin = os.path.join(self.fx.tmp, "host-bin")
+        os.mkdir(self.bin)
+        self.strategy = os.path.join(self.fx.gitdir, "rebase-merge", "strategy")
+        self.opts = os.path.join(self.fx.gitdir, "sequencer", "opts")
+        # main gains a commit that touches f.txt; s15 holds two commits on
+        # the old base, the first one in conflict with main. Each pick after
+        # the first needs a real merge, never a fast-forward.
+        fx = self.fx
+        fx.git("switch", "-q", "-c", "s15")
+        for name, text in (("f.txt", "s15\n"), ("g.txt", "g\n")):
+            fx.write(name, text)
+            fx.git("add", name)
+            fx.git("commit", "-qm", f"s15 {name}")
+        fx.git("switch", "-q", "main")
+        fx.write("f.txt", "main\n")
+        fx.git("add", "f.txt")
+        fx.git("commit", "-qm", "main f.txt")
+
+    def env(self, **extra) -> dict:
+        return self.fx.env(PATH=self.bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+                           GIT_EDITOR="true", **extra)
+
+    def program(self, path: str, marker: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(f"#!/bin/sh\ntouch {gs.sq(self.fx.marker(marker))}\nexit 2\n")
+        os.chmod(path, 0o755)
+
+    def host_rebase_stopped(self) -> None:
+        """The host's own rebase of s15 onto main, stopped on the conflict."""
+        self.fx.git("switch", "-q", "s15")
+        proc = self.fx.git("rebase", "main", check=False, env=self.env())
+        self.assertNotEqual(proc.returncode, 0, "the first pick stops on the conflict")
+        self.fx.write("f.txt", "resolved\n")
+        self.fx.git("add", "f.txt")
+
+    def host_cherry_pick_stopped(self, *options: str) -> None:
+        """The host's own cherry-pick of s15 onto main, stopped on the conflict."""
+        self.fx.git("switch", "-q", "main")
+        proc = self.fx.git("cherry-pick", *options, "main..s15", check=False, env=self.env())
+        self.assertNotEqual(proc.returncode, 0, "the first pick stops on the conflict")
+        self.fx.write("f.txt", "resolved\n")
+        self.fx.git("add", "f.txt")
+
+    def findings(self) -> list:
+        result = gitlayout.check(self.fx.project)
+        self.assertEqual(result["errors"], [])
+        return result["danger"]
+
+    def test_a_strategy_from_path_runs_on_rebase_continue_and_is_named(self):
+        self.program(os.path.join(self.bin, "git-merge-pc15"), "path-strategy")
+        self.host_rebase_stopped()
+        self.assertEqual(self.findings(), [])
+        with open(self.strategy, "w") as fh:
+            fh.write("pc15\n")
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(".git/rebase-merge/strategy", found[0])
+        self.assertIn("git-merge-pc15 (looked up in PATH)", found[0])
+        self.assertIn("git rebase --continue", found[0])
+        self.assertFalse(self.fx.fired("path-strategy"), "the check itself runs nothing")
+        self.fx.git("rebase", "--continue", check=False, env=self.env())
+        self.assertTrue(self.fx.fired("path-strategy"), "the limit: host Git runs the program")
+
+    def test_a_strategy_with_a_slash_runs_a_program_from_the_checkout(self):
+        self.host_rebase_stopped()
+        self.program(os.path.join(self.fx.project, "git-merge-pc-x", "run"), "checkout-strategy")
+        with open(self.strategy, "w") as fh:
+            fh.write("pc-x/run\n")
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("git-merge-pc-x/run (a path below the top of the work tree", found[0])
+        # From a subdirectory too: Git runs the program from the top.
+        self.fx.git("rebase", "--continue", check=False, env=self.env(),
+                    cwd=os.path.join(self.fx.project, "scripts"))
+        self.assertTrue(self.fx.fired("checkout-strategy"),
+                        "the limit: host Git runs a program the agent wrote")
+
+    def test_abort_runs_nothing(self):
+        self.program(os.path.join(self.bin, "git-merge-pc15"), "abort-strategy")
+        self.host_rebase_stopped()
+        with open(self.strategy, "w") as fh:
+            fh.write("pc15\n")
+        self.fx.git("rebase", "--abort", env=self.env())
+        self.host_cherry_pick_stopped()
+        self.fx.git("config", "-f", self.opts, "options.strategy", "pc15")
+        self.fx.git("cherry-pick", "--abort", env=self.env())
+        self.assertFalse(self.fx.fired("abort-strategy"))
+        self.assertEqual(self.findings(), [])
+
+    def test_gits_own_strategies_are_silent(self):
+        self.fx.git("switch", "-q", "s15")
+        stop_first = self.env(GIT_SEQUENCE_EDITOR="sed -i 1ibreak")
+        for args in (("-s", "resolve"), ("-X", "theirs"), ("-s", "ort")):
+            self.fx.git("rebase", "-i", *args, "main", env=stop_first)
+            self.assertTrue(os.path.exists(self.strategy), args)
+            self.assertEqual(self.findings(), [], args)
+            self.fx.git("rebase", "--abort", env=self.env())
+        self.host_cherry_pick_stopped("--strategy=ort")
+        self.assertEqual(self.findings(), [])
+        self.fx.git("config", "-f", self.opts, "options.strategy", "octopus")
+        self.assertEqual(self.findings(), [])
+
+    def test_a_strategy_in_sequencer_opts_runs_on_cherry_pick_continue_and_is_named(self):
+        self.program(os.path.join(self.bin, "git-merge-pc15"), "opts-strategy")
+        self.host_cherry_pick_stopped()
+        self.assertEqual(self.findings(), [])
+        self.fx.git("config", "-f", self.opts, "options.strategy", "pc15")
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(".git/sequencer/opts: git cherry-pick --continue or --skip would run the "
+                      "merge program git-merge-pc15", found[0])
+        self.fx.git("cherry-pick", "--continue", check=False, env=self.env())
+        self.assertTrue(self.fx.fired("opts-strategy"), "the limit: host Git runs the program")
+
+    def test_an_empty_or_odd_name_is_named_with_control_characters_replaced(self):
+        self.host_rebase_stopped()
+        with open(self.strategy, "w") as fh:
+            fh.write("")
+        self.assertIn("git-merge- (looked up in PATH)", self.findings()[0])
+        with open(self.strategy, "w") as fh:
+            fh.write("x\x1b]0;title\x07\n")
+        found = self.findings()
+        self.assertNotIn("\x1b", found[0])
+        self.assertNotIn("\x07", found[0])
+        self.fx.git("rebase", "--abort", env=self.env())
+        self.host_cherry_pick_stopped()
+        with open(self.opts, "a") as fh:
+            fh.write("[broken\n")
+        self.assertIn("cannot be read as Git configuration", self.findings()[0])
+
+    def test_the_command_and_the_notification(self):
+        import contextlib
+        import io
+        import review_support as rs
+        from review import cli
+        svc, plat = self.fx.start_review(), rs.Recorder()
+        self.host_cherry_pick_stopped()
+        self.fx.git("config", "-f", self.opts, "options.strategy", "AGENT-TEXT")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_git_layout(svc, "check", self.fx.project), 3)
+        text = out.getvalue()
+        self.assertTrue(text.startswith("!!!"), text[:200])
+        self.assertIn("git-merge-AGENT-TEXT", text)
+        self.assertIn("git cherry-pick --abort", text)
+        self.assertEqual(svc.notify_rebase(plat), 1)
+        note = plat.warnings[0]
+        self.assertEqual(note["title"], "DANGER: do NOT continue the cherry-pick yet")
+        self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
+        self.assertIn("git cherry-pick --continue", note["body"])
+        self.assertIn("abort the cherry-pick", note["body"])
+        self.assertTrue(any("DANGER: cherry-pick state" in line for line in self.fx.log),
+                        self.fx.log)
 
 
 if __name__ == "__main__":

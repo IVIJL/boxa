@@ -46,18 +46,34 @@ class DecisionError(Exception):
 REBASE_ALERT_TITLE = "DANGER: do NOT continue the rebase yet"
 
 
+def danger_ops(findings: list) -> list:
+    """The operations of ``rebase_findings`` not to continue, in a fixed order."""
+    ops = {f.get("op", "rebase") for f in findings}
+    return [op for op in gitlayout.CONTINUE_COMMANDS if op in ops]
+
+
+def danger_scope(findings: list) -> str:
+    """:func:`danger_ops` for a sentence: "rebase", "cherry-pick" or
+    "rebase or cherry-pick"."""
+    return " or ".join(danger_ops(findings))
+
+
 def rebase_alert(key: str, findings: list) -> tuple:
     """``(title, body)`` of the danger notification for ``rebase_findings``.
 
-    Names the Project and the count only: the lines are the agent's text."""
-    count = sum(len(f["lines"]) for f in findings) or len(findings)
-    body = (f"Project {os.path.basename(key)}: the rebase to-do has {count} line(s) "
-            "that run a program on this machine. The Container can write them and "
-            "Boxa cannot block it.\n"
-            "Do not run git rebase --continue or --skip. In a terminal on this machine "
-            f"run: boxa review git-layout check {key} - it lists the lines and how to "
-            "remove them or abort the rebase.")
-    return REBASE_ALERT_TITLE, body
+    Names the Project and the count only: the lines and strategy names are
+    the agent's text."""
+    count = sum(len(f["lines"]) or 1 for f in findings)
+    scope = danger_scope(findings)
+    commands = " or ".join(gitlayout.CONTINUE_COMMANDS[op] for op in danger_ops(findings))
+    body = (f"Project {os.path.basename(key)}: the {scope} in progress has {count} line(s) "
+            "or setting(s) that run a program on this machine. The Container can write them "
+            "and Boxa cannot block it.\n"
+            f"Do not run {commands}. In a terminal on this machine "
+            f"run: boxa review git-layout check {key} - it lists them and how to "
+            f"remove them or abort the {scope}.")
+    title = REBASE_ALERT_TITLE if scope == "rebase" else f"DANGER: do NOT continue the {scope} yet"
+    return title, body
 
 
 def _log(msg: str) -> None:
@@ -356,7 +372,8 @@ class ReviewService:
         return len(messages)
 
     def rebase_alerts(self) -> list:
-        """Projects whose rebase to-do gained lines that run a program.
+        """Projects whose rebase or cherry-pick state gained lines or
+        settings that run a program (``gitlayout.rebase_findings``).
 
         One ``(title, body)`` per Project and distinct set of lines; the
         same set is not announced twice by this instance. The text names
@@ -377,8 +394,9 @@ class ReviewService:
             if self._rebase_announced.get(key) == digest:
                 continue
             self._rebase_announced[key] = digest
-            self.log(f"DANGER: rebase to-do with program lines in {key}; do not continue the "
-                     f"rebase before: boxa review git-layout check {key}")
+            scope = danger_scope(findings)
+            self.log(f"DANGER: {scope} state that runs a program in {key}; do not continue the "
+                     f"{scope} before: boxa review git-layout check {key}")
             alerts.append(rebase_alert(key, findings))
         return alerts
 

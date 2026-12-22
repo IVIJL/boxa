@@ -331,62 +331,91 @@ that runs the approved hook and helper.
 
 The agent can write `.git/rebase-merge/git-rebase-todo`. Host Git runs every
 `exec` (or `x`) line of that file on `git rebase --continue` and on
-`git rebase --skip`. The layout does not stop this. Host Git was 2.47.3.
+`git rebase --skip`. The agent can also name a merge strategy in
+`.git/rebase-merge/strategy` or `.git/sequencer/opts`; the next pick that
+needs a real merge then runs the program `git-merge-NAME`. A name with a `/`
+is a path below the top of the work tree, so the program can be one the
+agent wrote. The layout does not stop either. Host Git was 2.47.3.
 "L3" means the agent wrote from the pinned view (Git 2.39.5) and the test
-suite repeats the case. "Plain" means one run on an unconverted repository,
+suite repeats the case. "Plain" means a run on an unconverted repository,
 where the write is an ordinary file write that L3 does not restrict.
 
-| Case | Agent writes | Host runs the line | Measured |
-| ---- | ------------ | ------------------ | -------- |
-| R1 | A complete `rebase-merge` directory while no rebase runs | yes, on `--continue` | L3 |
-| R2 | One line appended to a rebase the host started and that stopped on `edit` | yes, on `--continue` | L3 |
-| R3 | The same, then the host runs `git rebase --skip` | yes | plain |
-| R4 | One line appended to a host rebase that stopped on a conflict | yes, after the host resolves and continues | plain |
+| Case | Agent writes | Host runs a program | Measured |
+| ---- | ------------ | ------------------- | -------- |
+| R1 | A complete `rebase-merge` directory while no rebase runs | yes, the line on `--continue` | L3 |
+| R2 | One line appended to a rebase the host started and that stopped on `edit` | yes, the line on `--continue` | L3 |
+| R3 | The same, then the host runs `git rebase --skip` | yes, the line | plain |
+| R4 | One line appended to a host rebase that stopped on a conflict | yes, the line, after the host resolves and continues | plain |
 | R5 | A line in the to-do, then the host runs `status`, `commit`, `log`, `diff` | no | plain |
 | R6 | A line in the to-do, then the host runs `git rebase --abort` | no | plain, and the suite |
 | R7 | An `exec` line in `.git/sequencer/todo` during a host cherry-pick | no, Git refuses the to-do | plain |
+| R8 | `rebase-merge/strategy` naming `NAME` during a host rebase (stopped on a conflict or on `break`), a program `git-merge-NAME` on the host `PATH` | yes, `git-merge-NAME` on `--continue` and `--skip`, also for a `merge` line of the to-do | plain, and the suite |
+| R9 | `rebase-merge/strategy` naming `x/run` and the program `git-merge-x/run` in the work tree | yes, the agent's program, also when the host runs `--continue` from a subdirectory | L3 |
+| R10 | `options.strategy` in `sequencer/opts` during a host cherry-pick stopped on a conflict | yes, `git-merge-NAME` on `--continue` and `--skip`, with a `/` the agent's program | plain, and the suite |
+| R11 | R8 or R10, then `status`, `commit`, `log`, `diff`, `git rebase --abort` or `git cherry-pick --abort` | no | plain, and the suite |
+| R12 | `options.strategy` in `sequencer/opts` during a host revert | no, a revert always merges with Git's own code | plain |
+| R13 | A strategy Git carries out itself (`ort`, `recursive`, `resolve`, `octopus`, `ours`, `subtree`) | only Git's own code or programs from its exec path, which comes before `PATH`: a `git-merge-resolve` on `PATH` did not run | plain (`resolve`), and the suite |
+| R14 | `gpg_sign_opt` in `rebase-merge` or `rebase-apply`, `options.gpg-sign` in `sequencer/opts` | the host's own signing program (`gpg.program`, by default `gpg`), with the key the agent named as one argument; never a program the agent chose | plain |
+| R15 | `rebase-apply` of a host `git rebase --apply` or `git am` stopped on a conflict: `strategy`, `gpg_sign_opt` with any text, `author-script` with `$(...)` (also in `rebase-merge`) | no program but the signer of R14. `rebase --continue` passes `gpg_sign_opt` to `git am` as one argument; no option of `git am` runs a program. A shell expression in `author-script` is refused, not run | plain |
+| R16 | Bisect state: `BISECT_RUN`, `BISECT_LOG` with a `git bisect run` line, `BISECT_NAMES` with options, `BISECT_START` with an option; then `git bisect good`, `bad`, `next`, `run`, `log`, `visualize`, `replay` of the log, `reset` | no. `git bisect run` takes its command from its own arguments and only writes `BISECT_RUN`; `replay` refuses a `run` line; `visualize` puts `--` before the names; `reset` passes `BISECT_START` to `git checkout` as one argument | plain |
+| R17 | `MERGE_HEAD`, `MERGE_MSG` with an `exec` line, `MERGE_MODE`, `MERGE_AUTOSTASH`, then `git merge --continue` or `--abort` | no program but the host's editor and `git maintenance`, as for any commit; `--abort` applies the stash the agent named, which is content, not a program | plain |
+
+R1–R7 come from issue 12, R8–R17 from issue 15. Host test 12 repeated the
+suite cases of R1–R7 with host Git 2.43.0 on WSL2. R8–R10 and R14 wait for
+the same repeat (host test 15).
 
 Why the layout cannot block it:
 
-- The agent rebases in the same checkout, so the directory must stay
-  writable for it.
+- The agent rebases and cherry-picks in the same checkout, so the state
+  directories must stay writable for it.
 - A private `rebase-merge` per Container needs a mount point that also
   exists on the host. An empty `.git/rebase-merge` on the host already
   makes `git status` report a rebase and makes `git rebase` refuse to
   start (measured).
 - Git has no hook before `rebase --continue` and no setting that turns
-  `exec` off.
+  `exec` or a merge strategy off.
 
-What Boxa does instead. Because nothing blocks the line, the report is
-made hard to miss:
+What Boxa does instead. Because nothing blocks the line or the strategy,
+the report is made hard to miss:
 
 - `boxa review git-layout check PROJECT` prints a `!!! DANGER` block before
   everything else, in bold red on a terminal. It says that a program would
   run, that Boxa could not block it and that nothing has run yet. It lists
-  every program line for `.git`, each submodule gitdir and each linked
-  worktree, then the two ways out: `git rebase --edit-todo` and
-  `git rebase --abort`. The last line of the output repeats the warning and
-  the command exits with 3. Every program line is printed in full, one per
-  row, with control characters replaced. Past 500 lines or 4000 characters
-  in a line the report says that the list is incomplete. A to-do that is a
-  symlink or sits behind one is reported as unreadable. In the result of `gitlayout.check` these findings have their
-  own key, `danger`, apart from `unprotected`.
+  every program line of the to-do and every merge strategy that Git does
+  not carry out itself (R8–R10; the program name and whether it comes from
+  `PATH` or from the work tree) for `.git`, each submodule gitdir and each
+  linked worktree, then the ways out: `git rebase --edit-todo`, removing
+  the strategy file or setting, `git rebase --abort` and
+  `git cherry-pick --abort`. The last line of the output repeats the
+  warning and the command exits with 3. Every program line and name is
+  printed in full, one per row, with control characters replaced. Past 500
+  lines or 4000 characters in a line the report says that the list is
+  incomplete. A to-do, strategy file or `sequencer/opts` that is a symlink
+  or sits behind one is reported as unreadable, an `opts` that is not
+  valid configuration as unknown. In the result of `gitlayout.check` these
+  findings have their own key, `danger`, apart from `unprotected`.
 - `boxa review serve` looks at every Project in the policy once per second
   and sends one notification titled "DANGER: do NOT continue the rebase
-  yet" when program lines appear or change. It names the Project and the
+  yet" (or "the cherry-pick", or "the rebase or cherry-pick") when such
+  lines or strategies appear or change. It names the Project and the
   count, says that Boxa cannot block them, tells you not to continue and
-  gives the check command, which lists the lines and the two ways out. It
-  never shows the lines, because the agent writes them. The notification has
-  a red warning icon (Windows toast; `notify-send -u critical` on Linux)
-  and no click action, because the review page cannot act on a rebase. The server also
-  logs the event, also with `--no-notify`.
+  gives the check command, which lists them and the ways out. It never
+  shows the lines or names, because the agent writes them. The
+  notification has a red warning icon (Windows toast; `notify-send -u
+  critical` on Linux) and no click action, because the review page cannot
+  act on a rebase. The server also logs the event, also with `--no-notify`.
 - At each start of a protected Container the launcher runs the same check:
   the `!!! DANGER` block on a terminal, the same notification without one
   (T3). The Container starts anyway.
 
-What stays with you: before `git rebase --continue` or `--skip` on the
-host, read the to-do (`git rebase --edit-todo` or the check). `git status`
-shows only the next two commands.
+A signing request (R14) is not reported. It runs only the host's own
+signer, and `commit.gpgSign` writes it into every rebase, so a warning
+would fire on every rebase of a user who signs.
+
+What stays with you: before `git rebase --continue` or `--skip`, or
+`git cherry-pick --continue` or `--skip`, on the host, run the check or
+read the to-do (`git rebase --edit-todo`) and the strategy yourself.
+`git status` shows only the next two commands and no strategy.
 
 The notification can come too late or not at all. The server polls. A line
 written less than a second before you continue runs first. If the rebase
@@ -396,12 +425,10 @@ waits in the to-do for more than a second is reported. Without a running
 the first protected Container and the next launcher run starts it again
 after a crash or a WSL restart.
 
-Not measured: `rebase-merge/strategy` and `sequencer/opts` can name a merge
-strategy, which Git runs as `git-merge-NAME` from the host `PATH`. One
-attempt with such a program on `PATH` did not run it, because the remaining
-pick was a fast-forward. `rebase-apply`, `gpg_sign_opt`, bisect state and
-`git merge --continue` have no field for a command line in Git's
-documentation. None of them was tried with a crafted state.
+Still unverified: `git bisect visualize` with `gitk` (not installed where
+this was measured; Git passes the names after `--`, as to `git log`), and
+R8–R10 and R14 with host Git 2.43.0 (host test 15). R11–R13 and R15–R17
+ran nothing with 2.47.3 and are not repeated.
 
 ## Not covered, and no host evidence
 
