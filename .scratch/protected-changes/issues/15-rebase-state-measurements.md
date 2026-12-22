@@ -49,3 +49,4 @@ Owner trade-off: none of `status`, `commit`, `log`, `diff`, `rebase --abort` or 
 
 Waits for the host: criterion 5, `.scratch/tmp/handoffs/host-test-15.md` (R8–R10 and R14 with host Git 2.43.0 on WSL2, plus the suite cases on the host engine).
 
+**2026-12-22, final review of the batch 13-15:** Codex final review of `0f77811..HEAD` (`gpt-6.1-sol`, effort high, thread `01a29e35-e17b-7b81-8064-4a2953ba1033`): round 1 found one P2, round 2 clean. Nothing changed here. The issue stays `in-progress` until `.scratch/tmp/handoffs/host-test-15.md` passes (criterion 5, host Git 2.43.0). Open owner decision: `gpg_sign_opt` runs the host's own signer and is not reported, against the rule that a state that runs something gets detection; the agent cannot choose the program, and `commit.gpgSign=true` would make the warning fire on every rebase.
