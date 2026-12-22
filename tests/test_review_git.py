@@ -36,7 +36,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import git_support as gs  # noqa: E402
-from review import gitlayout  # noqa: E402
+from review import gitcheck, gitlayout  # noqa: E402
 from review.policy import POLICY_SCHEMA, PolicyError, parse_policy  # noqa: E402
 from review.service import DecisionError  # noqa: E402
 from review.store import APPLIED  # noqa: E402
@@ -255,6 +255,20 @@ class ConfigProposals(GitReviewBase):
         self.fx.git("config", "extensions.worktreeConfig", "true")
         self.assertEqual(self.fx.out("remote", "get-url", "wt"), "https://example.invalid/wt.git")
         self.fx.approve(self.proposed("config", "branch.main.pushRemote", "wt"))
+
+    def test_a_valueless_boolean_key_stays_true(self):
+        # Fourth-round review finding: "[extensions] worktreeConfig" without
+        # a value is true to Git. Rebuilt as an empty value it read as false,
+        # config.worktree was ignored, and a remote defined there counted as
+        # a relative path, which refused every later proposal.
+        self.assertEqual(gitcheck.parse_config(b"[extensions]\n\tworktreeConfig\n"),
+                         [("extensions.worktreeconfig", "true")])
+        with open(os.path.join(self.fx.project, ".git", "config"), "a") as fh:
+            fh.write("[extensions]\n\tworktreeConfig\n")
+        self.fx.git("config", "--worktree", "remote.wt.url", "https://example.invalid/team.git")
+        self.fx.git("config", "branch.main.pushRemote", "wt")
+        self.assertEqual(gitlayout.check(self.fx.project, self.fx.home)["unprotected"], [])
+        self.fx.approve(self.proposed("config", "user.name", "Somebody Else"))
 
     def test_destinations_are_checked_across_configuration_files(self):
         # Second-round review finding 4: each file passes alone, the

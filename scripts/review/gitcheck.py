@@ -169,7 +169,12 @@ def parse_config(data: bytes) -> Optional[list]:
     for entry in proc.stdout.split(b"\0"):
         if not entry:
             continue
-        key, _, value = entry.partition(b"\n")
+        key, sep, value = entry.partition(b"\n")
+        if not sep:
+            # A key without "= value" is boolean true to Git. Listing it
+            # drops that, and writing it back as an empty value would mean
+            # false, so keep the meaning.
+            value = b"true"
         try:
             out.append((key.decode("utf-8"), value.decode("utf-8")))
         except UnicodeDecodeError:
@@ -407,7 +412,9 @@ def _host_entries(gitdir: str, home: str, cwd: str, check: Check, where: str) ->
     for i in range(0, len(parts) - 2, 3):
         scope = parts[i].decode("utf-8", "replace")
         origin = parts[i + 1].decode("utf-8", "replace")
-        key, _, value = parts[i + 2].decode("utf-8", "surrogateescape").partition("\n")
+        key, sep, value = parts[i + 2].decode("utf-8", "surrogateescape").partition("\n")
+        if not sep:
+            value = "true"  # a valueless key is boolean true
         if scope in ("local", "worktree"):
             continue
         entries.append((key, value))
