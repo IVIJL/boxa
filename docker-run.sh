@@ -2966,12 +2966,14 @@ stop_dns_if_idle() {
 attach_to_container() {
     local name="$1" project_path="${2:-}"
     # A Container of a protected Project without its protection mounts is
-    # never attached, T3 included (ADR 0040). No-op without a review policy.
+    # never attached, T3 included (ADR 0040). An attach also restarts a
+    # missing review server. No-op without a review policy.
     if protection::policy_exists; then
         if [ -z "$project_path" ]; then
             project_path="$(_boxa::container_project_path "$name" 2>/dev/null || true)"
         fi
         protection::refuse_unprotected_running "$name" "$project_path" || exit 1
+        protection::ensure_server
     fi
     # The T3 launcher continues in the parent process, with no interactive shell.
     if [ "${MODE:-}" = t3-start ]; then exit 0; fi
@@ -3882,6 +3884,7 @@ attach_ide() {
         exit 1
     fi
     protection::refuse_unprotected_running "$container" "$hostpath" || exit 1
+    protection::ensure_server
 
     local attach_json="{\"containerName\":\"/${container}\"}"
     local hex

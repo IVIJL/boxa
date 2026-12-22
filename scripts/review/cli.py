@@ -2,7 +2,13 @@
 
 Commands (all host-only; nothing here runs inside a Container):
 
-  serve [--port N] [--no-notify]   Run the review service in the foreground.
+  serve [--port N] [--no-notify] [--until-idle]
+                                   Run the review service in the foreground.
+                                   With --until-idle (how the launcher starts
+                                   it) it ends when no protected Container
+                                   runs any more (issue 14).
+  status                           Whether the server runs, how many
+                                   protected Containers run, pending count.
   list                             List pending proposals.
   open [PROPOSAL_ID]               Authorize a fresh browser session and open
                                    the pending list or one proposal.
@@ -20,7 +26,6 @@ review state directory and the inbox root (see :mod:`review.paths`).
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -30,7 +35,7 @@ import threading
 import time
 from typing import Optional
 
-from . import gitlayout
+from . import gitlayout, lifecycle
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -69,20 +74,25 @@ def _server_alive(info: Optional[dict]) -> bool:
 
 
 def cmd_serve(svc: ReviewService, args, platform: Platform,
-              stop: Optional[threading.Event] = None, ready: Optional[threading.Event] = None) -> int:
+              stop: Optional[threading.Event] = None, ready: Optional[threading.Event] = None,
+              query: lifecycle.Query = lifecycle.protected_containers) -> int:
+    until_idle = getattr(args, "until_idle", False)
     svc.start()
-    lock_fd = os.open(os.path.join(svc.store.root, "server.lock"),
-                      os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(lock_fd)
+    # A launched server may meet one that is still ending; it waits for its
+    # lock. A server started by hand only rides out a launcher's probe.
+    lock_fd = lifecycle.acquire_server_lock(
+        svc.store.root, lifecycle.SERVER_LOCK_WAIT if until_idle else 1.0)
+    if lock_fd is None:
         return _err("a review server is already running for this state directory")
     server = ReviewServer(svc, args.port)
     stop = stop or threading.Event()
     svc.store.write_server_info({"instance": server.instance, "port": server.port,
                                  "root": server.root, "pid": os.getpid(),
                                  "started_at": time.time()})
+    idle = None
+    if until_idle:
+        interval = getattr(args, "idle_interval", None) or lifecycle.IDLE_INTERVAL
+        idle = lifecycle.IdleWatch(svc.store, server.instance, query, interval)
 
     def loop() -> None:
         last_gc = 0.0
@@ -116,7 +126,11 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
         ready.set()
     try:
         while not stop.is_set():
-            stop.wait(0.5)
+            stop.wait(min(0.5, idle.interval) if idle else 0.5)
+            if idle is not None and not stop.is_set() and idle.due() and idle.ended():
+                print(f"boxa review: {idle.reason}; the server ends. Pending proposals stay "
+                      "and the next server announces them again.", file=sys.stderr, flush=True)
+                stop.set()
     finally:
         server.shutdown()
         worker.join(timeout=5)
@@ -139,6 +153,27 @@ def cmd_list(svc: ReviewService) -> int:
               f"{rec['target_id']}  {rec['effect']}")
     print("\nOpen one with: boxa review open <id>   (or all: boxa review open)")
     return 0
+
+
+def cmd_status(svc: ReviewService,
+               query: lifecycle.Query = lifecycle.protected_containers) -> int:
+    svc.load_policy()
+    svc.store.ensure()
+    info = lifecycle.running_server(svc.store)
+    containers = query()
+    if info:
+        print(f"Review server: running on http://127.0.0.1:{info['port']} (pid {info['pid']})")
+    else:
+        print("Review server: NOT running. No proposal and no rebase warning is delivered "
+              "until it runs.")
+    print("Protected Containers running: "
+          + ("unknown (docker ps failed)" if containers is None else str(len(containers))))
+    print(f"Pending proposals: {len(svc.store.pending())}")
+    if info or containers == []:
+        return 0
+    print(f"Start it: {lifecycle.MANUAL_START}  (the next `boxa` start or attach of any "
+          "Project also starts it)")
+    return 1
 
 
 def cmd_open(svc: ReviewService, proposal_id: Optional[str], platform: Platform) -> int:
@@ -279,6 +314,10 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     p_serve = sub.add_parser("serve", help="run the review service in the foreground")
     p_serve.add_argument("--port", type=int, default=0)
     p_serve.add_argument("--no-notify", action="store_true")
+    p_serve.add_argument("--until-idle", action="store_true",
+                         help="end when no protected Container runs any more")
+    p_serve.add_argument("--idle-interval", type=float, default=None, help=argparse.SUPPRESS)
+    sub.add_parser("status", help="show whether the review server runs")
     sub.add_parser("list", help="list pending proposals")
     p_open = sub.add_parser("open", help="open a fresh authorized browser session")
     p_open.add_argument("proposal", nargs="?")
@@ -297,7 +336,11 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
         if args.cmd == "serve":
             if not 0 <= args.port <= 65535:
                 return _err("--port must be 0..65535")
+            if args.idle_interval is not None and not args.idle_interval > 0:
+                return _err("--idle-interval must be positive")
             return cmd_serve(svc, args, platform)
+        if args.cmd == "status":
+            return cmd_status(svc)
         if args.cmd == "list":
             return cmd_list(svc)
         if args.cmd == "open":

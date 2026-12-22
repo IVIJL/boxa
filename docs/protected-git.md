@@ -218,9 +218,11 @@ included) does this:
    error. Removing the target from the policy starts the Project without the
    protection.
 2. A new Container gets the mounts of `git-layout mounts` (without a second
-   Project mount), the Project's outbox at `/run/boxa-review/outbox` and
-   `BOXA_GIT_PROTECTION=1`. `lib/protection.sh` is the one place that adds
-   them (`review.launch.protection_mounts` decides them).
+   Project mount), the Project's outbox at `/run/boxa-review/outbox`,
+   `BOXA_GIT_PROTECTION=1` and the label `boxa.git-protection=1`, by which
+   the review server finds the protected Containers that run.
+   `lib/protection.sh` is the one place that adds them
+   (`review.launch.protection_mounts` decides them).
 3. The entrypoint root phase runs `boxa-git-protection`, before the MCP
    broker starts and before the drop to `node`. A failed pin or verification
    stops the Container; the launcher shows the reason from its log.
@@ -230,7 +232,9 @@ included) does this:
    `boxa-review git status` as `node` and prints its first line. An image
    built before the protection has no `boxa-review`: the Container starts
    and the launcher reports that the protection is NOT in effect. A newer
-   image whose view does not verify is not attached.
+   image whose view does not verify is not attached. It also starts
+   `boxa review serve` when none runs; see
+   [When the server runs](review.md#when-the-server-runs).
 5. A stopped Container without these mounts is removed and created again
    ("Recreating container to add the Git protection mounts"). A running one
    is never stopped or recreated: the launcher refuses to attach to it (the
@@ -388,7 +392,9 @@ The notification can come too late or not at all. The server polls. A line
 written less than a second before you continue runs first. If the rebase
 then finishes, the to-do is gone and no notification follows. A line that
 waits in the to-do for more than a second is reported. Without a running
-`boxa review serve` there is no notification.
+`boxa review serve` there is no notification; the launcher starts it with
+the first protected Container and the next launcher run starts it again
+after a crash or a WSL restart.
 
 Not measured: `rebase-merge/strategy` and `sequencer/opts` can name a merge
 strategy, which Git runs as `git-merge-NAME` from the host `PATH`. One

@@ -37,9 +37,11 @@ import os
 import pty
 import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -139,7 +141,7 @@ class Plan(Base):
         for b in layout["binds"]:
             expected += ["-v", f"{b['path']}:{b['path']}" + (":ro" if b["readonly"] else "")]
         expected += ["-v", f"{self.outbox}:/run/boxa-review/outbox",
-                     "-e", "BOXA_GIT_PROTECTION=1"]
+                     "-e", "BOXA_GIT_PROTECTION=1", "--label", "boxa.git-protection=1"]
         self.assertEqual(result["docker_args"], expected)
         # The launcher already mounts the Project itself; a second -v for it
         # would make Docker refuse the duplicate mount point.
@@ -147,6 +149,9 @@ class Plan(Base):
         self.assertEqual(result["required_mounts"],
                          [b["path"] for b in layout["binds"]] + ["/run/boxa-review/outbox"])
         self.assertEqual(result["required_env"], "BOXA_GIT_PROTECTION=1")
+        # The review server finds the protected Containers by this label
+        # (issue 14).
+        self.assertEqual(result["required_label"], "boxa.git-protection=1")
         self.assertEqual(os.stat(self.outbox).st_mode & 0o777, 0o700)
 
     def test_a_target_without_a_converted_checkout_stops_the_start(self):
@@ -321,6 +326,7 @@ docker() {
             case "$*" in
                 *".Mounts"*) cat "$MOUNTS_FILE" ;;
                 *".Config.Env"*) cat "$ENV_FILE" ;;
+                *".Config.Labels"*) cat "$LABELS_FILE" ;;
             esac
             ;;
         exec)
@@ -343,13 +349,28 @@ class LauncherFunctions(Base):
         self.log = os.path.join(self.fx.tmp, "calls.log")
         self.mounts_file = os.path.join(self.fx.tmp, "mounts")
         self.env_file = os.path.join(self.fx.tmp, "env")
+        self.labels_file = os.path.join(self.fx.tmp, "labels")
         self.set_container(mounts=[self.fx.project], env=[])
+        # Python processes (the review server life cycle) meet a stand-in
+        # `docker` on PATH; the bash `docker` function shadows it for bash.
+        self.fake = rs.fake_docker(self.fx.tmp)
+        self.addCleanup(rs.stop_review_servers, self.fx.home)
 
-    def set_container(self, mounts: list, env: list) -> None:
+    def set_container(self, mounts: list, env: list, labels: tuple = ()) -> None:
         with open(self.mounts_file, "w") as fh:
             fh.write("".join(m + "\n" for m in mounts))
         with open(self.env_file, "w") as fh:
             fh.write("".join(e + "\n" for e in env))
+        with open(self.labels_file, "w") as fh:
+            fh.write("".join(item + "\n" for item in labels))
+
+    def bash_env(self, exec_rc: int = 0) -> dict:
+        return {**self.fake, "HOME": self.fx.home, "LC_ALL": "C",
+                "GIT_CONFIG_NOSYSTEM": "1", "REPO": REPO, "LOG": self.log,
+                "MOUNTS_FILE": self.mounts_file, "ENV_FILE": self.env_file,
+                "LABELS_FILE": self.labels_file,
+                "EXEC_RC": str(exec_rc), "LAUNCH_RUNNER": _PTY_RUNNER,
+                "WARN_LOG": os.path.join(self.fx.tmp, "warned")}
 
     def bash(self, script: str, exec_rc: int = 0, python_guard: bool = False,
              record_warnings: bool = False) -> tuple:
@@ -365,11 +386,7 @@ class LauncherFunctions(Base):
             # notification: on a WSL host the real one would show a toast.
             prelude += ('protection::review_py() { python3 -I -c "$LAUNCH_RUNNER" '
                         '"$BOXA_DIR/scripts" "$WARN_LOG" "$@"; }\n')
-        env = {"PATH": os.environ["PATH"], "HOME": self.fx.home, "LC_ALL": "C",
-               "GIT_CONFIG_NOSYSTEM": "1", "REPO": REPO, "LOG": self.log,
-               "MOUNTS_FILE": self.mounts_file, "ENV_FILE": self.env_file,
-               "EXEC_RC": str(exec_rc), "LAUNCH_RUNNER": _PTY_RUNNER,
-               "WARN_LOG": os.path.join(self.fx.tmp, "warned")}
+        env = self.bash_env(exec_rc)
         proc = subprocess.run(["bash", "-c", prelude + script], env=env, capture_output=True,
                               text=True, timeout=120, stdin=subprocess.DEVNULL)
         calls = []
@@ -381,7 +398,8 @@ class LauncherFunctions(Base):
     def full_container(self) -> dict:
         result = launch.plan(self.fx.project, "wsl2", self.paths)
         self.set_container(mounts=[self.fx.project] + result["required_mounts"],
-                           env=["PATH=/usr/bin", result["required_env"]])
+                           env=["PATH=/usr/bin", result["required_env"]],
+                           labels=("com.example=1", result["required_label"]))
         return result
 
     def test_without_a_policy_file_the_launcher_is_unchanged(self):
@@ -393,11 +411,14 @@ class LauncherFunctions(Base):
             protection::container_complete boxa-proj || exit 11
             protection::refuse_unprotected_running boxa-proj "{self.fx.project}" || exit 12
             protection::after_start boxa-proj "{self.fx.project}" || exit 13
+            protection::ensure_server
             printf '%s\\n' "${{DOCKER_ARGS[@]}}"
         """, python_guard=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.splitlines(), ["-v", f"{self.fx.project}:{self.fx.project}"])
         self.assertEqual(calls, [], "no Python and no Docker call without a policy file")
+        self.assertFalse(os.path.exists(self.fake["FAKE_DOCKER_LOG"]))
+        self.assertEqual(rs.review_servers(self.fx.home), [])
         self.assertEqual(proc.stderr, "")
 
     def test_the_plan_mounts_are_added_in_one_place(self):
@@ -437,8 +458,8 @@ class LauncherFunctions(Base):
         positions = [flow.index(needle) for needle in order]
         self.assertEqual(positions, sorted(positions))
         ide = extract_function("attach_ide")
-        self.assertIn('protection::refuse_unprotected_running "$container" "$hostpath" || exit 1',
-                      ide)
+        self.assertIn('protection::refuse_unprotected_running "$container" "$hostpath" || exit 1\n'
+                      '    protection::ensure_server\n', ide)
 
     def test_a_refused_opt_in_stops_before_anything_starts(self):
         self.opt_in()
@@ -479,7 +500,17 @@ class LauncherFunctions(Base):
         self.assertIn("rc=0", proc.stdout, proc.stderr)
         # Without the marker the root phase would not pin: still incomplete.
         result = launch.plan(self.fx.project, "wsl2", self.paths)
-        self.set_container(mounts=[self.fx.project] + result["required_mounts"], env=[])
+        self.set_container(mounts=[self.fx.project] + result["required_mounts"], env=[],
+                           labels=(result["required_label"],))
+        proc, _ = self.bash(f"""
+            protection::refuse_unprotected_running boxa-proj "{self.fx.project}"
+            echo "rc=$?"
+        """)
+        self.assertIn("rc=1", proc.stdout)
+        # Without the label the review server would not see it and could
+        # end while it runs (issue 14): incomplete as well.
+        self.set_container(mounts=[self.fx.project] + result["required_mounts"],
+                           env=[result["required_env"]], labels=("boxa.git-protection=0",))
         proc, _ = self.bash(f"""
             protection::refuse_unprotected_running boxa-proj "{self.fx.project}"
             echo "rc=$?"
@@ -588,6 +619,155 @@ class LauncherFunctions(Base):
         with open(os.path.join(self.fx.tmp, "warned")) as fh:
             self.assertEqual(fh.read(), "DANGER: do NOT continue the rebase yet\n")
 
+    # --- the review server life cycle (issue 14) -----------------------------------
+
+    def server(self) -> dict:
+        from review.lifecycle import running_server
+        from review.store import Store
+        return running_server(Store(self.paths))
+
+    def test_the_first_protected_container_starts_the_server_from_a_terminal(self):
+        """`boxa` on a terminal: the server is started detached and lives
+        on after the launcher and its terminal are gone; it ends by itself
+        with the last protected Container."""
+        self.opt_in()
+        self.full_container()
+        rs.set_protected(self.fake, ["c0ffee"])
+        script = _BASH_PRELUDE + f"""
+            protection::after_start boxa-proj "{self.fx.project}"
+            echo "rc=$?"
+        """
+        env = self.bash_env()
+        pid, fd = pty.fork()
+        if pid == 0:  # pragma: no cover - child
+            os.execve("/bin/bash", ["bash", "-c", script], env)
+        chunks = []
+        while True:
+            ready, _, _ = select.select([fd], [], [], 60)
+            if not ready:
+                break
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        os.waitpid(pid, 0)
+        os.close(fd)  # the terminal is gone
+        text = b"".join(chunks).decode(errors="replace")
+        self.assertIn("rc=0", text)
+        self.assertIn("boxa: Review server started on http://127.0.0.1:", text)
+        info = self.server()
+        self.assertIsNotNone(info)
+        time.sleep(1.0)
+        self.assertEqual(rs.review_servers(self.fx.home), [info["pid"]],
+                         "the server did not outlive the launcher and its terminal")
+        rs.set_protected(self.fake, [])
+        deadline = time.monotonic() + 20
+        while rs.review_servers(self.fx.home) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(rs.review_servers(self.fx.home), [],
+                         "the server did not end with the last protected Container")
+
+    def test_a_t3_start_without_a_terminal_returns_while_the_server_runs(self):
+        """T3 reads the launcher's output from pipes: the server must not keep
+        them open, or T3 would wait for it."""
+        self.opt_in()
+        self.full_container()
+        rs.set_protected(self.fake, ["c0ffee"])
+        started = time.monotonic()
+        proc, _ = self.bash(f"""
+            MODE=t3-start
+            protection::after_start boxa-proj "{self.fx.project}"
+            echo "rc=$?"
+        """)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIn("rc=0", proc.stdout, proc.stderr)
+        self.assertIn("boxa: Review server started", proc.stdout)
+        info = self.server()
+        self.assertEqual(rs.review_servers(self.fx.home), [info["pid"]])
+        # The next start finds it running: silent, still one server.
+        proc, _ = self.bash(f"""
+            protection::after_start boxa-proj "{self.fx.project}"
+        """)
+        self.assertNotIn("Review server", proc.stdout + proc.stderr)
+        self.assertEqual(rs.review_servers(self.fx.home), [info["pid"]])
+
+    def test_an_attach_or_start_of_any_project_brings_a_missing_server_back(self):
+        """A protected Container runs, the server is gone (crash, WSL
+        restart): attaching to any Project, protected or not, starts it."""
+        self.opt_in()
+        other = os.path.join(self.fx.tmp, "unprotected")
+        os.mkdir(other)
+        rs.set_protected(self.fake, ["c0ffee"])
+        proc, _ = self.bash(extract_function("attach_to_container") + f"""
+            MODE=t3-start
+            attach_to_container boxa-unprotected "{other}"
+        """)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("boxa: Review server started", proc.stdout)
+        first = self.server()
+        os.kill(first["pid"], signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while self.server() is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc, _ = self.bash(f"""
+            protection::after_start boxa-unprotected "{other}"
+            echo "rc=$?"
+        """)
+        self.assertIn("rc=0", proc.stdout, proc.stderr)
+        self.assertIn("boxa: Review server started", proc.stdout)
+        self.assertNotEqual(self.server()["pid"], first["pid"])
+        self.assertEqual(len(rs.review_servers(self.fx.home)), 1)
+
+    def test_no_server_without_a_running_protected_container(self):
+        self.opt_in()
+        proc, _ = self.bash("""
+            protection::ensure_server
+            echo "rc=$?"
+        """)
+        self.assertIn("rc=0", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(rs.review_servers(self.fx.home), [])
+        with open(self.fake["FAKE_DOCKER_LOG"]) as fh:
+            self.assertEqual(fh.read(), "docker ps -q --filter label=boxa.git-protection=1\n")
+
+    def test_a_failed_server_start_does_not_block_the_container_start(self):
+        self.opt_in()
+        self.full_container()
+        rs.set_protected(self.fake, ["c0ffee"])
+        # A state directory the server refuses (a symlink).
+        real = os.path.join(self.fx.tmp, "elsewhere")
+        os.makedirs(real)
+        os.makedirs(os.path.dirname(self.paths.state_dir), exist_ok=True)
+        os.symlink(real, self.paths.state_dir)
+        proc, calls = self.bash(f"""
+            protection::after_start boxa-proj "{self.fx.project}"
+            echo "rc=$?"
+        """)
+        self.assertIn("rc=0", proc.stdout, proc.stderr)
+        self.assertIn("boxa: WARNING: the review server did not start (", proc.stderr)
+        self.assertIn("Proposed changes and rebase warnings are NOT delivered until it runs. "
+                      "Start it by hand: boxa review serve", proc.stderr)
+        self.assertTrue([c for c in calls if "boxa-review git status" in c],
+                        "the start did not go on after the failed server start")
+        self.assertEqual(rs.review_servers(self.fx.home), [])
+        # Even a failing helper process does not stop an attach under the
+        # launcher's `set -e`.
+        proc, _ = self.bash(extract_function("attach_to_container") + f"""
+            set -e
+            eval "orig_$(declare -f protection::review_py)"
+            protection::review_py() {{
+                [ "$1" = ensure-server ] && return 7
+                orig_protection::review_py "$@"
+            }}
+            MODE=t3-start
+            attach_to_container boxa-proj "{self.fx.project}"
+            echo "not reached: t3-start exits 0"
+        """)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 class EntrypointAndImage(unittest.TestCase):
     """The root-phase call in the entrypoint and what the image ships."""
@@ -672,6 +852,9 @@ class RealContainer(unittest.TestCase):
         self.addCleanup(env.stop)
         self.fx = gs.GitFixture()
         self.addCleanup(self.fx.cleanup)
+        # after_start against a real labelled container starts a real review
+        # server (issue 14); it must not outlive the fixture.
+        self.addCleanup(rs.stop_review_servers, self.fx.home)
         gitlayout.convert(self.fx.project)
         self.fx.start_review()
         self.plan = launch.plan(self.fx.project, "wsl2", self.fx.paths)

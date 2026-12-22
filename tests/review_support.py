@@ -149,6 +149,73 @@ class Fixture:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+# --- review server processes (issue 14) ------------------------------------
+
+_FAKE_DOCKER = """#!/bin/sh
+# Stand-in for the host engine of `review.lifecycle`: `docker ps` prints the
+# lines of $FAKE_DOCKER_PS (the running protected Containers), or fails when
+# that file says FAIL. Every call is logged.
+printf 'docker %s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+[ "$1" = ps ] || exit 0
+if grep -qx FAIL "$FAKE_DOCKER_PS" 2>/dev/null; then exit 1; fi
+cat "$FAKE_DOCKER_PS" 2>/dev/null
+exit 0
+"""
+
+
+def fake_docker(tmp: str) -> dict:
+    """A ``docker`` on PATH for Python processes, and the files that drive
+    it. Returns the environment entries to add."""
+    bindir = os.path.join(tmp, "fake-bin")
+    os.makedirs(bindir, exist_ok=True)
+    exe = os.path.join(bindir, "docker")
+    with open(exe, "w", encoding="utf-8") as fh:
+        fh.write(_FAKE_DOCKER)
+    os.chmod(exe, 0o755)
+    ps = os.path.join(tmp, "fake-docker-ps")
+    open(ps, "w").close()
+    return {"PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
+            "FAKE_DOCKER_PS": ps, "FAKE_DOCKER_LOG": os.path.join(tmp, "fake-docker.log")}
+
+
+def set_protected(env: dict, ids: list) -> None:
+    with open(env["FAKE_DOCKER_PS"], "w", encoding="utf-8") as fh:
+        fh.write("".join(i + "\n" for i in ids))
+
+
+def review_servers(home: str) -> list:
+    """PIDs of live ``boxa review serve`` processes whose HOME is ``home``."""
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as fh:
+                argv = fh.read().split(b"\0")
+            with open(f"/proc/{name}/environ", "rb") as fh:
+                environ = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if b"serve" in argv and any(b"review.cli" in a for a in argv) \
+                and f"HOME={home}".encode() in environ:
+            found.append(int(name))
+    return sorted(found)
+
+
+def stop_review_servers(home: str) -> None:
+    """Kill every review server a test started (cleanup)."""
+    import signal
+    import time
+    for pid in review_servers(home):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 10
+    while review_servers(home) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 # Referrer policies under which a real browser serializes the Origin of a
 # same-origin form POST as "null" (Fetch, "serializing a request origin").
 NULL_ORIGIN_POLICIES = {"no-referrer"}

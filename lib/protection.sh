@@ -7,6 +7,10 @@
 # Project's review outbox and the marker that makes the entrypoint root phase
 # pin the links. The profile mounts of issue 05 belong here as well.
 #
+# It also keeps `boxa review serve` running while a protected Container runs
+# (issue 14): protection::ensure_server starts it detached after a start or
+# an attach; the server ends by itself with the last protected Container.
+#
 # The opt-in is a `git-store` target for the Project in the host review
 # policy (~/.config/boxa/review/policy.json), which no Container can write.
 # Without a policy file nothing here runs: no Python, no Docker call, and the
@@ -21,6 +25,7 @@ PROTECTION_STATE=""           # off | on, for PROTECTION_PROJECT
 PROTECTION_DOCKER_ARGS=()
 PROTECTION_REQUIRED_MOUNTS=()
 PROTECTION_REQUIRED_ENV=""
+PROTECTION_REQUIRED_LABEL=""
 PROTECTION_UNPROTECTED=0
 
 protection::review_py() {
@@ -52,6 +57,7 @@ protection::plan() {
     PROTECTION_DOCKER_ARGS=()
     PROTECTION_REQUIRED_MOUNTS=()
     PROTECTION_REQUIRED_ENV=""
+    PROTECTION_REQUIRED_LABEL=""
     PROTECTION_UNPROTECTED=0
     [ -n "$project" ] || return 0
     protection::policy_exists || return 0
@@ -68,6 +74,7 @@ protection::plan() {
     mapfile -d '' -t PROTECTION_REQUIRED_MOUNTS \
         < <(jq -j '.required_mounts[] | (., "\u0000")' <<< "$json")
     PROTECTION_REQUIRED_ENV="$(jq -r '.required_env' <<< "$json")"
+    PROTECTION_REQUIRED_LABEL="$(jq -r '.required_label' <<< "$json")"
     PROTECTION_UNPROTECTED="$(jq -r '.unprotected | length' <<< "$json")"
     PROTECTION_STATE=on
 }
@@ -78,8 +85,9 @@ protection::append_docker_args() {
     DOCKER_ARGS+=("${PROTECTION_DOCKER_ARGS[@]}")
 }
 
-# 0 when the Container has every protection mount and the marker, or when
-# its Project needs none. Call protection::plan first.
+# 0 when the Container has every protection mount, the marker and the label
+# the review server looks for, or when its Project needs none. Call
+# protection::plan first.
 protection::container_complete() {
     local name="$1" dest
     local -A have=()
@@ -91,7 +99,20 @@ protection::container_complete() {
         [ -n "${have[$dest]:-}" ] || return 1
     done
     docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
-        | grep -qxF "$PROTECTION_REQUIRED_ENV"
+        | grep -qxF "$PROTECTION_REQUIRED_ENV" || return 1
+    docker inspect -f '{{range $k, $v := .Config.Labels}}{{$k}}={{$v}}{{println}}{{end}}' \
+        "$name" 2>/dev/null | grep -qxF "$PROTECTION_REQUIRED_LABEL"
+}
+
+# After a Container started or was attached: start `boxa review serve`
+# detached when a protected Container runs and no server does (issue 14).
+# Called for every Project, so the next launcher run after a crash or a WSL
+# restart brings the server back. Never fails the start; a failed server
+# start is reported with the command to start it by hand. No-op without a
+# review policy.
+protection::ensure_server() {
+    protection::policy_exists || return 0
+    protection::review_py ensure-server || true
 }
 
 # Attaching to a running Container. One without the protection mounts is
@@ -107,16 +128,21 @@ protection::refuse_unprotected_running() {
     return 1
 }
 
-# Right after a protected Container started: warn about rebase state and
-# report whether the protection is in effect for the agent. Returns 1 when
-# the image has the protection but the agent's view is not protected.
+# Right after a Container started: make sure the review server runs, then,
+# for a protected Container, warn about rebase state and report whether the
+# protection is in effect for the agent. Returns 1 when the image has the
+# protection but the agent's view is not protected.
 protection::after_start() {
     local name="$1" project="${2:-}" out rc=0
     [ -n "$project" ] || return 0
     protection::plan "$project" || return 1
-    [ "$PROTECTION_STATE" = on ] || return 0
+    if [ "$PROTECTION_STATE" != on ]; then
+        protection::ensure_server
+        return 0
+    fi
     # The rebase check of issue 12. It reports and never blocks the start.
     protection::review_py rebase-warning "$project" || true
+    protection::ensure_server
     out="$(docker exec -u node -w "$project" "$name" sh -c \
         'command -v boxa-review >/dev/null 2>&1 || exit 127; exec boxa-review git status' 2>&1)" \
         || rc=$?

@@ -6,8 +6,9 @@
 > Shared checkout's Git directory, kind `git-store` (issue 04, see
 > [protected-git.md](protected-git.md)). Only the Container of a Project
 > whose policy entry has a `git-store` target mounts its review outbox
-> (issue 13), and nothing runs until you start it. Profile files come in
-> later issues.
+> (issue 13). The launcher starts `boxa review serve` while such a
+> Container runs (issue 14, see [When the server runs](#when-the-server-runs)).
+> Profile files come in later issues.
 
 An agent in a **Container** proposes a change to a target the host policy
 names. The host notifies you. You open a local diff in a browser session
@@ -19,7 +20,10 @@ version shown. Nothing changes until you approve. T3 is not involved.
 On the host:
 
 ```
-boxa review serve [--port N] [--no-notify]   run the review service (foreground)
+boxa review serve [--port N] [--no-notify] [--until-idle]
+                                             run the review service (foreground)
+boxa review status                           does the server run, how many protected
+                                             Containers run, how many proposals wait
 boxa review list                             list pending proposals
 boxa review open [PROPOSAL_ID]               authorize a fresh browser session and open it
 boxa review channel PROJECT_PATH             create and print a Project's outbox directory
@@ -43,6 +47,43 @@ a reason. A named safe Git operation is `applied` at once or `refused`. A
 refusal of a Git proposal or operation carries a `detail` text that explains
 it. A request that is `stale-base` was made against a version that is
 no longer active; the agent must look again and resubmit.
+
+## When the server runs
+
+The launcher (`boxa`, T3 included) starts `boxa review serve --until-idle`
+in the background when a Container starts or is attached, a protected
+Container runs and no server runs yet. A protected Container is one the
+launcher created with the label `boxa.git-protection=1` (a Project with a
+`git-store` target). The label is set on the host engine at creation; a
+Container cannot change it. There is no systemd service.
+
+- The server runs detached from the launcher: in its own session, without
+  a terminal, with its output in `~/.local/state/boxa/review/server.log`
+  (the previous run's log is kept as `server.log.1`). Closing the terminal
+  or T3 does not end it.
+- Exactly one server runs per state directory. The running server holds
+  `server.lock`; starting and ending take `lifecycle.lock`, so two
+  launchers at the same moment start one server, and a lock file or
+  `server.json` left by a crashed server does not count.
+- Every 5 seconds the server asks the host engine for running Containers
+  with that label (`docker ps`). When none runs any more, it ends by
+  itself. This also covers a Container ended by `docker stop`, a crash or
+  a WSL shutdown, not only `boxa stop`. When `docker ps` fails three times
+  in a row the server ends as well. Pending proposals stay and the next
+  server announces them again.
+- After a WSL restart or a server crash while a protected Container still
+  runs, **no proposal and no rebase warning is delivered until the next
+  launcher run**: the next `boxa` start or attach of any Project starts the
+  server again. T3 runs the launcher only to start a stopped Container, so
+  opening an already running Container in T3 does not. `boxa review status`
+  shows the missing server and exits with 1; start it by hand with
+  `boxa review serve`.
+- A failed start never stops the Container. The launcher prints that
+  proposed changes and rebase warnings are not delivered and names
+  `boxa review serve`.
+- A server you start by hand with `boxa review serve` runs in the
+  foreground until you stop it; it does not end with the last Container.
+- Without a policy file the launcher starts no process for this.
 
 ## Policy
 
@@ -87,7 +128,7 @@ writable, never a symlink:
 | Path | Content | Visible to a Container |
 | --- | --- | --- |
 | `~/.config/boxa/review/policy.json` | policy | no |
-| `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets | no |
+| `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets, server lock and log | no |
 | `~/.local/state/boxa/review-inbox/<channel>/` | one Project's outbox and status files | yes, that Project's only (mounted for a Project with a `git-store` target) |
 
 The channel name is derived from the Project key. The host takes the Project
@@ -118,7 +159,9 @@ agent's note or a credential.
 - **WSL2**: a Windows toast. A click opens the diff URL in the Windows
   default browser. If that browser has no live review session, the page says
   to run `boxa review open`. When `powershell.exe` is not on `PATH`, as in
-  a service environment, Boxa uses its System32 location under `/mnt/c`.
+  T3 or the server the launcher starts, Boxa asks `wslpath` for the
+  System32 location of PowerShell, so an automount root other than `/mnt/`
+  works.
 - **Linux**: `notify-send` with a default action. A click runs
   `boxa review open <id>`, which authorizes a fresh session and opens the
   diff.
@@ -147,7 +190,11 @@ starts without a terminal (T3); on a terminal it prints the `DANGER` block.
 
 **Not verified:** WSL mirrored mode, native Linux with `notify-send`, macOS,
 a real boxa Container with a mounted outbox, the start warning on a real
-desktop, and `boxa review serve` started as a service.
+desktop, the server started by the launcher on a host (from `boxa` and from
+T3, racing launchers, a crash, the end with the last Container), and
+`wslpath` with a changed automount root on a real WSL. These are tested in
+a Container only, with real processes and a stand-in for the host engine
+and for `wslpath`.
 
 ## The browser session
 
@@ -237,6 +284,5 @@ approve.
   [protected-git.md](protected-git.md#turning-it-on-for-a-project)). A
   Project with only `file` targets gets no outbox. A real Container started
   this way has no host evidence yet.
-- `boxa review serve` does not start automatically.
 - Kinds `file` and `git-store`. Profile files and scope fan-out are later
   issues of ADR 0040.

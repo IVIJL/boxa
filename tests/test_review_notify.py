@@ -34,6 +34,7 @@ import sys
 import threading
 import unittest
 import warnings
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -354,24 +355,49 @@ class BackendMissing(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("boxa review list", lines[0])
 
-    def test_powershell_found_without_windows_path(self):
+    def test_powershell_comes_from_wslpath_with_another_automount_root(self):
+        """Issue 14: no Windows directory on PATH (T3, the launched server)
+        and an automount root other than /mnt: the path comes from
+        `wslpath`. The real `wslpath` cannot exist here; this stand-in
+        translates like one with `root = <tmp>/win/` in /etc/wsl.conf."""
+        import shutil
         import tempfile
         tmp = tempfile.mkdtemp(prefix="boxa-review-ps-")
-        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
-        fake = os.path.join(tmp, "powershell.exe")
-        with open(fake, "w", encoding="utf-8") as fh:
-            fh.write("#!/bin/sh\nexit 0\n")
-        os.chmod(fake, 0o755)
-        old_path = os.environ.get("PATH", "")
-        old_fallbacks = review_platform._POWERSHELL_FALLBACKS
-        os.environ["PATH"] = os.path.join(tmp, "empty")
-        self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
-        self.addCleanup(lambda: setattr(review_platform, "_POWERSHELL_FALLBACKS", old_fallbacks))
-        review_platform._POWERSHELL_FALLBACKS = (os.path.join(tmp, "missing.exe"),)
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        root = os.path.join(tmp, "win")
+        ps_dir = os.path.join(root, "c", "Windows", "System32", "WindowsPowerShell", "v1.0")
+        os.makedirs(ps_dir)
+        record = os.path.join(tmp, "ran")
+        fake_ps = os.path.join(ps_dir, "powershell.exe")
+        with open(fake_ps, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\nprintf '%s\\n' \"$BOXA_TOAST_TITLE\" >> '{record}'\nexit 0\n")
+        os.chmod(fake_ps, 0o755)
+        wslpath = os.path.join(bindir, "wslpath")
+        with open(wslpath, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n"
+                     "[ \"$1\" = -u ] || exit 1\n"
+                     f"p=$(printf '%s' \"$2\" | {shutil.which('tr')} '\\\\' /)\n"
+                     "case \"$p\" in\n"
+                     f"  [Cc]:/*) printf '%s\\n' '{root}/c/'\"${{p#?:/}}\" ;;\n"
+                     "  *) exit 1 ;;\n"
+                     "esac\n")
+        os.chmod(wslpath, 0o755)
+        env = mock.patch.dict(os.environ, {"PATH": bindir})
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(review_platform._powershell(), fake_ps)
+        # The danger notification reaches PowerShell through that path.
+        with mock.patch.object(review_platform, "_is_wsl", return_value=True):
+            self.assertTrue(review_platform.RealPlatform(["true"]).warn("DANGER title", "body"))
+        with open(record, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "DANGER title\n")
+        # Without wslpath there is no guess at /mnt/c.
+        os.unlink(wslpath)
         self.assertIsNone(review_platform._powershell())
-        review_platform._POWERSHELL_FALLBACKS = (os.path.join(tmp, "missing.exe"), fake)
-        self.assertEqual(review_platform._powershell(), fake)
-
+        with open(review_platform.__file__, encoding="utf-8") as fh:
+            self.assertNotIn("/mnt/c", fh.read())
 
 if __name__ == "__main__":
     unittest.main()

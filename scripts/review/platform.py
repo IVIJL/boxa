@@ -111,21 +111,33 @@ _OPEN_PS = "Start-Process -FilePath $env:BOXA_REVIEW_URL"
 
 
 # A service or T3 environment under WSL often has no Windows directory on
-# PATH. These fixed locations keep notifications and the browser launch
-# working there.
-_POWERSHELL_FALLBACKS = (
-    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-    "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
-)
+# PATH. Then the Windows location of PowerShell is translated by `wslpath`,
+# which knows the automount root (`/mnt/` unless /etc/wsl.conf changes it),
+# so notifications and the browser launch keep working there.
+_POWERSHELL_WINDOWS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def _wsl_path(windows_path: str) -> Optional[str]:
+    """The WSL path of a Windows path, from `wslpath -u`; None without it."""
+    exe = shutil.which("wslpath")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run([exe, "-u", windows_path], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    path = proc.stdout.strip()
+    return path if proc.returncode == 0 and path.startswith("/") else None
 
 
 def _powershell() -> Optional[str]:
     exe = shutil.which("powershell.exe")
     if exe:
         return exe
-    for candidate in _POWERSHELL_FALLBACKS:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+    candidate = _wsl_path(_POWERSHELL_WINDOWS)
+    if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
     return None
 
 
