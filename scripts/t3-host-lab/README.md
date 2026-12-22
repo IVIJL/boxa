@@ -131,7 +131,9 @@ The single-model web composer uses
 Full access for a verified Boxa provider. HOST starts Supervised unless
 the owner opts into Auto for single-agent web sends in local Lab Projects.
 Use `desktop.json` next to `preferences.json` to select `hostComposerMode`
-(`approval-required` or `auto`) and `windowsBrowser` (`system` or `chrome-app`).
+(`approval-required` or `auto`). Set `windowsBrowser` or `linuxBrowser` with
+`boxa t3 install --lab --browser chrome-app` or `--browser system`.
+See [Desktop launchers](../../docs/t3.md#desktop-launchers) for pinning and Linux desktop icons.
 Changing the provider or reloading the page rechecks the default. Under
 the Auto default, a manual Supervised selection persists for that thread
 and provider across page navigation in the same tab, storage permitting.

@@ -54,11 +54,62 @@ class Lab(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preferences.load()
 
+    def test_browser_install_and_update_keep_owner_choices(self):
+        file = self.home / "desktop.json"
+        probe = Mock(return_value=True)
+        preferences.select_browser("windowsBrowser", "auto", probe)
+        self.assertEqual(preferences.desktop()["windowsBrowser"], "chrome-app")
+        self.assertFalse(preferences.desktop()["offerHost"])
+        self.assertEqual(preferences.desktop()["hostComposerMode"], "approval-required")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        file.write_text('{"hostComposerMode":"auto","windowsBrowser":"system"}')
+        before = file.read_bytes()
+        preferences.select_browser("windowsBrowser", "auto", probe)
+        preferences.desktop(install=True)
+        self.assertEqual(file.read_bytes(), before)
+        probe.assert_called_once()
+        preferences.select_browser("linuxBrowser", "chrome-app", probe)
+        self.assertEqual(preferences.desktop()["hostComposerMode"], "auto")
+        self.assertEqual(preferences.desktop()["windowsBrowser"], "system")
+        self.assertEqual(preferences.desktop()["linuxBrowser"], "chrome-app")
+        self.assertNotIn("linuxBrowser", preferences.load())
+
+    def test_missing_browser_and_legacy_install(self):
+        file = self.home / "desktop.json"
+        preferences.select_browser("linuxBrowser", "auto", lambda:False)
+        self.assertEqual(preferences.desktop()["linuxBrowser"], "system")
+        with self.assertRaises(RuntimeError):
+            preferences.select_browser("linuxBrowser", "chrome-app", lambda:False)
+        file.unlink()
+        preferences.load(install=True)
+        preferences.select_browser("windowsBrowser", "auto", lambda:True)
+        self.assertEqual(preferences.desktop()["windowsBrowser"], "system")
+
+    def test_linux_app_uses_private_profile_and_redirect(self):
+        preferences.select_browser("linuxBrowser", "chrome-app", lambda:True)
+        url = "http://127.0.0.1:39831/#launch=" + t3_web.ticket(b"test")
+        with patch.object(t3, "is_wsl", return_value=False), patch.object(launch, "LAB", self.home), \
+                patch.object(t3, "redirect_dir", return_value=self.home), \
+                patch.object(launch, "linux_chrome", return_value=Path("/usr/bin/chromium")), \
+                patch.object(launch.sp, "Popen") as process:
+            self.assertTrue(launch.open_picker(url))
+            args = process.call_args.args[0]
+            self.assertIn("--class=boxa-t3-lab", args)
+            self.assertIn("--user-data-dir=" + str(self.home/"chromium"), args)
+            link = self.home/"open-lab.html"
+            self.assertIn("--app=" + link.as_uri(), args)
+            self.assertIn(url, link.read_text())
+            self.assertEqual(link.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("#launch", str(process.call_args))
+            self.assertNotIn("--remote-debugging", str(process.call_args))
+            with self.assertRaises(ValueError):
+                launch.open_picker("http://example.invalid/")
+
     def test_private_host_and_browser_preferences(self):
         self.assertEqual(preferences.load()["hostRuntimeMode"], "approval-required")
         desktop = preferences.FILE.with_name("desktop.json")
         self.assertEqual(preferences.desktop()["windowsBrowser"], "system")
-        for bad in [{"hostComposerMode":"auto-accept-edits"},{"windowsBrowser":"custom.exe"}]:
+        for bad in [{"hostComposerMode":"auto-accept-edits"},{"windowsBrowser":"custom.exe"},{"linuxBrowser":"custom"}]:
             desktop.write_text(json.dumps(bad))
             with self.assertRaises(ValueError):
                 preferences.desktop()

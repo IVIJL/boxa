@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 FILE = Path.home() / ".local/state/boxa/t3-host-lab/preferences.json"
@@ -40,13 +41,39 @@ def _read(file,defaults,install):
     return {**defaults, **data}
 
 
+BROWSERS = ("system", "chrome-app")
+DESKTOP_DEFAULTS = {"hostComposerMode":"approval-required", "windowsBrowser":"system", "linuxBrowser":"system"}
+
+
+def select_browser(key, choice, available):
+    """Only a shortcut install may seed a new desktop or change an explicit choice."""
+    file = FILE.with_name("desktop.json")
+    current = desktop()
+    if choice == "auto" and (file.exists() or FILE.exists()):
+        return
+    if choice != "system":
+        if available():
+            choice = "chrome-app"
+        elif choice == "chrome-app":
+            raise RuntimeError("Chrome app mode is unavailable. Install Chrome or choose --browser system.")
+        else:
+            choice = "system"
+    if file.exists() and current[key] == choice:
+        return
+    options = {name:current[name] for name in DESKTOP_DEFAULTS}
+    options[key] = choice
+    with tempfile.NamedTemporaryFile(mode="w", dir=file.parent, delete=False) as out:
+        json.dump(options, out, indent=2)
+        out.write("\n")
+    Path(out.name).replace(file)
+
+
 def desktop(*, install=False):
     """The web composer may opt into Auto. Never change server or import policy."""
     config = load(install=install)
-    options = _read(FILE.with_name("desktop.json"),
-                    {"hostComposerMode":"approval-required", "windowsBrowser":"system"},install)
+    options = _read(FILE.with_name("desktop.json"), DESKTOP_DEFAULTS, install)
     if (options["hostComposerMode"] not in ("approval-required","auto")
-            or options["windowsBrowser"] not in ("system","chrome-app")):
+            or options["windowsBrowser"] not in BROWSERS or options["linuxBrowser"] not in BROWSERS):
         raise ValueError("Invalid Lab desktop mode or browser")
     return {**config, **options}
 

@@ -2,12 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess as sp
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -154,20 +154,70 @@ docker() { echo "$remaining_names"; return "$docker_status"; }
             entry = Path(tmp) / "applications/boxa-t3-lab.desktop"
             self.assertIn('Exec="/bin/boxa" t3 --lab', entry.read_text())
             self.assertFalse((entry.parent / "boxa-t3.desktop").exists())
-        with patch.dict(os.environ, {"WSL_DISTRO_NAME": "Lab"}), \
+            self.assertIn("icon-192x192.png", entry.read_text())
+            self.assertIn("StartupWMClass=boxa-t3-lab", entry.read_text())
+
+    def test_lab_windows_data(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"WSL_DISTRO_NAME": "Lab"}), \
                 patch.object(shutil, "which", return_value="powershell.exe"), \
+                patch.object(installer, "lab_dir", return_value=Path(tmp)), \
                 patch.object(sp, "run", return_value=sp.CompletedProcess([],0,stdout=b"")) as run:
-            installer.windows(Path("/bin/boxa"), lab=True)
-            data = json.loads(run.call_args.kwargs["input"])
-            self.assertTrue(data["lab"])
-            self.assertTrue(data["arguments"].endswith("--exec /bin/boxa t3 --lab"))
+            client = Path(tmp) / ("runtime-" + installer.t3.VERSION) / "client"
+            client.mkdir(parents=True)
+            for name in ("favicon-16x16", "favicon-32x32", "icon-192x192"):
+                (client / (name + ".png")).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+            for mode in ("chrome-app", "system"):
+                (Path(tmp) / "desktop.json").write_text(json.dumps({"windowsBrowser":mode}))
+                installer.windows(Path("/bin/boxa"), lab=True)
+                data = json.loads(run.call_args.kwargs["input"])
+                self.assertTrue(data["lab"])
+                self.assertEqual(data["chrome"], mode == "chrome-app")
+                self.assertTrue(data["icon"].startswith("AAABAAMA"))
+                self.assertNotIn(data["icon"], run.call_args.args[0][-1])
+                self.assertTrue(data["arguments"].endswith("--exec /bin/boxa t3 --lab"))
+
+    def test_lab_linux_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_DATA_HOME":tmp}):
+            home = Path(tmp)
+            desktop = home / "My Desktop"
+            desktop.mkdir()
+            command = Path("/opt/Boxa folder/bin/boxa")
+            with patch.object(installer, "desktop_directory", return_value=desktop):
+                installer.linux(command, lab=True, desktop=True)
+                entry = desktop / "boxa-t3-lab.desktop"
+                self.assertEqual(entry.read_bytes(), (home / "applications" / entry.name).read_bytes())
+                self.assertTrue(os.access(entry, os.X_OK))
+                if shutil.which("desktop-file-validate"):
+                    sp.run(["desktop-file-validate", entry], check=True)
+                before = entry.stat().st_mtime_ns
+                installer.linux(command, lab=True, desktop=True)
+                self.assertEqual(before, entry.stat().st_mtime_ns)
+                installer.linux(command, lab=True, remove=True)
+                self.assertFalse(entry.exists())
+                entry.write_text("custom")
+                installer.linux(command, lab=True, remove=True)
+                self.assertEqual(entry.read_text(), "custom")
+                with self.assertRaises(RuntimeError):
+                    installer.linux(command, lab=True, desktop=True)
+
+    def test_lab_no_shortcut_repair_does_not_set_browser(self):
+        with patch.object(os, "geteuid", return_value=1000), patch.object(shutil, "which", return_value="/bin"), \
+                patch.object(sp, "run") as prepare, patch.object(installer, "launcher") as launcher, \
+                patch.object(installer.t3, "is_wsl", return_value=False), patch.object(installer, "linux") as linux:
+            installer.install(["--lab","--no-shortcut"])
+            self.assertEqual(prepare.call_args.args[0][-1],"--prepare")
+            launcher.assert_not_called()
+            for flags,mode in [([], "auto"), (["--browser","system"], "system")]:
+                installer.install(["--lab","--desktop", *flags])
+                self.assertEqual(prepare.call_args.args[0][-3:],["--prepare","--browser",mode])
+                self.assertEqual(linux.call_args.kwargs, {"lab":True,"desktop":True})
 
     def test_desktop_browser_selection(self):
         for wsl, binary in ((True, "powershell.exe"), (True, "wslview"),
                             (False, "xdg-open"), (False, "gio")):
             with tempfile.TemporaryDirectory() as tmp, patch.object(installer.t3,"redirect_dir",return_value=Path(tmp)), \
                     self.subTest(binary=binary), patch.object(installer.t3, "is_wsl", return_value=wsl), \
-                    patch.object(shutil, "which", side_effect=lambda exe: exe == binary), \
+                    patch.object(shutil, "which", side_effect=lambda exe, name=binary: exe == name), \
                     patch.object(sp, "run", return_value=sp.CompletedProcess([], 0)) as run:
                 self.assertTrue(installer.t3.open_url("http://127.0.0.1:39730/#launch=example"))
                 self.assertEqual(run.call_args.args[0][0], binary)

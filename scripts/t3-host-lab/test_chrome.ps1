@@ -10,7 +10,7 @@ if ($source.Contains('Start-Process') -or !$source.Contains('$local = $testDir')
 function Test-BoxaChromeCommand {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, $ErrorAction)
     $line = $ArgumentList -join ' '
-    if ($line.Contains('launch=') -or !$line.Contains('--user-data-dir="' + $WorkingDirectory + '\Chrome"') -or
+    if ($line.Contains('launch=') -or $line.Contains('--remote-debugging') -or !$line.Contains('--user-data-dir="' + $WorkingDirectory + '\Chrome"') -or
         $WindowStyle -ne 'Normal' -or !(Test-Path -LiteralPath $FilePath) -or !$ArgumentList[-1].StartsWith('--app=file:///')) {
         throw 'Invalid Chrome command.'
     }
@@ -40,7 +40,23 @@ try {
         & $run
     }
     if ($script:launches -ne 2) { throw 'Expected first launch and replacement.' }
-    Write-Output 'Private Chrome handoff and replacement OK'
+    # Check Windows Shell's saved app identity, including switching back to the system browser.
+    $helper = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-lab.ps1') -Raw
+    . ([ScriptBlock]::Create($helper))
+    $id = Get-BoxaChromeAppId 'C:\Users\Example\AppData\Local\Boxa\T3Lab'
+    if ($id -cne 'Chrome._/C:/Usersn-lab.html.Chrome.Default') { throw 'Incorrect Chrome app identity.' }
+    $linkPath = Join-Path $testDir 'Boxa T3 Lab.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($linkPath)
+    $link.TargetPath = Join-Path $fixture 'chrome.exe'
+    $link.Save()
+    $folder = (New-Object -ComObject Shell.Application).Namespace($testDir)
+    foreach ($value in @($id,'')) {
+        [BoxaT3AppId]::Set($linkPath, $value)
+        $saved = $folder.ParseName('Boxa T3 Lab.lnk').ExtendedProperty('System.AppUserModel.ID')
+        if ([string]$saved -cne $value) { throw 'Unexpected saved AppUserModelID.' }
+    }
+    Write-Output 'Private Chrome handoff, replacement and app identity OK'
 } finally {
     $target = (Resolve-Path -LiteralPath $testDir).ProviderPath
     if ($target -ne $testDir -or [IO.Path]::GetDirectoryName($target) -ne $temp.TrimEnd('\')) {

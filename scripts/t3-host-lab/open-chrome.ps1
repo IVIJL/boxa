@@ -1,10 +1,6 @@
 # Called by the WSL Lab launcher. Never put a pairing fragment in a process
 # argument, shortcut, or profile path. Boxa issues a single-use two-minute URL.
 $ErrorActionPreference = 'Stop'
-$url = [Console]::In.ReadToEnd()
-if ($url -cnotmatch '\Ahttp://127\.0\.0\.1:39831/#launch=[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}\z') {
-    throw 'Invalid Boxa launch URL.'
-}
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 $roots = @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86'), $local)
 $chrome = $null
@@ -12,6 +8,14 @@ foreach ($root in $roots) {
     if (!$root) { continue }
     $candidate = Join-Path $root 'Google\Chrome\Application\chrome.exe'
     if ([IO.File]::Exists($candidate)) { $chrome = $candidate; break }
+}
+if ($probeBoxaChrome) {
+    if ($chrome) { Write-Output 'available' }
+    return
+}
+$url = [Console]::In.ReadToEnd()
+if ($url -cnotmatch '\Ahttp://127\.0\.0\.1:39831/#launch=[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}\z') {
+    throw 'Invalid Boxa launch URL.'
 }
 if (!$chrome) { throw 'Google Chrome is unavailable.' }
 
@@ -54,5 +58,5 @@ if ([IO.File]::Exists($start)) {
     [IO.File]::Move($tmp, $start)
 }
 $app = [Uri]::new($start).AbsoluteUri
-$argsForChrome = @('--no-first-run','--no-default-browser-check',('--user-data-dir="' + $profile + '"'),('--app=' + $app))
+$argsForChrome = @('--no-first-run','--no-default-browser-check','--profile-directory=Default',('--user-data-dir="' + $profile + '"'),('--app=' + $app))
 Start-Process -FilePath $chrome -ArgumentList $argsForChrome -WorkingDirectory $dir -WindowStyle Normal -ErrorAction Stop

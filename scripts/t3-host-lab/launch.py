@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -179,11 +180,33 @@ def start(binary):
     raise RuntimeError(f"T3 lab did not start. Private log in {LAB}/server.log")
 
 
+def windows_chrome():
+    shell = shutil.which("powershell.exe")
+    if not shell:
+        return False
+    script = "$probeBoxaChrome = $true\n" + (HERE / "open-chrome.ps1").read_text(encoding="ascii")
+    probe = sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                   stdin=sp.DEVNULL, capture_output=True, timeout=15, check=False)
+    return probe.returncode == 0 and probe.stdout.strip() == b"available"
+
+
+def linux_chrome():
+    # Do not resolve a browser from the Project directory or an arbitrary preference.
+    for name in ("google-chrome-stable", "google-chrome", "chromium"):
+        path = Path("/usr/bin") / name
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    return None
+
+
 def open_picker(url):
-    if t3.is_wsl() and preferences.desktop()["windowsBrowser"] == "chrome-app":
-        import re
-        if not re.fullmatch(r"http://127[.]0[.]0[.]1:39831/#launch=[0-9]{10}[.][a-f0-9]{32}[.][a-f0-9]{64}",url):
-            raise ValueError("Invalid Lab launch URL")
+    windows = t3.is_wsl()
+    key = "windowsBrowser" if windows else "linuxBrowser"
+    if preferences.desktop()[key] == "system":
+        return t3.open_url(url,lab=True)
+    if not re.fullmatch(r"http://127[.]0[.]0[.]1:39831/#launch=[0-9]{10}[.][a-f0-9]{32}[.][a-f0-9]{64}",url):
+        raise ValueError("Invalid Lab launch URL")
+    if windows:
         shell = shutil.which("powershell.exe")
         if not shell:
             raise RuntimeError("Chrome app mode requires Windows PowerShell via WSL interop.")
@@ -193,7 +216,18 @@ def open_picker(url):
         if result.returncode:
             raise RuntimeError("Chrome app launch failed. Check Chrome or set windowsBrowser to system.")
         return True
-    return t3.open_url(url,lab=True)
+    binary = linux_chrome()
+    if not binary:
+        raise RuntimeError("Chrome or Chromium is missing. Run boxa t3 install --lab --browser system.")
+    profile = LAB / "chromium"
+    if profile.resolve() != profile:
+        raise RuntimeError("Refusing redirected Lab profile.")
+    profile.mkdir(mode=0o700, exist_ok=True)
+    redirect = t3.private_redirect(url, t3.redirect_dir() / "open-lab.html")
+    sp.Popen([binary, "--class=boxa-t3-lab", "--no-first-run", "--no-default-browser-check",
+              "--user-data-dir=" + str(profile), "--app=" + redirect], cwd=LAB,
+             stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+    return True
 
 
 def stop():
@@ -255,7 +289,10 @@ def main():
     modes.add_argument("--prepare", action="store_true", help="verify prerequisites and prepare the private runtime")
     modes.add_argument("--check-install", action="store_true", help="check the Lab installation without writing")
     modes.add_argument("--pair", action="store_true", help="private short-lived link")
+    parser.add_argument("--browser", choices=("auto", *preferences.BROWSERS))
     args = parser.parse_args()
+    if args.browser and not args.prepare:
+        parser.error("--browser requires --prepare")
     if os.geteuid() == 0 or Path("/etc/boxa/identity.json").exists():
         raise RuntimeError("Run Boxa T3 Lab as your normal user on the host.")
     os.umask(0o077)
@@ -272,6 +309,11 @@ def main():
             return
         routing.node()
         if args.prepare:
+            if args.browser:
+                if t3.is_wsl():
+                    preferences.select_browser("windowsBrowser", args.browser, windows_chrome)
+                else:
+                    preferences.select_browser("linuxBrowser", args.browser, linux_chrome)
             private_runtime()
             return
         import picker

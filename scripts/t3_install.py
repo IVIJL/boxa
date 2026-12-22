@@ -1,16 +1,18 @@
 """Install the per-user Boxa T3 launcher and prepare the local web runtime."""
 
 import argparse
+import base64
 import json
 import os
-from pathlib import Path
 import pwd
 import re
 import shutil
 import stat
+import struct
 import subprocess as sp
 import sys
 import tempfile
+from pathlib import Path
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,12 +37,34 @@ if ($cfg.lab) {
     $name = 'Boxa T3 Lab.lnk'
     $tag = 'Boxa T3 Lab - managed by boxa t3 install --lab'
 }
+$appId = ''
+if ($cfg.lab -and !$cfg.remove) {
+    $icon = Install-BoxaLabIcon ([Environment]::GetFolderPath('LocalApplicationData')) $cfg.icon
+    if ($cfg.chrome) { $appId = Get-BoxaChromeAppId ([IO.Path]::GetDirectoryName($icon)) }
+    $explorer = New-Object -ComObject Shell.Application
+}
 $installed = 0
 foreach ($kind in @('Programs','DesktopDirectory')) {
     $dir = if ($cfg.remove) { [Environment]::GetFolderPath($kind) } else { [Environment]::GetFolderPath($kind, 'Create') }
     if (!$dir) { throw "Missing Windows folder $kind" }
     $path = Join-Path $dir $name
     $existing = Test-Path -LiteralPath $path
+    # An earlier hand-installed Lab may already use the shorter name.
+    # Never adopt or rewrite it, or confuse it with the --web launcher.
+    if (!$existing -and $cfg.lab -and !$cfg.remove -and $cfg.chrome) {
+        $other = Join-Path $dir 'Boxa T3.lnk'
+        if ((Test-Path -LiteralPath $other -PathType Leaf) -and
+            !((Get-Item -LiteralPath $other -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $prior = $shell.CreateShortcut($other)
+            if ($prior.TargetPath -eq $exe -and $prior.Arguments -ceq $cfg.arguments -and
+                $prior.IconLocation -eq "$icon,0" -and
+                $explorer.Namespace($dir).ParseName('Boxa T3.lnk').ExtendedProperty('System.AppUserModel.ID') -ceq $appId) {
+                Write-Output "Ready $other"
+                $installed++
+                continue
+            }
+        }
+    }
     if ($existing -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         Write-Output "Skipped linked path $path"
         continue
@@ -54,7 +78,12 @@ foreach ($kind in @('Programs','DesktopDirectory')) {
         continue
     }
     if ($existing) {
-        if ($link.TargetPath -eq $exe -and $link.Arguments -ceq $cfg.arguments) {
+        $same = $link.TargetPath -eq $exe -and $link.Arguments -ceq $cfg.arguments
+        if ($same -and $cfg.lab -and $link.Description -eq $tag) {
+            $currentId = $explorer.Namespace($dir).ParseName($name).ExtendedProperty('System.AppUserModel.ID')
+            $same = $link.IconLocation -eq "$icon,0" -and [string]$currentId -ceq $appId
+        }
+        if ($same) {
             Write-Output "Ready $path"
             $installed++
             continue
@@ -69,9 +98,16 @@ foreach ($kind in @('Programs','DesktopDirectory')) {
     $link.Description = $tag
     $link.WorkingDirectory = $system
     $link.WindowStyle = 7
+    if ($cfg.lab) { $link.IconLocation = "$icon,0" }
     $link.Save()
+    if ($cfg.lab) {
+        [BoxaT3AppId]::Set($path,$appId)
+        $savedId = $explorer.Namespace($dir).ParseName($name).ExtendedProperty('System.AppUserModel.ID')
+        if ([string]$savedId -cne $appId) { throw 'Failed to verify Lab identity.' }
+    }
     $saved = $shell.CreateShortcut($path)
-    if ($saved.TargetPath -ne $exe -or $saved.Arguments -cne $cfg.arguments) {
+    if ($saved.TargetPath -ne $exe -or $saved.Arguments -cne $cfg.arguments -or
+        ($cfg.lab -and $saved.IconLocation -ne "$icon,0")) {
         throw 'Failed to verify shortcut.'
     }
     Write-Output "Installed $path"
@@ -91,6 +127,24 @@ def launcher():
     return script
 
 
+def lab_dir():
+    return Path.home() / ".local/state/boxa/t3-host-lab"
+
+
+def lab_icon():
+    """Package the pinned client's PNGs in an ICO container, without another download."""
+    client = lab_dir() / ("runtime-" + t3.VERSION) / "client"
+    entries = bytearray(struct.pack("<HHH", 0, 1, 3))
+    images = bytearray()
+    for size, name in [(16,"favicon-16x16"), (32,"favicon-32x32"), (192,"icon-192x192")]:
+        png = (client / (name + ".png")).read_bytes()
+        if len(png) > 300000 or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise RuntimeError("Unexpected T3 icon")
+        entries.extend(struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(png), 54 + len(images)))
+        images.extend(png)
+    return base64.b64encode(entries + images).decode("ascii")
+
+
 def windows(command, lab=False, remove=False):
     distro = os.environ.get("WSL_DISTRO_NAME")
     shell = shutil.which("powershell.exe")
@@ -99,9 +153,15 @@ def windows(command, lab=False, remove=False):
     user = pwd.getpwuid(os.getuid()).pw_name
     arguments = sp.list2cmdline(["--distribution", distro, "--user", user,
                                  "--exec", str(command), "t3", "--lab" if lab else "--web"])
-    data = json.dumps({"arguments": arguments, "lab":lab, "remove":remove}).encode("ascii")
-    result = sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", WINDOWS_SHORTCUTS],
-                    input=data, stdout=sp.PIPE, timeout=30)
+    options = {"arguments": arguments, "lab":lab, "remove":remove}
+    script = WINDOWS_SHORTCUTS
+    if lab and not remove:
+        prefs = json.loads((lab_dir() / "desktop.json").read_text())
+        options.update(icon=lab_icon(), chrome=prefs.get("windowsBrowser") == "chrome-app")
+        helper = t3.ROOT / "scripts/t3-host-lab/windows-lab.ps1"
+        script = "$ErrorActionPreference = 'Stop'\n" + helper.read_text(encoding="ascii") + "\n" + script
+    result = sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                    input=json.dumps(options).encode("ascii"), stdout=sp.PIPE, timeout=30, check=False)
     print(result.stdout.decode("utf-8", "replace").strip())
     if result.returncode:
         raise RuntimeError("Windows shortcut installation failed.")
@@ -116,19 +176,50 @@ def desktop_exec(command, lab=False):
     return '"' + value.replace("\\", "\\\\").replace("%", "%%") + '" t3 ' + ("--lab" if lab else "--web")
 
 
-def linux(command, lab=False, remove=False):
+def desktop_directory():
+    # A disabled XDG desktop resolves to HOME. Never drop a launcher there.
+    tool = shutil.which("xdg-user-dir", path=os.defpath)
+    if not tool:
+        return None
+    result = sp.run([tool, "DESKTOP"], capture_output=True, text=True, timeout=5, check=False)
+    folder = Path(result.stdout.rstrip("\n"))
+    if (result.returncode or not folder.is_absolute() or folder == Path.home()
+            or folder.resolve() != folder or not folder.is_relative_to(Path.home())
+            or not folder.is_dir() or folder.stat().st_uid != os.getuid()):
+        return None
+    return folder
+
+
+def linux(command, lab=False, remove=False, desktop=False):
     data = Path(os.environ.get("XDG_DATA_HOME") or ".")
     if not data.is_absolute():
         data = Path.home() / ".local/share"
     folder = data / "applications"
     file = folder / ("boxa-t3-lab.desktop" if lab else "boxa-t3.desktop")
+    icon = "utilities-terminal"
+    if lab:
+        icon = str(lab_dir() / ("runtime-" + t3.VERSION) / "client/icon-192x192.png")
+        if any(ord(c) < 32 for c in icon):
+            raise ValueError("Invalid Lab icon path")
+        icon = icon.replace("\\", "\\\\")
     content = "\n".join([
         "[Desktop Entry]", "Version=1.0", "Type=Application", "Name=Boxa T3" + (" Lab" if lab else ""),
         "Comment=Open the local T3 Code web client for Boxa projects",
-        "Exec=" + desktop_exec(command,lab), "Icon=utilities-terminal",
+        "Exec=" + desktop_exec(command,lab), "Icon=" + icon,
+        *(["StartupWMClass=boxa-t3-lab"] if lab else []),
         "Terminal=false", "Categories=Development;", "Keywords=Boxa;T3;Codex;Claude;",
         MARKER, "",
     ])
+    destination = desktop_directory() if lab and (desktop or remove) else None
+    if desktop and not destination:
+        raise RuntimeError("Enable an XDG Desktop folder under HOME or omit --desktop.")
+    linux_entry(file, content, remove, 0o644)
+    if destination:
+        linux_entry(destination / file.name, content, remove, 0o755)
+
+
+def linux_entry(file, content, remove, mode):
+    folder = file.parent
     if remove:
         if (folder.resolve()==folder and file.is_file() and not file.is_symlink()
                 and file.read_text()==content):
@@ -138,13 +229,13 @@ def linux(command, lab=False, remove=False):
     if file.is_symlink() or (file.exists() and
             (not file.is_file() or MARKER not in file.read_text().splitlines())):
         raise RuntimeError(f"Unmanaged launcher exists at {file}. Kept the original.")
-    if file.exists() and file.read_text() == content:
+    if file.exists() and file.read_text() == content and stat.S_IMODE(file.stat().st_mode) == mode:
         print(f"Ready {file}")
         return
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         target = Path(tmp) / file.name
         target.write_text(content, encoding="utf-8")
-        target.chmod(0o644)
+        target.chmod(mode)
         target.replace(file)
     print(f"Installed {file}")
 
@@ -153,8 +244,15 @@ def install(argv):
     parser = argparse.ArgumentParser(prog="boxa t3 install", description=__doc__)
     parser.add_argument("--no-shortcut", action="store_true", help="prepare just the T3 runtime")
     parser.add_argument("--lab", action="store_true", help="prepare the separate host Lab and its own launcher")
+    parser.add_argument("--browser", choices=("system", "chrome-app"),
+                        help="select the Lab browser (fresh desktop installs prefer Chrome or Chromium)")
+    parser.add_argument("--desktop", action="store_true", help="also install an XDG Desktop launcher on Linux")
     args = parser.parse_args(argv)
-    if sys.version_info < (3, 9):
+    if (args.desktop or args.browser) and (not args.lab or args.no_shortcut):
+        parser.error("--desktop and --browser require --lab with shortcuts")
+    if args.desktop and t3.is_wsl():
+        parser.error("WSL already creates a Windows desktop shortcut. Omit --desktop.")
+    if sys.version_info < (3, 9):  # noqa: UP036 - give older hosts an install hint
         raise RuntimeError("Install Python 3.9 or newer.")
     if os.geteuid() == 0:
         raise RuntimeError("Run 'boxa t3 install' as your normal Boxa user without sudo.")
@@ -162,10 +260,20 @@ def install(argv):
     if missing:
         raise RuntimeError("Missing host commands: " + ", ".join(missing))
     if args.lab:
-        sp.run([sys.executable, "-I", t3.ROOT / "scripts/t3-host-lab/launch.py", "--prepare"],check=True)
+        prepare = [sys.executable, "-I", t3.ROOT / "scripts/t3-host-lab/launch.py", "--prepare"]
         if not args.no_shortcut:
-            (windows if t3.is_wsl() else linux)(launcher(),lab=True)
-        print("Lab preferences:", Path.home()/".local/state/boxa/t3-host-lab/preferences.json")
+            prepare.extend(["--browser", args.browser or "auto"])
+        sp.run(prepare,check=True)
+        if not args.no_shortcut:
+            if t3.is_wsl():
+                windows(launcher(), lab=True)
+                print("Pin the Boxa launcher directly from Start.")
+            else:
+                linux(launcher(), lab=True, desktop=args.desktop)
+                if args.desktop:
+                    print("If prompted, choose Allow Launching on the desktop entry.")
+        print("Lab preferences:", lab_dir() / "preferences.json")
+        print("Lab browser:", lab_dir() / "desktop.json")
         print("Boxa T3 Lab is ready. Run 'boxa t3 --lab'.")
         return
     with t3.lock("t3-release"):
@@ -271,7 +379,7 @@ def uninstall():
                 stopped = False
     for is_lab in (False,True):
         attempt("Lab shortcut" if is_lab else "web shortcut",
-                lambda: (windows if t3.is_wsl() else linux)(launcher(),lab=is_lab,remove=True))
+                lambda lab=is_lab: (windows if t3.is_wsl() else linux)(launcher(),lab=lab,remove=True))
     if stopped:
         attempt("web state",clean_web)
     else:

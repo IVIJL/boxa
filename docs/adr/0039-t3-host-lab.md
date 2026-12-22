@@ -93,10 +93,18 @@ browser storage or thread history. Session storage can only lower the
 configured default to Supervised for that tab and scope. Block Full
 access and Auto-accept edits on HOST in both web controls and the send
 gate. Keep multi-model sends, server and import defaults Supervised.
-The optional Windows Chrome app uses a separate browser profile with the
-same server. The launcher passes the single-use picker ticket to Windows
-through stdin and writes a private, user-only local redirect. Keep the
-ticket out of the Chrome command line. The window does not isolate providers.
+Install a per-user shortcut for the elective Lab. Prefer a Chrome app window
+on fresh desktop installs when available. Preserve existing choices across
+reinstalls, updates and headless repairs. The shortcut always launches Boxa.
+On Windows set the shortcut's AppUserModelID to match Chrome's file app and
+Default profile. On Linux install an XDG launcher and offer an optional
+Desktop entry. Use the checked T3 release for both icons.
+
+Pass the one-use picker ticket to Windows through stdin. On either platform,
+Chrome app mode uses a private local redirect and its own profile. Keep the
+ticket out of the browser command line. Never enable remote debugging on the
+user's app window. The separate profile does not provide the OS isolation of
+ADR 0010. It neither grants nor restricts T3's own agent preview capability.
 Native policies can impose stricter limits. The web default cannot police
 other authenticated clients, the host terminal or direct API access.
 Save any prior global fallback selection outside the active T3 settings.
