@@ -324,6 +324,12 @@ def _url_problem(url: str, paths: _Paths) -> Optional[str]:
         return "is a relative local path, which may resolve inside the Project"
     # Git collapses repeated slashes and resolves dot segments and symlinks
     # when it opens the repository; compare the same resolved path.
+    # A ".." segment is refused outright: Git resolves symlinks before it
+    # steps up, so a link the Container creates later, after the approval,
+    # could turn /project/link/../../x into a path inside the Project.
+    if ".." in local.split("/"):
+        return ("contains a '..' segment, which may resolve inside the Project through "
+                "a symlink")
     norm = os.path.normpath(re.sub(r"/+", "/", local))
     project = os.path.realpath(paths.project)
     if paths._within(norm, paths.project) or paths._within(os.path.realpath(norm), project):

@@ -149,8 +149,10 @@ version when it arrives and again just before it becomes active:
   sets remotes, URLs, branches or submodules is refused as
   `conditional-config`: its effect cannot be checked. URLs are compared as
   Git opens them: a `file://` URL is percent-decoded, its host part dropped
-  (`file://localhost/`, `file://x/`), repeated slashes collapsed and the path
-  resolved with `..` and symlinks. `git-layout check` reports a combination
+  (`file://localhost/`, `file://x/`), repeated slashes collapsed and symlinks
+  resolved. A local path with a `..` segment is refused: Git resolves a
+  symlink before it steps up, and the Container could create that link
+  after the approval. `git-layout check` reports a combination
   the host wrote itself as not protected.
 - **Hooks and helpers.** The same path rules, applied to the text of the
   script, including its interpreter line. This scan is a heuristic. It

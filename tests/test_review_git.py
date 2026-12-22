@@ -203,6 +203,23 @@ class ConfigProposals(GitReviewBase):
         self.assertIn("Git resolves the push URL of remote 'y'", status["detail"])
         self.fx.approve(self.proposed("config", "remote.z.url", "https://push.invalid/other/x.git"))
 
+    def test_a_destination_with_dot_dot_segments_is_refused(self):
+        # Third-round review finding: Git resolves a symlink before it steps
+        # up, so <project>/link/../../evil.git reaches the Project although
+        # the text normalises to a path outside it. The link may also appear
+        # only after the approval, so the segment itself is refused.
+        p = self.fx.project
+        evil = os.path.join(p, "evil.git")
+        self.fx.git("init", "-q", "--bare", evil)
+        os.makedirs(os.path.join(p, "a", "b"))
+        os.symlink(os.path.join(p, "a", "b"), os.path.join(p, "link"))
+        url = os.path.join(p, "link", "..", "..", "evil.git")
+        self.assertEqual(self.fx.git("ls-remote", url, check=False).returncode, 0, url)
+        later = os.path.join(p, "not-yet", "..", "..", "evil.git")
+        for value in (url, "file://" + url, later):
+            with self.subTest(value=value):
+                self.refused("config", "remote.origin.pushurl", value, reason="project-remote")
+
     def test_a_push_remote_that_is_no_remote_is_a_path(self):
         # Second-round review finding 3: Git takes a remote name it does not
         # know as a repository path, relative to the work tree, with or
