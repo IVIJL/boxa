@@ -166,6 +166,30 @@ class ConvertAndRevert(Base):
             self.assertEqual(fh.read(), f"URL: {self.fx.remote}\n")
         self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
 
+    def test_a_hard_link_to_a_submodule_pointer_stays_outside_the_layout(self):
+        # Second-round review finding 1: the pointer is protected by a
+        # read-only mount, not by the store, and gets a fresh inode too.
+        sub = os.path.join(self.fx.project, "libs", "sub")
+        pointer = os.path.join(sub, ".git")
+        alias = os.path.join(self.fx.gitdir, "pc-pointer-alias")
+        os.link(pointer, alias)
+        before = self.fx.tree_state()
+        gitlayout.convert(self.fx.project)
+        gitlayout.revert(self.fx.project)
+        self.assertEqual(self.fx.tree_state(), before)
+        gitlayout.convert(self.fx.project)
+        self.assertEqual(os.lstat(pointer).st_nlink, 1)
+        evil = os.path.join(self.fx.tmp, "evil-sub")
+        self.fx.git("init", "-q", evil)
+        with open(os.path.join(evil, ".git", "config"), "a") as fh:
+            fh.write(f'[core]\n\tfsmonitor = "touch {self.fx.marker("sub-fsmon")}; false #"\n')
+        with open(alias, "w") as fh:  # the Container writes the old name
+            fh.write(f"gitdir: {evil}/.git\n")
+        self.fx.git("status", "--porcelain", cwd=sub)
+        self.fx.git("status", "--porcelain")
+        self.assertFalse(self.fx.fired("sub-fsmon"))
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+
     def test_revert_keeps_what_the_host_added_since(self):
         gitlayout.convert(self.fx.project)
         self.fx.git("config", "--worktree", "core.sparseCheckout", "false", check=False)
@@ -210,6 +234,44 @@ class FailedSetup(Base):
         self.assertIn("rolled back", str(cm.exception))
         self.assertEqual(self.fx.tree_state(), before)
         self.git_works()
+
+    def test_sigkill_at_every_directory_and_pointer_step_then_revert(self):
+        # Second-round review finding 2: a kill while the discarded original
+        # directory is being deleted must not make revert drop the complete
+        # copy. Several files in each directory, a kill at each step.
+        for gd in (self.fx.gitdir, os.path.join(self.fx.gitdir, "modules", "libs", "sub")):
+            for name in os.listdir(os.path.join(gd, "hooks")):
+                os.unlink(os.path.join(gd, "hooks", name))
+            for d, names in (("hooks", ("pre-commit", "pre-push", "post-merge")),
+                             ("remotes", ("one", "two")), ("branches", ("old", "older"))):
+                os.makedirs(os.path.join(gd, d), exist_ok=True)
+                for n in names:
+                    with open(os.path.join(gd, d, n), "w") as fh:
+                        fh.write(f"# {d}/{n}\n")
+                    os.chmod(os.path.join(gd, d, n), 0o755 if d == "hooks" else 0o644)
+        before = self.fx.tree_state()
+        names = [n for n in self.checkpoints()
+                 if n.split(":", 1)[0] in ("aside", "swap", "discard", "remove", "pointer-copy",
+                                           "pointer")]
+        self.assertEqual(len([n for n in names if n.startswith("remove:")]), 14)
+        for name in names:
+            with self.subTest(step=name):
+                code = textwrap.dedent(f"""
+                    import os, signal, sys
+                    sys.path.insert(0, {gs.SCRIPTS!r})
+                    from review import gitlayout
+                    def kill(n):
+                        if n == {name!r}:
+                            os.kill(os.getpid(), signal.SIGKILL)
+                    gitlayout._checkpoint = kill
+                    gitlayout.convert({self.fx.project!r})
+                """)
+                proc = subprocess.run([sys.executable, "-c", code], env=self.fx.env(),
+                                      capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, -signal.SIGKILL, proc.stderr)
+                gitlayout.revert(self.fx.project)
+                self.assertEqual(self.fx.tree_state(), before)
+                self.git_works()
 
     def test_sigkill_at_every_step_then_revert(self):
         self.add_user_hook("pre-commit")
@@ -370,6 +432,29 @@ class Check(Base):
         errors = gitlayout.check(self.fx.project)["errors"]
         self.assertTrue(any("boxa-protected/hooks/pre-push has 2 names" in e for e in errors),
                         errors)
+
+    def test_every_protected_name_outside_the_store_has_one_link(self):
+        # The protected paths outside the store: the links at the usual
+        # paths and each submodule's .git pointer. (The self-bound
+        # directories cannot have a second name.)
+        outside = os.path.join(self.fx.tmp, "alias")
+        mountinfo = os.path.join(self.fx.tmp, "mountinfo")
+        with open(mountinfo, "w") as fh:
+            fh.write(f"1 0 8:1 / {self.fx.project} rw,relatime - ext4 /dev/sda rw\n")
+        for path, shown in ((os.path.join(self.fx.project, "libs", "sub", ".git"), "libs/sub/.git"),
+                            (os.path.join(self.fx.gitdir, "config"), ".git/config"),
+                            (os.path.join(self.fx.gitdir, "modules", "libs", "sub", "hooks"),
+                             ".git/modules/libs/sub/hooks")):
+            with self.subTest(path=shown):
+                os.link(path, outside, follow_symlinks=False)
+                try:
+                    errors = gitlayout.check(self.fx.project)["errors"]
+                    self.assertTrue(any(f"{shown} has 2 names" in e for e in errors), errors)
+                    problems = gitlayout.verify_view(self.fx.project, mountinfo)
+                    self.assertTrue(any(f"{shown} has 2 names" in p for p in problems), problems)
+                finally:
+                    os.unlink(outside)
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
 
     def test_new_linked_worktree_is_named_unprotected(self):
         self.fx.git("worktree", "add", "-q", ".worktrees/wa", "-b", "wa")

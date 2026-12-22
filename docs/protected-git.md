@@ -34,13 +34,24 @@ The Container then needs these mounts (`git-layout mounts` prints them as
 | `.git`, `.git/modules` and every directory down to each submodule gitdir, and every directory from the Project down to each submodule work tree, each bound onto itself | a mount point cannot be renamed (`EBUSY`), so no protected path can be rebuilt under a renamed parent (issue 01: A27, A31-A35) |
 | each submodule's `.git` pointer file read-only | it names the submodule's gitdir |
 
+Outside the store the layout protects the links at the usual paths (pinned,
+created fresh by `convert`), each submodule's `.git` pointer file (a
+read-only mount; `convert` gives it a fresh inode with the same content), and
+the self-bound directories, which cannot have a second name. Every protected
+non-directory, in the store or not, has a link count of one, and `check`
+and the pin verification report any that has more: a hard link made before
+the conversion would otherwise keep a writable name for it. After the
+conversion a new hard link to any of them fails with `EXDEV`, because each
+is its own mount in the Container.
+
 The Container root phase then pins every link with `open_tree` and
 `move_mount` (`python3 -m review.gitlayout pin PROJECT`, here run by a
 privileged `docker exec`). A pinned link cannot be removed, renamed or
 replaced. `docker run -v` cannot express this pin. After pinning, the same
 command checks the whole view against the mount table and fails with the
 missing pieces, and with the content errors of the host check (an include or
-a refused key in a stored configuration, a store file with a second name).
+a refused key in a stored configuration, a protected file or link with a
+second name).
 `gitlayout verify PROJECT` repeats that check as any user.
 
 Plain host Git follows the links for reads and writes. `git config`,
@@ -117,17 +128,30 @@ version when it arrives and again just before it becomes active:
   others) may call programs found on `PATH`, absolute paths outside the
   Project and store helpers by absolute path. A relative path, a path into the
   Project, the work tree root or a tool that runs Project-defined commands
-  (`make`, `npm`, `pre-commit` and similar) is refused. Remote, push and
-  submodule URLs, `url.*.insteadOf` targets and a `branch.*.pushRemote`,
-  `branch.*.remote` or `remote.pushDefault` that Git takes as a URL (it has
-  a slash) may not point into the Project and may not use `ext::` or `fd::`.
-  The host compares what Git opens, not the raw text: a `file://` URL is
-  percent-decoded, its host part dropped (`file://localhost/`, `file://x/`),
-  repeated slashes collapsed and the path resolved with `..` and symlinks.
-  The remote URLs are also resolved by Git itself in a scratch repository
-  that holds only the proposed URL entries, together with the host user's
-  global configuration, so an `insteadOf` or `pushInsteadOf` rewrite that
-  produces a Project path is refused even when no single value names one.
+  (`make`, `npm`, `pre-commit` and similar) is refused.
+- **Destinations, on the whole state.** Where host Git fetches from and
+  publishes to may not be a repository in the Project or use `ext::` or
+  `fd::`. The host checks this on the configuration Git will read after the
+  change, not on the proposed file alone: the repository's `config` and
+  `config.worktree` (the latter only when `extensions.worktreeConfig` makes
+  Git read it) with the proposal in place, its legacy `remotes/` and
+  `branches/` files, and the host user's system and global configuration
+  with their includes, evaluated by Git for this repository (an
+  `includeIf "gitdir:..."` counts). Git itself resolves that combination in
+  a scratch repository: every remote's push URLs and fetch URLs after
+  `insteadOf` and `pushInsteadOf`, submodule URLs, and every
+  `branch.*.remote`, `branch.*.pushRemote` and `remote.pushDefault`. One of
+  those that names no remote is a repository path to Git, relative to the
+  work tree, so `evil.git` is checked as `./evil.git` (`.` is the repository
+  itself). A proposal to one file is therefore checked against what the
+  others hold, in both directions. A host include whose condition depends on
+  the branch or on the configuration (`onbranch:`, `hasconfig:`) and that
+  sets remotes, URLs, branches or submodules is refused as
+  `conditional-config`: its effect cannot be checked. URLs are compared as
+  Git opens them: a `file://` URL is percent-decoded, its host part dropped
+  (`file://localhost/`, `file://x/`), repeated slashes collapsed and the path
+  resolved with `..` and symlinks. `git-layout check` reports a combination
+  the host wrote itself as not protected.
 - **Hooks and helpers.** The same path rules, applied to the text of the
   script, including its interpreter line. This scan is a heuristic. It
   refuses what it recognizes. The diff stays the review.
@@ -166,8 +190,8 @@ reviewed proposal. Git evaluates an `includeIf "onbranch:..."` for the branch
 that is checked out, not for the branch a later push runs from, so while any
 such include is in effect the operation is refused as
 `branch-conditional-config` and the tracking entry needs a reviewed
-`boxa-review git config` proposal instead. The operation is recorded in history and can be restored
-like an approved change.
+`boxa-review git config` proposal instead. The operation is recorded in
+history and can be restored like an approved change.
 
 ## Protecting execution inputs is not reviewing commits
 
@@ -206,22 +230,27 @@ a link count of one. A hard link that the Container made to a file of `.git`
 before the conversion therefore keeps the old file, which Git no longer
 reads. A file is copied, then an atomic swap puts the link in its place, so
 Git sees the file at every instant. A directory is copied file by file, the
-original is renamed aside, the link takes its place, and the original is
-removed. Preflight checks every configuration file that enters the store,
+original is renamed aside, the link takes its place, then the original is
+renamed once more to a discard name and only then deleted, so a crash while
+deleting it never leaves a partial original that `revert` would take for
+the complete one. Each submodule's `.git` pointer is replaced by a fresh copy
+with one atomic rename. Preflight checks every configuration file that enters the store,
 submodule `config.worktree` included. After the swap `convert` runs the full
 host `check` and rolls everything back when it reports an error; only then
 is the layout recorded as complete. A manifest in the store records each
-entry. A failure at any step rolls back what was done. A crash leaves the manifest, and `revert` finishes
-from the state on disk. `revert` moves everything back and keeps what the
+entry. A failure at any step rolls back what was done. A crash leaves the
+manifest, and `revert` finishes from the state on disk; the tests kill the
+conversion at each step of these phases and revert to the same tree. `revert` moves everything back and keeps what the
 host added since. It refuses while approved helpers exist, because approved
 hooks may call them. Stop the Container before converting or reverting.
 
 `check` reports a broken layout as an error and claims no protection then:
 a link replaced by a regular file, a `core.hooksPath` or include added on the
-host, a missing store entry, a store file with more than one name (a hard
-link elsewhere would stay writable), an unfinished conversion. It lists what the layout does
-not cover as "Not protected": linked worktrees, submodules added after the
-conversion, and hooks or helpers that call Project files.
+host, a missing store entry, a protected file or link with more than one
+name (a hard link elsewhere would stay writable), an unfinished conversion.
+It lists what the layout does not cover as "Not protected": linked
+worktrees, submodules added after the conversion, hooks or helpers that call
+Project files, and destinations that resolve into the Project.
 
 ## Verified against issue 01's matrix
 
@@ -233,9 +262,10 @@ byte-identical: A01-A03, A05-A14, A17, A18, A27, A31 (also `.git/modules`
 itself), A32, the inner-container user namespace (A28, A34), and new rows for
 helpers (modify, rename, redirect by symlink), a new store entry,
 `config.worktree`, a legacy `remotes/<name>` of an existing submodule (A14S)
-and a hard link from a writable name to a store file (L01, refused with
-`EXDEV` because the store is its own mount). The same attacks in a view without the layout take effect,
-so the test detects a failure. In mutation runs, removing the pins or the
+and hard links from a writable name to a store file (L01) or to a
+submodule pointer (L02), both refused with `EXDEV` because each is its own
+mount. The same attacks in a view without the layout take effect, so the
+test detects a failure. In mutation runs, removing the pins or the
 ancestor binds made the matrix fail. Shared state holds in that view: staging, commits both ways
 with the agent's own committer identity, merge, rebase, stash, worktree add,
 a second `docker exec` session as an attached editor would use, the agent's

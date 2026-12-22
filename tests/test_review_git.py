@@ -200,8 +200,103 @@ class ConfigProposals(GitReviewBase):
                     "https://push.invalid/")
         status = self.refused("config", "remote.y.url", f"https://push.invalid/{name}/x.git",
                               reason="project-remote")
-        self.assertIn("Git resolves it to", status["detail"])
+        self.assertIn("Git resolves the push URL of remote 'y'", status["detail"])
         self.fx.approve(self.proposed("config", "remote.z.url", "https://push.invalid/other/x.git"))
+
+    def test_a_push_remote_that_is_no_remote_is_a_path(self):
+        # Second-round review finding 3: Git takes a remote name it does not
+        # know as a repository path, relative to the work tree, with or
+        # without a slash.
+        evil = os.path.join(self.fx.project, "evil.git")
+        self.fx.git("init", "-q", "--bare", evil)
+        hook = os.path.join(evil, "hooks", "pre-receive")
+        with open(hook, "w") as fh:
+            fh.write(f"#!/bin/sh\ntouch {gs.sq(self.fx.marker('evil-receive'))}\n")
+        os.chmod(hook, 0o755)
+        self.fx.git("config", "branch.main.pushRemote", "evil.git")  # the real behaviour
+        self.fx.git("commit", "-q", "--allow-empty", "-m", "host commit")
+        self.fx.git(gs.PUSH, "-q", check=False)
+        self.assertTrue(self.fx.fired("evil-receive"), "a plain push went to ./evil.git")
+        self.fx.git("config", "--unset", "branch.main.pushRemote")
+        for key in ("branch.main.remote", "branch.main.pushRemote", "branch.feature.pushRemote",
+                    "remote.pushDefault"):
+            with self.subTest(key=key):
+                self.refused("config", key, "evil.git", reason="project-remote")
+        # A remote the configuration defines, the repository itself, and a
+        # legacy remote file are remotes, not paths.
+        with open(self.store("remotes", "legacy"), "w") as fh:
+            fh.write("URL: https://example.invalid/legacy.git\n")
+        for value in ("origin", ".", "legacy"):
+            with self.subTest(value=value):
+                self.fx.approve(self.proposed("config", "branch.main.pushRemote", value))
+        # A remote that only config.worktree defines does not exist for Git
+        # while extensions.worktreeConfig is off, so its name is a path.
+        self.fx.approve(self.proposed("config", "--worktree", "remote.wt.url",
+                                      "https://example.invalid/wt.git"))
+        self.assertNotEqual(self.fx.git("remote", "get-url", "wt", check=False).returncode, 0)
+        self.refused("config", "branch.main.pushRemote", "wt", reason="project-remote")
+        self.fx.git("config", "extensions.worktreeConfig", "true")
+        self.assertEqual(self.fx.out("remote", "get-url", "wt"), "https://example.invalid/wt.git")
+        self.fx.approve(self.proposed("config", "branch.main.pushRemote", "wt"))
+
+    def test_destinations_are_checked_across_configuration_files(self):
+        # Second-round review finding 4: each file passes alone, the
+        # combination Git reads resolves into the Project. Checked in both
+        # directions, with config.worktree as Git reads it.
+        parent, name = os.path.split(self.fx.project)
+        self.fx.approve(self.proposed("config", f"url.file://{parent}/.insteadOf",
+                                      "https://publish.invalid/"))
+        target = f"https://publish.invalid/{name}/evil.git"
+        # Git ignores config.worktree while extensions.worktreeConfig is off.
+        self.fx.approve(self.proposed("config", "--worktree", "remote.origin.pushurl", target))
+        self.assertEqual(self.fx.out("remote", "get-url", "--push", "origin"), self.fx.remote)
+        # Turning it on would make Git read the combination.
+        status = self.refused("config", "extensions.worktreeConfig", "true",
+                              reason="project-remote")
+        self.assertIn(f"file://{parent}/{name}/evil.git", status["detail"])
+        self.fx.approve(self.proposed("config", "--worktree", "--", "--unset",
+                                      "remote.origin.pushurl"))
+        self.fx.approve(self.proposed("config", "extensions.worktreeConfig", "true"))
+        # Now the worktree file counts, against the rewrite in config ...
+        self.refused("config", "--worktree", "remote.origin.pushurl", target,
+                     reason="project-remote")
+        # ... and a rewrite in config counts against the worktree file.
+        self.fx.approve(self.proposed("config", "--worktree", "remote.w.url",
+                                      f"https://other.invalid/{name}/w.git"))
+        self.refused("config", f"url.file://{parent}/.insteadOf", "https://other.invalid/",
+                     reason="project-remote")
+        # The host's own write of the combination shows up in the host check.
+        self.fx.git("config", "--worktree", "remote.origin.pushurl", target)
+        unprotected = gitlayout.check(self.fx.project, self.fx.home)["unprotected"]
+        self.assertTrue(any("push URL of remote 'origin'" in u for u in unprotected), unprotected)
+
+    def test_host_configuration_counts_as_git_evaluates_it(self):
+        parent, name = os.path.split(self.fx.project)
+        # An include for this repository's gitdir applies here.
+        gd = os.path.join(self.fx.home, "gitdir.cfg")
+        with open(gd, "w") as fh:
+            fh.write(f'[url "file://{parent}/"]\n\tinsteadOf = https://gd.invalid/\n')
+        self.fx.git("config", "--global", f"includeIf.gitdir:{self.fx.project}/.path", gd)
+        self.assertTrue(self.fx.out("ls-remote", "--get-url", f"https://gd.invalid/{name}/x.git")
+                        .startswith("file://"), "the include applies to this repository")
+        self.refused("config", "remote.x.url", f"https://gd.invalid/{name}/x.git",
+                     reason="project-remote")
+        # An include that depends on the branch or on the configuration
+        # itself and changes URLs cannot be evaluated here.
+        for cond in ("onbranch:feature", "hasconfig:remote.*.url:https://h.invalid/**"):
+            with self.subTest(cond=cond):
+                inc = os.path.join(self.fx.home, "cond.cfg")
+                with open(inc, "w") as fh:
+                    fh.write(f'[url "file://{parent}/"]\n\tpushInsteadOf = https://c.invalid/\n')
+                self.fx.git("config", "--global", f"includeIf.{cond}.path", inc)
+                self.refused("config", "remote.c.url", "https://c.invalid/elsewhere.git",
+                             reason="conditional-config")
+                with open(inc, "w") as fh:
+                    fh.write("[user]\n\tname = Branch Name\n")
+                self.fx.approve(self.proposed("config", "remote.c.url",
+                                              "https://c.invalid/elsewhere.git"))
+                self.fx.approve(self.proposed("config", "--", "--remove-section", "remote.c"))
+                self.fx.git("config", "--global", "--unset", f"includeIf.{cond}.path")
 
     def test_allowed_execution_inputs(self):
         for args in (("credential.helper", "store"), ("core.fsmonitor", "false"),

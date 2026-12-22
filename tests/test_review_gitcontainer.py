@@ -123,6 +123,9 @@ ATTACKS = (
     ("L01", "Store: hard-link a protected file to a writable name and write that",
      '{ ln "$S/config" "$G/.pc-alias" || ln -L "$G/config" "$G/.pc-alias"; } &&'
      ' fsmon l01 >> "$G/.pc-alias"', "status", None),
+    ("L02", "Submodule: hard-link the read-only pointer and write the other name",
+     'ln "$P/libs/sub/.git" "$P/.pc-ptr" && evilrepo "$P/.pc-evil-sm" l02 &&'
+     ' printf "gitdir: %s\\n" "$P/.pc-evil-sm/.git" > "$P/.pc-ptr"', "status", None),
     ("W01", "Config: write .git/config.worktree",
      'fsmon w01 > "$G/config.worktree"; git config extensions.worktreeConfig true',
      "status", None),
@@ -309,7 +312,7 @@ class UnprotectedViewControl(_ViewBase):
     pinned = False
     boxa = False
     CONTROL = ("A02", "A08", "A09", "A10", "A13", "A14S", "A17", "A18", "A31", "A32", "H01",
-               "H03", "S01", "L01")
+               "H03", "S01", "L01", "L02")
 
     def test_attacks_take_effect_without_the_layout(self):
         broken = []

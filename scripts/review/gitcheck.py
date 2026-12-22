@@ -21,8 +21,10 @@ would execute may call host tooling found on ``PATH`` and helpers inside the
 Protected store. It may not name a file of the Project's work tree, a
 relative path, the work tree root, or a tool that runs Project-defined
 commands, because those are mutable from the Container. Configuration may not
-move hooks or includes out of the store, and a remote may not point into the
-Project. The scan of scripts is a heuristic. It refuses what it recognizes;
+move hooks or includes out of the store, and no destination may resolve into
+the Project. Destinations are checked on the whole configuration host Git
+reads after the change (:func:`check_destinations`), not on one file. The
+scan of scripts is a heuristic. It refuses what it recognizes;
 the diff remains the review.
 """
 
@@ -38,6 +40,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
+from . import fsops
+
 __all__ = [
     "STORE_NAME",
     "HELPERS_DIR",
@@ -51,6 +55,7 @@ __all__ = [
     "check_config",
     "check_script",
     "check_member",
+    "check_destinations",
     "git_env",
     "host_git_env",
 ]
@@ -344,18 +349,16 @@ def _cfg_quote(text: str) -> str:
         .replace("\t", "\\t") + '"'
 
 
-# Keys whose value Git turns into a URL: a remote's URLs, a submodule URL,
-# and the remote names a push picks, which Git takes as a URL when the name
-# has a slash.
-def _url_keys(entries: list) -> tuple:
-    remotes, urls = {}, []
+def _cfg_text(entries: Iterable[tuple]) -> str:
+    """Configuration text with ``entries`` in order (one section line each)."""
+    lines = []
     for key, value in entries:
-        section, sub, name = _split_key(key)
-        if section == "remote" and sub and name in ("url", "pushurl"):
-            remotes.setdefault(sub, set()).add(name)
-        elif (section == "submodule" and sub and name == "url") or _names_url(key, value):
-            urls.append((key, value))
-    return remotes, urls
+        section, _, rest = key.partition(".")
+        sub, _, name = rest.rpartition(".")
+        head = f"[{section}]" if not sub else \
+            f"[{section} " + '"' + sub.replace("\\", "\\\\").replace('"', '\\"') + '"]'
+        lines += [head, f"\t{name} = {_cfg_quote(value)}"]
+    return "\n".join(lines) + "\n"
 
 
 def _names_url(key: str, value: str) -> bool:
@@ -364,59 +367,186 @@ def _names_url(key: str, value: str) -> bool:
             or (section == "remote" and not sub and name == "pushdefault")) and "/" in value
 
 
-def _resolved_urls(entries: list, home: str) -> Optional[list]:
-    """``[(key, url)]`` as Git resolves the proposed configuration's URLs.
+# Sections that decide where Git fetches from and publishes to.
+_DEST_SECTIONS = ("remote", "url", "branch", "submodule")
+_TRUE_WORDS = ("true", "yes", "on", "1")
 
-    The URL entries alone go into a scratch repository and Git itself applies
-    ``url.<base>.insteadOf`` and ``pushInsteadOf`` from them and from the
-    host user's global configuration. Nothing is executed. None when Git
-    cannot resolve them.
+
+def _is_dest(key: str) -> bool:
+    return _split_key(key)[0] in _DEST_SECTIONS
+
+
+def _run_git(args: list, env: dict, cwd: str) -> Optional[bytes]:
+    proc = subprocess.run(["git", *args], env=env, cwd=cwd, capture_output=True, timeout=30)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _host_entries(gitdir: str, home: str, cwd: str, check: Check, where: str) -> Optional[list]:
+    """The host user's configuration outside the repository (system, global
+    and what they include), evaluated by Git for this repository, so that an
+    ``includeIf "gitdir:..."`` counts. Includes whose condition depends on
+    the checked-out branch or on the repository's own configuration, and
+    that change remotes or URLs, are refused: their effect cannot be
+    checked here."""
+    env = host_git_env(home) if home else git_env(cwd)
+    args = (["--git-dir", gitdir] if os.path.isdir(gitdir) else []) + \
+        ["config", "--list", "--show-scope", "--show-origin", "--null"]
+    out = _run_git(args, env, cwd)
+    if out is None:
+        check.refuse("project-remote", f"{where}: Git cannot read the host configuration, so "
+                                       "the destinations cannot be checked")
+        return None
+    parts = out.split(b"\0")
+    entries = []
+    for i in range(0, len(parts) - 2, 3):
+        scope = parts[i].decode("utf-8", "replace")
+        origin = parts[i + 1].decode("utf-8", "replace")
+        key, _, value = parts[i + 2].decode("utf-8", "surrogateescape").partition("\n")
+        if scope in ("local", "worktree"):
+            continue
+        entries.append((key, value))
+        low = key.lower()
+        if low.startswith("includeif.") and low.endswith(".path") and \
+                low[10:].startswith(("onbranch:", "hasconfig:")):
+            path = value
+            if path.startswith("~/"):
+                path = os.path.join(home or "/nonexistent", path[2:])
+            elif not path.startswith("/") and origin.startswith("file:"):
+                path = os.path.join(os.path.dirname(origin[5:]), path)
+            data = _run_git(["config", "--file", path, "--includes", "--null", "--list"],
+                            env, cwd) if os.path.isfile(path) else b""
+            keys = [e.partition(b"\n")[0].decode("utf-8", "replace")
+                    for e in (data or b"").split(b"\0") if e]
+            if data is None or any(_is_dest(k) for k in keys):
+                check.refuse("conditional-config",
+                             f"{where}: the host configuration has {key} = {value!r}, which "
+                             "changes remotes or URLs depending on the branch or on the "
+                             "configuration itself, so the destinations cannot be checked")
+    return entries
+
+
+def check_destinations(project: str, home: str = "", repo: str = "",
+                       member: Optional[str] = None, content: Optional[bytes] = None) -> Check:
+    """Check where host Git fetches from and publishes to, as it will read
+    the whole configuration of one repository after a change.
+
+    ``repo`` is ``""`` for the main repository or ``modules/<name>``.
+    ``member`` and ``content`` replace that store file, so a proposal to one
+    file is checked together with what the other files already hold:
+    ``config`` and ``config.worktree`` (as Git reads it), the legacy
+    ``remotes/`` and ``branches/`` files, and the host user's system and
+    global configuration with their includes. Git itself resolves the
+    result in a scratch repository: remote names, ``insteadOf`` and
+    ``pushInsteadOf`` rewrites, and push remote names that are not a remote
+    and so name a path. Nothing is executed.
     """
-    remotes, urls = _url_keys(entries)
-    if not remotes and not urls:
-        return []
-    tmp = tempfile.mkdtemp(prefix="boxa-review-url-")
+    check = Check()
+    paths = _Paths(project, home)
+    where = member or ("the configuration" + (f" of {repo}" if repo else ""))
+    base = os.path.join(paths.store, repo) if repo else paths.store
+    gitdir = os.path.join(paths.project, ".git", repo) if repo else \
+        os.path.join(paths.project, ".git")
+    tmp = tempfile.mkdtemp(prefix="boxa-review-dest-")
     try:
-        repo = os.path.join(tmp, "repo")
-        for d in ("", "objects", "refs"):
-            os.mkdir(os.path.join(repo, d))
-        lines = ["[core]", "\trepositoryformatversion = 0", "\tbare = true"]
-        for key, value in entries:
-            section, sub, name = _split_key(key)
-            if (section, name) in (("remote", "url"), ("remote", "pushurl"),
-                                   ("url", "insteadof"), ("url", "pushinsteadof")) and sub:
-                sub_q = '"' + sub.replace("\\", "\\\\").replace('"', '\\"') + '"'
-                lines += [f"[{section} {sub_q}]", f"\t{name} = {_cfg_quote(value)}"]
-        with open(os.path.join(repo, "HEAD"), "w") as fh:
+        host = _host_entries(gitdir, home, tmp, check, where)
+        if host is None:
+            return check
+        local = {}
+        for name in ("config", "config.worktree"):
+            rel = f"{repo}/{name}" if repo else name
+            if member == rel:
+                data = content or b""
+            else:
+                try:
+                    data = fsops.read_regular(os.path.join(base, name), 1024 * 1024) or b""
+                except fsops.FsError:
+                    data = b""
+            entries = parse_config(data)
+            if entries is None:
+                return check  # reported by the per-file check
+            local[name] = entries
+        keep = [(k, v) for k, v in local["config"]
+                if k.lower() in ("core.repositoryformatversion", "extensions.worktreeconfig")]
+        scratch = os.path.join(tmp, "repo")
+        for d in ("", "objects", "refs", "remotes", "branches"):
+            os.mkdir(os.path.join(scratch, d))
+        with open(os.path.join(scratch, "HEAD"), "w") as fh:
             fh.write("ref: refs/heads/main\n")
-        with open(os.path.join(repo, "config"), "w") as fh:
-            fh.write("\n".join(lines) + "\n")
-        env = host_git_env(home) if home else git_env(tmp)
-
-        def run(*args: str) -> Optional[list]:
-            proc = subprocess.run(["git", "--git-dir", repo, *args], env=env, cwd=tmp,
-                                  capture_output=True, timeout=30)
-            if proc.returncode != 0:
-                return None
-            return [u for u in proc.stdout.decode("utf-8", "surrogateescape").splitlines() if u]
-
-        out = []
+        with open(os.path.join(scratch, "config"), "w") as fh:
+            fh.write(_cfg_text([("core.bare", "true")] + keep
+                               + [e for e in host if _is_dest(e[0])]
+                               + [e for e in local["config"] if _is_dest(e[0])]))
+        with open(os.path.join(scratch, "config.worktree"), "w") as fh:
+            fh.write(_cfg_text([e for e in local["config.worktree"] if _is_dest(e[0])]))
+        legacy = set()
+        for d in ("remotes", "branches"):
+            src = os.path.join(base, d)
+            if not os.path.isdir(src):
+                continue
+            for name in os.listdir(src):
+                try:
+                    data = fsops.read_regular(os.path.join(src, name), 1024 * 1024)
+                except fsops.FsError:
+                    continue
+                if data is not None and _NAME_RE.match(name.lower()):
+                    with open(os.path.join(scratch, d, name), "wb") as fh:
+                        fh.write(data)
+                    legacy.add(name)
+        env = git_env(tmp)
+        git = ["--git-dir", scratch]
+        raw = _run_git(git + ["config", "--null", "--list"], env, tmp)
+        if raw is None:
+            check.refuse("project-remote", f"{where}: Git cannot read the combined "
+                                           "configuration, so the destinations cannot be checked")
+            return check
+        seen = []
+        for entry in raw.split(b"\0"):
+            if entry:
+                key, _, value = entry.decode("utf-8", "surrogateescape").partition("\n")
+                seen.append((key, value))
+        remotes = {}
+        for key, value in seen:
+            section, sub, name = _split_key(key)
+            if section == "remote" and sub:
+                remotes.setdefault(sub, set()).add(name)
+        targets = []  # (what, args)
         for remote, names in sorted(remotes.items()):
-            queries = [("--push", "--all")] + ([("--all",)] if "url" in names else [])
-            for flags in queries:
-                got = run("remote", "get-url", *flags, "--", remote)
-                if got is None:
-                    return None
-                out += [(f"remote.{remote}.{'pushurl' if '--push' in flags else 'url'}", u)
-                        for u in got]
-        for key, value in urls:
-            got = run("ls-remote", "--get-url", "--", value)
-            if got is None:
-                return None
-            out += [(key, u) for u in got]
-        return out
+            targets.append((f"the push URL of remote {remote!r}",
+                            ["remote", "get-url", "--push", "--all", "--", remote]))
+            if "url" in names:
+                targets.append((f"the URL of remote {remote!r}",
+                                ["remote", "get-url", "--all", "--", remote]))
+        for name in sorted(legacy - set(remotes)):
+            targets.append((f"the legacy remote {name!r}",
+                            ["remote", "get-url", "--push", "--all", "--", name]))
+        for key, value in seen:
+            section, sub, name = _split_key(key)
+            picks = (section == "branch" and sub and name in ("remote", "pushremote")) or \
+                (section == "remote" and not sub and name == "pushdefault")
+            if picks and value != "." and (value in remotes or value in legacy):
+                continue
+            if picks or (section == "submodule" and sub and name == "url"):
+                # A push remote that is no remote is a URL or path to Git.
+                targets.append((f"{key} = {value!r}", ["ls-remote", "--get-url", "--", value]))
+        for what, args in targets:
+            if args[-1] == ".":
+                continue  # the repository itself
+            out = _run_git(git + args, env, tmp)
+            if out is None:
+                check.refuse("project-remote", f"{where}: Git cannot resolve {what}")
+                continue
+            for url in out.decode("utf-8", "surrogateescape").splitlines():
+                problem = _url_problem(url, paths) if url else None
+                if problem:
+                    check.refuse("project-remote", f"{where}: with this configuration Git "
+                                                   f"resolves {what} to {url!r}, which {problem}")
+        return check
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _repo_of(member: str) -> str:
+    return os.path.dirname(member)
 
 
 def check_config(content: bytes, project: str, home: str = "",
@@ -429,7 +559,7 @@ def check_config(content: bytes, project: str, home: str = "",
         check.refuse("invalid-config", f"{where} is not valid Git configuration")
         return check
     paths = _Paths(project, home)
-    execs, refused = [], set()
+    execs = []
     for key, value in entries:
         section, sub, name = _split_key(key)
         if section in ("include", "includeif"):
@@ -482,26 +612,11 @@ def check_config(content: bytes, project: str, home: str = "",
             problem = _url_problem(value, paths)
             if problem:
                 check.refuse("project-remote", f"{where} sets {key}: the URL {problem}")
-                refused.add(key)
             continue
         if section == "url" and name in ("insteadof", "pushinsteadof") and sub:
             problem = _url_problem(sub, paths)
             if problem:
                 check.refuse("project-remote", f"{where} rewrites URLs to {sub!r}, which {problem}")
-    if not any(f.code == "include" for f in check.findings):
-        # The raw text is not what Git uses: rewrites from this file and from
-        # the host user's global configuration apply first.
-        resolved = _resolved_urls(entries, home)
-        if resolved is None:
-            check.refuse("project-remote", f"{where}: Git cannot resolve its remote URLs, so "
-                                           "their destination cannot be checked")
-        else:
-            for key, url in resolved:
-                problem = _url_problem(url, paths)
-                if problem and key not in refused:
-                    refused.add(key)
-                    check.refuse("project-remote", f"{where} sets {key}: Git resolves it to "
-                                                   f"{url!r}, which {problem}")
     if execs:
         check.notes.append("Sets commands the host runs: " + ", ".join(sorted(set(execs))))
     if check.helpers:
@@ -513,7 +628,12 @@ def check_member(kind: str, member: str, content: bytes, project: str, home: str
                  keep_worktree: Optional[str] = None) -> Check:
     """Validate a proposed version of ``member`` (see :func:`parse_member`)."""
     if kind == "config":
-        return check_config(content, project, home, where=member, keep_worktree=keep_worktree)
+        check = check_config(content, project, home, where=member, keep_worktree=keep_worktree)
+        if not any(f.code in ("include", "invalid-config") for f in check.findings):
+            dest = check_destinations(project, home, _repo_of(member), member, content)
+            known = {f.message for f in check.findings}
+            check.findings.extend(f for f in dest.findings if f.message not in known)
+        return check
     check = check_script(content, project, home, where=member)
     if kind == "hook":
         check.notes.insert(0, f"Runs on the host as your user whenever Git calls the "

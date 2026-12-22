@@ -13,7 +13,9 @@ Host side (``boxa review git-layout ...``):
     ``branches`` (and those of every existing submodule gitdir) into the
     store. Every file enters the store as a fresh copy (link count one, so
     no name made earlier reaches it), then an atomic swap puts the link in
-    place, so Git never sees a file missing. The full :func:`check` must
+    place, so Git never sees a file missing. Each submodule's ``.git``
+    pointer, protected by a read-only mount outside the store, gets a fresh
+    inode as well. The full :func:`check` must
     pass before the layout counts as complete. A failure at any step undoes
     the steps done so far; a crash leaves a manifest that :func:`revert`
     completes.
@@ -57,8 +59,8 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from . import fsops
-from .gitcheck import GIT_HOOKS, HELPERS_DIR, STORE_NAME, check_config, check_script, git_env, \
-    parse_config
+from .gitcheck import GIT_HOOKS, HELPERS_DIR, STORE_NAME, check_config, check_destinations, \
+    check_script, git_env, parse_config
 
 __all__ = [
     "LayoutError",
@@ -86,6 +88,12 @@ _SUB_ITEMS = (("config", "file", None), ("config.worktree", "file", b""),
               ("hooks", "dir", True), ("commondir", "file", b".\n"),
               ("remotes", "dir", True), ("branches", "dir", True))
 _BACKUP_PREFIX = ".boxa-layout-old-"
+# An original directory on its way out: renamed here in one step after the
+# link is in place, so a crash while deleting it never leaves a partial
+# directory that looks like the original.
+_TRASH_PREFIX = ".boxa-layout-trash-"
+# A fresh copy of a submodule pointer before it replaces the pointer.
+_POINTER_NEW = ".git.boxa-layout-new"
 
 README_TEXT = """\
 This directory is the Protected store of a Boxa Shared checkout (ADR 0040).
@@ -357,9 +365,15 @@ def preflight(project: str) -> dict:
             items.append(_Item(link, link, typ, not exists, _relink(depth, link), content))
     for it in items:
         odir, oname = os.path.split(os.path.join(gitdir, it.link))
-        backup = os.path.join(odir, _BACKUP_PREFIX + oname)
-        if _entry_type(backup) is not None:
-            raise LayoutError(f".git/{os.path.relpath(backup, gitdir)} is left from an earlier "
+        for prefix in (_BACKUP_PREFIX, _TRASH_PREFIX):
+            left = os.path.join(odir, prefix + oname)
+            if _entry_type(left) is not None:
+                raise LayoutError(f".git/{os.path.relpath(left, gitdir)} is left from an earlier "
+                                  "conversion; move it away first")
+    for sub in subs:
+        if sub["worktree"] and _entry_type(os.path.join(project, sub["worktree"],
+                                                        _POINTER_NEW)) is not None:
+            raise LayoutError(f"{sub['worktree']}/{_POINTER_NEW} is left from an earlier "
                               "conversion; move it away first")
     return {"schema": LAYOUT_SCHEMA, "state": "converting", "project": project,
             "items": [i.to_doc() for i in items], "submodules": subs,
@@ -443,13 +457,16 @@ def _copy_fresh(src: str, dest: str) -> None:
         os.close(sfd)
 
 
-def _remove_flat_dir(path: str) -> None:
-    """Remove a directory of regular files (a store copy or a moved-aside original)."""
-    for name in os.listdir(path):
+def _remove_flat_dir(path: str, label: Optional[str] = None) -> None:
+    """Remove a directory of regular files (a store copy or a discarded
+    original). ``label``: name the steps for the failure tests."""
+    for name in sorted(os.listdir(path)):
         entry = os.path.join(path, name)
         if _entry_type(entry) != "file":
             raise LayoutError(f"{entry} is not a regular file; resolve by hand", code="broken")
         os.unlink(entry)
+        if label:
+            _checkpoint(f"remove:{label}:{name}")
     os.rmdir(path)
 
 
@@ -489,7 +506,13 @@ def _convert_item(gitdir: str, store: str, item: _Item) -> None:
         os.symlink(item.target, orig)
         _fsync_dir(odir)
         _checkpoint(f"swap:{item.link}")
-        _remove_flat_dir(backup)
+        # One rename marks the original as discarded before any file of it
+        # goes; revert then knows the store copy is the complete one.
+        trash = os.path.join(odir, _TRASH_PREFIX + oname)
+        os.rename(backup, trash)
+        _fsync_dir(odir)
+        _checkpoint(f"discard:{item.link}")
+        _remove_flat_dir(trash, label=item.link)
     _fsync_dir(odir)
     _checkpoint(f"link:{item.link}")
 
@@ -502,6 +525,12 @@ def _revert_item(gitdir: str, store: str, item: _Item, interrupted: bool) -> Non
     odir, oname = os.path.split(orig)
     okind, dkind = _entry_type(orig), _entry_type(dest)
     backup = os.path.join(odir, _BACKUP_PREFIX + oname)
+    trash = os.path.join(odir, _TRASH_PREFIX + oname)
+    if item.type == "dir" and not item.created and _entry_type(trash) == "dir":
+        # Stopped while deleting the discarded original: the link and the
+        # complete store copy are in place. Finish the deletion.
+        _remove_flat_dir(trash)
+        _fsync_dir(odir)
     if item.type == "dir" and not item.created and _entry_type(backup) == "dir":
         # Stopped after moving the original directory aside: put it back and
         # drop the copy.
@@ -555,6 +584,22 @@ def _revert_item(gitdir: str, store: str, item: _Item, interrupted: bool) -> Non
     _fsync_dir(odir)
 
 
+def _renew_pointer(project: str, worktree: str) -> None:
+    """Give a submodule's ``.git`` pointer a fresh inode.
+
+    The pointer stays in the work tree behind a read-only mount; a hard
+    link made to it before the conversion would otherwise keep a writable
+    name for it. The content is unchanged, so revert has nothing to restore.
+    """
+    wt = os.path.join(project, worktree)
+    new = os.path.join(wt, _POINTER_NEW)
+    _copy_fresh(os.path.join(wt, ".git"), new)
+    _checkpoint(f"pointer-copy:{worktree}")
+    os.replace(new, os.path.join(wt, ".git"))
+    _fsync_dir(wt)
+    _checkpoint(f"pointer:{worktree}")
+
+
 def revert(project: str) -> list:
     """Move every protected entry back; finish an interrupted conversion."""
     project = os.path.normpath(project)
@@ -586,6 +631,10 @@ def revert(project: str) -> list:
     for it in reversed([_Item.from_doc(d) for d in doc["items"]]):
         _revert_item(gitdir, store, it, interrupted)
         done.append(it.link)
+    for sub in doc.get("submodules", []):
+        new = os.path.join(project, sub.get("worktree") or "", _POINTER_NEW)
+        if sub.get("worktree") and _entry_type(new) == "file":
+            os.unlink(new)  # a copy that never replaced the pointer
     for sub in sorted((s["gitdir"] for s in doc.get("submodules", [])), key=len, reverse=True):
         path = os.path.join(store, sub)
         while path != store and _entry_type(path) == "dir" and not os.listdir(path):
@@ -628,6 +677,9 @@ def convert(project: str) -> dict:
         _checkpoint("manifest")
         for doc in plan["items"]:
             _convert_item(gitdir, store, _Item.from_doc(doc))
+        for sub in plan["submodules"]:
+            if sub["worktree"]:
+                _renew_pointer(project, sub["worktree"])
         os.mkdir(os.path.join(store, HELPERS_DIR), 0o755)
         fsops.write_atomic(os.path.join(store, README_NAME), README_TEXT.encode(), 0o644)
         _checkpoint("complete")
@@ -668,6 +720,16 @@ def convert(project: str) -> dict:
 
 # --- host check -------------------------------------------------------------------------
 
+def _single_name(path: str, shown: str, errors: list) -> None:
+    """Every protected non-directory (store files, the links, submodule
+    pointers) must have exactly one name: another one outside the protected
+    mounts would stay writable."""
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
+        errors.append(f"{shown} has {st.st_nlink} names (hard links); a name outside the "
+                      "protected mounts would stay writable")
+
+
 def check(project: str, home: str = "", host_git: bool = True) -> dict:
     """Verify the layout on disk. ``errors`` mean no protection; ``unprotected``
     names parts the layout does not cover. ``host_git``: also read the
@@ -702,6 +764,8 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
         orig, dest = os.path.join(gitdir, it.link), os.path.join(store, it.store)
         if _entry_type(orig) != "link" or os.readlink(orig) != it.target:
             errors.append(f".git/{it.link} is not the Boxa link to the Protected store")
+        else:
+            _single_name(orig, f".git/{it.link}", errors)
         if _entry_type(dest) != it.type:
             errors.append(f"{STORE_NAME}/{it.store} is missing or not a plain {it.type}")
         elif it.type == "dir":
@@ -713,11 +777,7 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
     for dirpath, dirnames, filenames in os.walk(store):
         for name in dirnames + filenames:
             path = os.path.join(dirpath, name)
-            st = os.lstat(path)
-            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-                errors.append(f"{os.path.relpath(path, os.path.dirname(store))} has "
-                              f"{st.st_nlink} names (hard links); a name outside the store "
-                              "would stay writable")
+            _single_name(path, os.path.relpath(path, os.path.dirname(store)), errors)
     for d in doc["items"]:
         it = _Item.from_doc(d)
         dest = os.path.join(store, it.store)
@@ -745,6 +805,12 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
                 for f in res.findings:
                     unprotected.append(f"{f.message}. The hook is kept unchanged; propose a "
                                        "version without it to protect it.")
+    if host_git:
+        # Where host Git publishes depends on every configuration file of a
+        # repository together with the host user's own configuration.
+        for repo in [""] + [s["gitdir"] for s in doc.get("submodules", [])]:
+            res = check_destinations(project, home, repo)
+            unprotected.extend(f.message for f in res.findings)
     helpers = os.path.join(store, HELPERS_DIR)
     if _entry_type(helpers) == "dir":
         for name in sorted(os.listdir(helpers)):
@@ -759,6 +825,8 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
             ptr = os.path.join(project, sub["worktree"], ".git")
             if _entry_type(ptr) != "file":
                 errors.append(f"{sub['worktree']}/.git is not a pointer file")
+            else:
+                _single_name(ptr, f"{sub['worktree']}/.git", errors)
     wts = os.path.join(gitdir, "worktrees")
     if _entry_type(wts) == "dir":
         for name in sorted(os.listdir(wts)):
