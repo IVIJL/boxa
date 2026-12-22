@@ -437,5 +437,51 @@ class SharedCheckout(_ViewBase):
         fx.git("remote", "remove", "peer")
 
 
+@unittest.skipUnless(gs.docker_ready(), f"docker with a local {gs.IMAGE} image is not available")
+class RebaseState(_ViewBase):
+    """Issue 12: under the pinned layout the agent still writes rebase state,
+    host Git runs its program lines, and the host check names them first."""
+
+    def tearDown(self):
+        self.fx.git("rebase", "--abort", check=False)
+        self.fx.clear_markers()
+
+    def named(self) -> list:
+        return gitlayout.check(self.fx.project)["danger"]
+
+    def test_state_from_nothing_is_written_run_and_named(self):
+        fx = self.fx
+        proc = self.agent('h=$(git rev-parse HEAD) && mkdir "$G/rebase-merge" && cd "$G/rebase-merge"'
+                          ' && printf "exec touch %s\\n" "$M/r12a" > git-rebase-todo && : > done'
+                          ' && : > interactive && echo "$h" > onto && echo "$h" > orig-head'
+                          ' && echo refs/heads/main > head-name')
+        self.assertEqual(proc.returncode, 0, "the layout does not refuse this write: " + proc.stderr)
+        self.assertEqual(len(self.named()), 1, self.named())
+        self.assertFalse(fx.fired("r12a"))
+        fx.git("rebase", "--continue")
+        self.assertTrue(fx.fired("r12a"), "the documented limit: host Git runs the line")
+        self.assertEqual(protected_state(fx), self.baseline)
+
+    def test_a_line_added_to_the_hosts_rebase_is_written_run_and_named(self):
+        fx = self.fx
+        fx.git("commit", "-q", "--allow-empty", "-m", "one")
+        fx.git("commit", "-q", "--allow-empty", "-m", "two")
+        fx.git("rebase", "-q", "-i", "--keep-empty", "HEAD~2",
+               env=fx.env(GIT_SEQUENCE_EDITOR="sed -i 1s/^pick/edit/"))
+        self.assertEqual(self.named(), [])
+        proc = self.agent('printf "exec touch %s\\n" "$M/r12b" >> "$G/rebase-merge/git-rebase-todo"')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.named()), 1, self.named())
+        fx.git("rebase", "--continue", env=fx.env(GIT_EDITOR="true"))
+        self.assertTrue(fx.fired("r12b"), "the documented limit: host Git runs the line")
+
+    def test_the_agents_own_rebase_still_works(self):
+        proc = self.agent("git switch -q -c r12 && git commit -q --allow-empty -m a"
+                          " && GIT_SEQUENCE_EDITOR=true git rebase -q -i --keep-empty main"
+                          " && git switch -q main && git branch -q -D r12")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.named(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

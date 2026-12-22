@@ -124,6 +124,11 @@ agent's note or a credential.
 - **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
   the notification cannot be clicked.
 
+The server also warns when the rebase to-do of a Project in the policy
+contains lines that run a program, because the Container can write that
+file and host Git runs the lines on `git rebase --continue`. See
+[Rebase state](protected-git.md#rebase-state-reported-not-blocked).
+
 If no backend can deliver a notification, the server logs that and points to
 `boxa review list`.
 

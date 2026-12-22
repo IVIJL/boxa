@@ -28,6 +28,7 @@ impact and agreed. Keep a voluntary test installation separate from both.
 - [09 — Verify the same publication checks in T3 Lab](09-t3-parity.md)
 - [11 — Manage worktrees and nested repositories under protection](11-worktrees-nested-repos.md)
 - [12 — Stop a Container from running code through host rebase state](12-rebase-state.md)
+- [13 — Mount the Git protection and start the review service from the launcher](13-launcher-wiring.md)
 
 ## Comments
 

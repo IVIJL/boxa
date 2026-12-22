@@ -8,6 +8,7 @@ the host policy, the base and new snapshots from host storage.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -53,6 +54,7 @@ class ReviewService:
         self.paths = paths
         self.clock = clock
         self.store = Store(paths, clock)
+        self._rebase_announced: dict = {}  # Project key -> digest of the announced lines
 
     # --- setup --------------------------------------------------------------
 
@@ -335,6 +337,48 @@ class ReviewService:
             self.log(f"notification not delivered for {failed} pending change(s): no working "
                      "desktop notification backend. See them with: boxa review list")
         return len(messages)
+
+    def rebase_alerts(self) -> list:
+        """Projects whose rebase to-do gained lines that run a program.
+
+        One ``(title, body)`` per Project and distinct set of lines; the
+        same set is not announced twice by this instance. The text names
+        the Project and the count only. The lines themselves are written
+        by the agent, so they are shown by ``boxa review git-layout check``
+        in a terminal and never in a notification."""
+        alerts = []
+        for key in self.load_policy().projects:
+            try:
+                findings = gitlayout.rebase_findings(key)
+            except (gitlayout.LayoutError, OSError):
+                continue
+            if not findings:
+                self._rebase_announced.pop(key, None)
+                continue
+            digest = hashlib.sha256(json.dumps(
+                [[f["where"], f["lines"]] for f in findings]).encode()).hexdigest()
+            if self._rebase_announced.get(key) == digest:
+                continue
+            self._rebase_announced[key] = digest
+            count = sum(len(f["lines"]) for f in findings) or len(findings)
+            body = (f"Project {os.path.basename(key)}: the rebase to-do has {count} line(s) "
+                    "that run a program on this machine. The Container can write them and "
+                    "Boxa cannot block it. Before `git rebase --continue` or `--skip`, run: "
+                    f"boxa review git-layout check {key}")
+            self.log(f"DANGER: rebase to-do with program lines in {key}; do not continue the "
+                     f"rebase before: boxa review git-layout check {key}")
+            alerts.append(("DANGER: do NOT continue the rebase yet", body))
+        return alerts
+
+    def notify_rebase(self, platform, base_url: str) -> int:
+        """Send :meth:`rebase_alerts`; returns how many were due."""
+        alerts = self.rebase_alerts()
+        failed = sum(1 for title, body in alerts
+                     if platform.notify(title, body, f"{base_url}/", None) is False)
+        if failed:
+            self.log(f"notification not delivered for {failed} rebase warning(s): no working "
+                     "desktop notification backend")
+        return len(alerts)
 
     # --- decisions ----------------------------------------------------------
 

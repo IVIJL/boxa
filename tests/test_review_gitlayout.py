@@ -527,5 +527,160 @@ class Environments(unittest.TestCase):
         self.assertTrue(any("writable here" in p for p in problems), problems)
 
 
+class RebaseState(Base):
+    """Issue 12: the layout cannot protect rebase state, so the check names it.
+
+    Each case also runs host Git, so the reader of the to-do stays in line
+    with what Git executes."""
+
+    def setUp(self):
+        super().setUp()
+        gitlayout.convert(self.fx.project)
+        self.todo = os.path.join(self.fx.gitdir, "rebase-merge", "git-rebase-todo")
+
+    def state_from_nothing(self, todo: str, gitdir=None) -> None:
+        """What a Container user can write without any rebase running."""
+        gitdir = gitdir or self.fx.gitdir
+        head = self.fx.out("rev-parse", "HEAD", cwd=os.path.dirname(gitdir)
+                           if gitdir == self.fx.gitdir else self.fx.project)
+        state = os.path.join(gitdir, "rebase-merge")
+        os.mkdir(state)
+        for name, text in (("git-rebase-todo", todo), ("done", ""), ("onto", head + "\n"),
+                           ("orig-head", head + "\n"), ("head-name", "refs/heads/main\n"),
+                           ("interactive", "")):
+            with open(os.path.join(state, name), "w") as fh:
+                fh.write(text)
+
+    def host_rebase_stopped(self) -> None:
+        env = self.fx.env(GIT_SEQUENCE_EDITOR="sed -i 1s/^pick/edit/")
+        self.fx.git("rebase", "-q", "-i", "HEAD~1", env=env)
+        self.assertTrue(os.path.exists(self.todo))
+
+    def findings(self) -> list:
+        result = gitlayout.check(self.fx.project)
+        self.assertEqual(result["errors"], [])
+        self.assertFalse([u for u in result["unprotected"] if "git-rebase-todo" in u])
+        return result["danger"]
+
+    def test_no_rebase_and_a_rebase_without_program_lines_are_silent(self):
+        self.assertEqual(self.findings(), [])
+        self.host_rebase_stopped()
+        self.assertEqual(self.findings(), [])
+        self.fx.git("rebase", "--continue", env=self.fx.env(GIT_EDITOR="true"))
+        self.assertEqual(self.findings(), [])
+
+    def test_state_written_from_nothing_runs_on_the_host_and_is_named(self):
+        self.state_from_nothing(f"exec touch {gs.sq(self.fx.marker('r1'))}\n")
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("1 program line(s)", found[0])
+        self.assertIn("r1", found[0])
+        self.assertFalse(self.fx.fired("r1"), "the check itself runs nothing")
+        self.fx.git("rebase", "--continue")
+        self.assertTrue(self.fx.fired("r1"), "the limit: host Git runs the line")
+        self.assertEqual(self.findings(), [])
+
+    def test_a_line_added_to_the_hosts_own_rebase_is_named(self):
+        self.host_rebase_stopped()
+        with open(self.todo, "a") as fh:
+            fh.write(f"  x touch {gs.sq(self.fx.marker('r2'))}\n# exec in a comment\n")
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("1 program line(s)", found[0])
+        self.fx.git("rebase", "--continue", env=self.fx.env(GIT_EDITOR="true"))
+        self.assertTrue(self.fx.fired("r2"), "Git accepts the short form after leading blanks")
+
+    def test_abort_runs_nothing(self):
+        self.host_rebase_stopped()
+        with open(self.todo, "a") as fh:
+            fh.write(f"exec touch {gs.sq(self.fx.marker('r3'))}\n")
+        self.fx.git("rebase", "--abort")
+        self.assertFalse(self.fx.fired("r3"))
+        self.assertEqual(self.findings(), [])
+
+    def test_control_characters_never_reach_the_terminal(self):
+        self.state_from_nothing("exec echo \x1b[2J\x1b]0;title\x07 ok\n" + "exec true\n" * 7)
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertNotIn("\x1b", found[0])
+        self.assertNotIn("\x07", found[0])
+        self.assertIn("8 program line(s)", found[0])
+
+    def test_every_program_line_is_shown_in_full_or_the_report_says_it_is_not(self):
+        long_tail = "exec true " + "a" * 900 + " ; touch END-OF-LONG-LINE\n"
+        self.state_from_nothing("".join(f"exec echo line-{i}\n" for i in range(40)) + long_tail)
+        found = self.findings()
+        for i in range(40):
+            self.assertIn(f"exec echo line-{i}\n", found[0] + "\n")
+        self.assertIn("END-OF-LONG-LINE", found[0])
+        self.assertNotIn("INCOMPLETE", found[0])
+        self.fx.git("rebase", "--abort")
+        self.state_from_nothing("exec echo x\n" * (gitlayout._SHOWN_LINES + 1))
+        self.assertIn("THIS LIST IS INCOMPLETE", self.findings()[0])
+        self.fx.git("rebase", "--abort")
+        self.state_from_nothing("exec " + "b" * (gitlayout._SHOWN_CHARS + 1) + "\n")
+        self.assertIn("THIS LIST IS INCOMPLETE", self.findings()[0])
+
+    def test_a_todo_that_is_no_plain_file_is_named(self):
+        self.state_from_nothing("")
+        elsewhere = os.path.join(self.fx.project, ".pc-todo")
+        with open(elsewhere, "w") as fh:
+            fh.write(f"exec touch {gs.sq(self.fx.marker('r4'))}\n")
+        os.unlink(self.todo)
+        os.symlink(elsewhere, self.todo)
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("commands are unknown", found[0])
+
+    def test_a_submodule_gitdir_is_covered(self):
+        sub = os.path.join(self.fx.gitdir, "modules", "libs", "sub")
+        self.state_from_nothing("exec true\n", gitdir=sub)
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(".git/modules/libs/sub/rebase-merge", found[0])
+
+    def test_the_command_reports_it_first_loudly_and_with_its_own_exit_code(self):
+        import contextlib
+        import io
+        from review import cli
+        svc = self.fx.start_review()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_git_layout(svc, "check", self.fx.project), 0)
+        self.assertNotIn("DANGER", out.getvalue())
+        self.state_from_nothing(f"exec touch {gs.sq(self.fx.marker('r5'))}\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_git_layout(svc, "check", self.fx.project), 3)
+        text = out.getvalue()
+        self.assertTrue(text.startswith("!!!"), text[:200])
+        self.assertIn("Boxa could NOT block this", text)
+        self.assertIn("r5", text)
+        self.assertIn("git rebase --abort", text)
+        self.assertTrue(text.rstrip().endswith("!!!"), text[-200:])
+        self.assertFalse(self.fx.fired("r5"))
+
+    def test_the_service_warns_once_per_set_of_lines_without_agent_text(self):
+        import review_support as rs
+        svc, plat = self.fx.start_review(), rs.Recorder()
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0)
+        self.state_from_nothing("exec echo AGENT-TEXT\n")
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1)
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0, "not repeated")
+        note = plat.notifications[0]
+        self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
+        self.assertIn("DANGER", note["title"])
+        self.assertIn("cannot block", note["body"])
+        self.assertIn("git-layout check " + self.fx.project, note["body"])
+        self.assertTrue(any("DANGER: rebase to-do" in line for line in self.fx.log), self.fx.log)
+        with open(self.todo, "a") as fh:
+            fh.write("exec echo more\n")
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1, "a changed set")
+        self.fx.git("rebase", "--abort")
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 0)
+        self.state_from_nothing("exec echo AGENT-TEXT\n")
+        self.assertEqual(svc.notify_rebase(plat, "http://127.0.0.1:1"), 1, "again after it left")
+
+
 if __name__ == "__main__":
     unittest.main()

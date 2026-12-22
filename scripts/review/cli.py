@@ -91,6 +91,9 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 svc.sweep()
                 if not args.no_notify:
                     svc.notify(platform, server.instance, server.base_url)
+                    svc.notify_rebase(platform, server.base_url)
+                else:
+                    svc.rebase_alerts()  # still logged
                 if time.time() - last_gc > GC_INTERVAL:
                     svc.store.gc()
                     last_gc = time.time()
@@ -188,6 +191,29 @@ def cmd_check(svc: ReviewService) -> int:
     return 0
 
 
+def _loud(text: str) -> str:
+    """Bold red on a terminal, plain text elsewhere."""
+    return f"\x1b[1;31m{text}\x1b[0m" if sys.stdout.isatty() else text
+
+
+def _print_danger(items: list) -> None:
+    """Rebase state that runs a program on the host. Boxa cannot block it,
+    so the report must be impossible to read past."""
+    bar = "!" * 78
+    print(_loud(bar))
+    print(_loud("!!! DANGER: `git rebase --continue` or `--skip` here would RUN A PROGRAM"))
+    print(_loud("!!! on this machine, taken from a file the Container can write."))
+    print(_loud("!!! Boxa could NOT block this. Nothing has run yet."))
+    print(_loud(bar))
+    for item in items:
+        print(f"  {item}")
+    print("Do NOT continue or skip this rebase until you have read every line above.")
+    print("  A line you did not write yourself:  git rebase --edit-todo   (remove it)")
+    print("  A rebase you did not start:         git rebase --abort")
+    print("  `git rebase --abort` runs none of these lines.")
+    print(_loud(bar) + "\n")
+
+
 def _policy_snippet(store: str) -> str:
     return json.dumps({"id": "git", "kind": "git-store", "path": store,
                        "effect": "Change the protected Git configuration, hooks or helpers",
@@ -225,6 +251,9 @@ def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
         result = gitlayout.check(key, home)
     except gitlayout.LayoutError as exc:
         return _err(f"git-layout {action}: {exc}")
+    danger = result.get("danger", [])
+    if danger:
+        _print_danger(danger)
     for err in result["errors"]:
         print(f"ERROR: {err}")
     for item in result["unprotected"]:
@@ -236,6 +265,9 @@ def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
         print("\nThe layout is not intact: no protection is claimed for this checkout.")
         return 1
     print("\nThe layout on disk is intact.")
+    if danger:
+        print(_loud("!!! DANGER above: read the rebase to-do before you continue the rebase. !!!"))
+        return 3
     return 0
 
 

@@ -730,9 +730,85 @@ def _single_name(path: str, shown: str, errors: list) -> None:
                       "protected mounts would stay writable")
 
 
+# --- rebase state -----------------------------------------------------------------------------
+
+REBASE_TODO = os.path.join("rebase-merge", "git-rebase-todo")
+_TODO_LIMIT = 4 * 1024 * 1024
+# Far above any real to-do: the report shows every program line in full. Past
+# these bounds it says that it is incomplete instead of hiding the rest.
+_SHOWN_LINES = 500
+_SHOWN_CHARS = 4000
+_INCOMPLETE = ("THIS LIST IS INCOMPLETE. Read the whole to-do yourself before anything else: "
+               "git rebase --edit-todo")
+
+
+def _printable(text: str) -> str:
+    """Agent-written text for a terminal: one line, no control characters."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _program_lines(data: bytes) -> list:
+    """To-do lines whose command makes Git run a shell line (``exec``, ``x``).
+
+    Git skips leading blanks and takes the first word as the command."""
+    found = []
+    for raw in data.decode("utf-8", "replace").splitlines():
+        words = raw.strip(" \t").split(None, 1)
+        if words and words[0].lower() in ("exec", "x"):
+            found.append(raw.strip())
+    return found
+
+
+def _rebase_gitdirs(gitdir: str) -> list:
+    """(shown name, path) of every gitdir that can hold its own rebase state."""
+    found = [(".git", gitdir)]
+    try:
+        found += [(f".git/modules/{n}", os.path.join(gitdir, "modules", n))
+                  for n in _find_submodules(gitdir)]
+    except LayoutError:
+        pass  # reported by the layout check
+    wts = os.path.join(gitdir, "worktrees")
+    if _entry_type(wts) == "dir":
+        found += [(f".git/worktrees/{n}", os.path.join(wts, n)) for n in sorted(os.listdir(wts))
+                  if _entry_type(os.path.join(wts, n)) == "dir"]
+    return found
+
+
+def rebase_findings(project: str) -> list:
+    """Rebase state that makes host Git run a program on ``rebase --continue``.
+
+    The agent can write ``rebase-merge/git-rebase-todo`` in a Shared
+    checkout, also for a rebase the host started, and the layout cannot
+    protect it: an empty ``rebase-merge`` on the host already reads as a
+    rebase in progress, so the Container cannot get its own. Each finding
+    is ``{"where", "lines", "message"}``; ``lines`` holds the raw to-do
+    lines, the message shows every one of them in full, one per row, with
+    control characters replaced."""
+    findings = []
+    for shown, gitdir in _rebase_gitdirs(_gitdir(os.path.normpath(project))):
+        where = f"{shown}/{REBASE_TODO}"
+        try:
+            data = fsops.read_regular(os.path.join(gitdir, REBASE_TODO), _TODO_LIMIT)
+        except fsops.FsError:
+            findings.append({"where": where, "lines": [], "message":
+                             f"{where} is not a plain file below a plain directory or is too "
+                             "large to read, so its commands are unknown"})
+            continue
+        lines = _program_lines(data) if data else []
+        if not lines:
+            continue
+        rows = [f"{where}: {len(lines)} program line(s):"]
+        rows += [f"    {_printable(line)[:_SHOWN_CHARS]}" for line in lines[:_SHOWN_LINES]]
+        if len(lines) > _SHOWN_LINES or any(len(line) > _SHOWN_CHARS for line in lines):
+            rows.append(f"    {_INCOMPLETE}")
+        findings.append({"where": where, "lines": lines, "message": "\n".join(rows)})
+    return findings
+
+
 def check(project: str, home: str = "", host_git: bool = True) -> dict:
     """Verify the layout on disk. ``errors`` mean no protection; ``unprotected``
-    names parts the layout does not cover. ``host_git``: also read the
+    names parts the layout does not cover; ``danger`` names rebase state that
+    would run a program on the host right now. ``host_git``: also read the
     configuration through the links with Git (not in a Container root phase,
     where Git refuses a repository another user owns)."""
     return _check(project, home, host_git, pending=False)
@@ -744,7 +820,10 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
     project = os.path.normpath(project)
     gitdir, store = _gitdir(project), store_dir(project)
     errors, unprotected = [], []
-    result = {"project": project, "errors": errors, "unprotected": unprotected}
+    # ``danger``: host Git would run agent-writable input now, and nothing
+    # blocks it. Reported apart from ``unprotected`` so that no caller can
+    # show it as one more line of a list.
+    result = {"project": project, "errors": errors, "unprotected": unprotected, "danger": []}
     if _entry_type(gitdir) != "dir":
         errors.append(".git is not a directory")
         return result
@@ -841,6 +920,7 @@ def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
                                    "configuration and hooks are not protected (issue 11)")
     except LayoutError as exc:
         unprotected.append(str(exc))
+    result["danger"] = [f["message"] for f in rebase_findings(project)]
     problem = _host_git_ok(project) if host_git else None
     if problem:
         errors.append(problem)
