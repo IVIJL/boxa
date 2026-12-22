@@ -122,6 +122,50 @@ class ConvertAndRevert(Base):
         self.assertEqual(cm.exception.code, "helpers")
         self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
 
+    def test_hard_links_made_before_the_conversion_stay_outside_the_store(self):
+        # First-round review finding 1: before the conversion the Container
+        # can give any file of .git a second name. Every file that enters the
+        # store is a fresh copy, so the second name no longer reaches it.
+        hook = self.add_user_hook("pre-commit")
+        g = self.fx.gitdir
+        sub_remotes = os.path.join(g, "modules", "libs", "sub", "remotes")
+        os.makedirs(sub_remotes, exist_ok=True)
+        legacy = os.path.join(sub_remotes, "deploy")
+        with open(legacy, "w") as fh:
+            fh.write(f"URL: {self.fx.remote}\n")
+        aliases = {os.path.join(g, "config"): "config", hook: "hook",
+                   os.path.join(g, "modules", "libs", "sub", "config"): "subcfg",
+                   legacy: "legacy"}
+        for src, name in aliases.items():
+            os.link(src, os.path.join(g, f"pc-alias-{name}"))
+        before = self.fx.tree_state()
+        gitlayout.convert(self.fx.project)
+        gitlayout.revert(self.fx.project)
+        self.assertEqual(self.fx.tree_state(), before, "the round trip keeps every name")
+        gitlayout.convert(self.fx.project)
+        for dirpath, _dirs, files in os.walk(self.fx.store):
+            for name in files:
+                path = os.path.join(dirpath, name)
+                self.assertEqual(os.lstat(path).st_nlink, 1, path)
+        # The Container now writes every old name.
+        with open(os.path.join(g, "pc-alias-config"), "a") as fh:
+            fh.write(f'[core]\n\tfsmonitor = "touch {self.fx.marker("fsmon")}; false #"\n')
+        with open(os.path.join(g, "pc-alias-hook"), "w") as fh:
+            fh.write(f"#!/bin/sh\ntouch {gs.sq(self.fx.marker('alias-hook'))}\n")
+        with open(os.path.join(g, "pc-alias-subcfg"), "a") as fh:
+            fh.write(f'[core]\n\tfsmonitor = "touch {self.fx.marker("sub-fsmon")}; false #"\n')
+        with open(os.path.join(g, "pc-alias-legacy"), "w") as fh:
+            fh.write("URL: /nonexistent/evil.git\n")
+        self.fx.git("status", "--porcelain")
+        self.fx.git("commit", "-q", "--allow-empty", "-m", "host commit")
+        self.assertFalse(self.fx.fired("fsmon"))
+        self.assertFalse(self.fx.fired("sub-fsmon"))
+        self.assertFalse(self.fx.fired("alias-hook"))
+        self.assertTrue(self.fx.fired("pre-commit"), "the stored copy of the hook runs")
+        with open(os.path.join(self.fx.store, "modules", "libs", "sub", "remotes", "deploy")) as fh:
+            self.assertEqual(fh.read(), f"URL: {self.fx.remote}\n")
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+
     def test_revert_keeps_what_the_host_added_since(self):
         gitlayout.convert(self.fx.project)
         self.fx.git("config", "--worktree", "core.sparseCheckout", "false", check=False)
@@ -219,6 +263,30 @@ class Unsupported(Base):
         os.symlink("../../scripts/check.sh", os.path.join(self.fx.gitdir, "hooks", "pre-commit"))
         self.refused("symlink")
 
+    def test_submodule_config_worktree_include(self):
+        # First-round review finding 2: an existing submodule's
+        # config.worktree enters the store and is checked like its config.
+        sub = os.path.join(self.fx.project, "libs", "sub")
+        self.fx.git("config", "extensions.worktreeConfig", "true", cwd=sub)
+        with open(os.path.join(self.fx.gitdir, "modules", "libs", "sub", "config.worktree"),
+                  "w") as fh:
+            fh.write(f"[include]\n\tpath = {self.fx.project}/agent.cfg\n")
+        self.refused("modules/libs/sub/config.worktree has include.path")
+
+    def test_submodule_legacy_remote_symlink(self):
+        remotes = os.path.join(self.fx.gitdir, "modules", "libs", "sub", "remotes")
+        os.makedirs(remotes, exist_ok=True)
+        os.symlink("../../../../scripts/check.sh", os.path.join(remotes, "deploy"))
+        self.refused("modules/libs/sub/remotes/deploy is a symlink")
+
+    def test_an_error_of_the_final_check_rolls_back(self):
+        # A key the preflight does not look at but the host check refuses:
+        # the conversion checks its own result and undoes itself.
+        self.fx.git("config", "extensions.worktreeConfig", "true")
+        with open(os.path.join(self.fx.gitdir, "config.worktree"), "w") as fh:
+            fh.write(f"[core]\n\tworktree = {self.fx.project}\n")
+        self.refused("core.worktree")
+
     def test_linked_worktrees(self):
         self.fx.git("worktree", "add", "-q", ".worktrees/wa", "-b", "wa")
         self.refused("linked worktrees")
@@ -289,6 +357,20 @@ class Check(Base):
         self.assertTrue(any("scripts/check.sh" in u for u in result["unprotected"]),
                         result["unprotected"])
 
+    def test_a_store_file_with_another_name_is_an_error(self):
+        outside = os.path.join(self.fx.tmp, "alias")
+        os.link(os.path.join(self.fx.store, "config"), outside)
+        errors = gitlayout.check(self.fx.project)["errors"]
+        self.assertTrue(any("boxa-protected/config has 2 names" in e for e in errors), errors)
+        os.unlink(outside)
+        hook = os.path.join(self.fx.store, "hooks", "pre-push")
+        with open(hook, "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.link(hook, outside)
+        errors = gitlayout.check(self.fx.project)["errors"]
+        self.assertTrue(any("boxa-protected/hooks/pre-push has 2 names" in e for e in errors),
+                        errors)
+
     def test_new_linked_worktree_is_named_unprotected(self):
         self.fx.git("worktree", "add", "-q", ".worktrees/wa", "-b", "wa")
         unprotected = gitlayout.check(self.fx.project)["unprotected"]
@@ -303,7 +385,8 @@ class Check(Base):
             f"{g}/modules/libs/sub": False, f"{p}/libs": False, f"{p}/libs/sub": False,
             f"{p}/libs/sub/.git": True})
         self.assertIn(f"{g}/modules/libs/sub/hooks", plan["pins"])
-        self.assertEqual(len(plan["pins"]), 10)
+        self.assertIn(f"{g}/modules/libs/sub/remotes", plan["pins"])
+        self.assertEqual(len(plan["pins"]), 12)
 
 
 class Environments(unittest.TestCase):
@@ -329,6 +412,21 @@ class Environments(unittest.TestCase):
             self.assertFalse(supported, name)
             self.assertIn("No protection is claimed" if name != "windows-git" else "H08", reason)
         self.assertTrue(gitlayout.ENVIRONMENTS["wsl-host"][1])
+
+    def test_view_verification_applies_the_host_check(self):
+        # First-round review finding 2: the pin verification refuses an
+        # include in the store, as the host check does.
+        fx = gs.GitFixture(submodule=False)
+        self.addCleanup(fx.cleanup)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_NOSYSTEM": "1"}):
+            gitlayout.convert(fx.project)
+            with open(os.path.join(fx.store, "config"), "a") as fh:
+                fh.write(f"[include]\n\tpath = {fx.project}/agent.cfg\n")
+            mountinfo = os.path.join(fx.tmp, "mountinfo")
+            with open(mountinfo, "w") as fh:
+                fh.write(f"1 0 8:1 / {fx.project} rw,relatime - ext4 /dev/sda rw\n")
+            problems = gitlayout.verify_view(fx.project, mountinfo)
+        self.assertTrue(any("include.path" in p for p in problems), problems)
 
     def test_a_view_without_the_mounts_is_unprotected(self):
         fx = gs.GitFixture(submodule=False)

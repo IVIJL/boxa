@@ -34,6 +34,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
@@ -51,6 +52,7 @@ __all__ = [
     "check_script",
     "check_member",
     "git_env",
+    "host_git_env",
 ]
 
 STORE_NAME = "boxa-protected"
@@ -295,23 +297,126 @@ def _url_problem(url: str, paths: _Paths) -> Optional[str]:
     if "::" in url.split("/", 1)[0]:
         return None  # another remote helper, looked up on PATH
     if "://" in url:
-        if low.startswith("file://"):
-            local = url[7:]
-        else:
+        if not low.startswith("file://"):
             return None
+        # Git percent-decodes a file URL, then drops any host part
+        # (file://localhost/, file://x/ and file://%2F all reach a local path).
+        local = urllib.parse.unquote(url[7:], errors="surrogateescape")
+        if not local.startswith("/"):
+            local = local[local.index("/"):] if "/" in local else ""
+        if not local:
+            return "is a file URL without a path"
     elif re.match(r"^[^/:]+:", url) and not re.match(r"^[A-Za-z]:[\\/]", url):
         return None  # scp-like ssh address
     else:
         local = url
-    if not local.startswith("/") and not local.startswith("~"):
+    if local.startswith("~"):
+        if local.startswith("~/") and paths.home:
+            local = os.path.join(paths.home, local[2:])
+        elif not local.startswith("~/"):
+            local = os.path.expanduser(local)
+    if not local.startswith("/"):
         return "is a relative local path, which may resolve inside the Project"
-    if local.startswith("~/") and paths.home:
-        local = os.path.join(paths.home, local[2:])
-    norm = os.path.normpath(local)
-    if paths._within(norm, paths.project):
+    # Git collapses repeated slashes and resolves dot segments and symlinks
+    # when it opens the repository; compare the same resolved path.
+    norm = os.path.normpath(re.sub(r"/+", "/", local))
+    project = os.path.realpath(paths.project)
+    if paths._within(norm, paths.project) or paths._within(os.path.realpath(norm), project):
         return ("is a repository inside the Project; pushing there would run hooks the "
                 "Container can write")
     return None
+
+
+def host_git_env(home: str) -> dict:
+    """The host user's Git environment: their global and system config count."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home or "/nonexistent",
+           "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+    for key in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    if os.environ.get("XDG_CONFIG_HOME") and os.environ.get("HOME") == home:
+        env["XDG_CONFIG_HOME"] = os.environ["XDG_CONFIG_HOME"]
+    return env
+
+
+def _cfg_quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") \
+        .replace("\t", "\\t") + '"'
+
+
+# Keys whose value Git turns into a URL: a remote's URLs, a submodule URL,
+# and the remote names a push picks, which Git takes as a URL when the name
+# has a slash.
+def _url_keys(entries: list) -> tuple:
+    remotes, urls = {}, []
+    for key, value in entries:
+        section, sub, name = _split_key(key)
+        if section == "remote" and sub and name in ("url", "pushurl"):
+            remotes.setdefault(sub, set()).add(name)
+        elif (section == "submodule" and sub and name == "url") or _names_url(key, value):
+            urls.append((key, value))
+    return remotes, urls
+
+
+def _names_url(key: str, value: str) -> bool:
+    section, sub, name = _split_key(key)
+    return ((section == "branch" and bool(sub) and name in ("remote", "pushremote"))
+            or (section == "remote" and not sub and name == "pushdefault")) and "/" in value
+
+
+def _resolved_urls(entries: list, home: str) -> Optional[list]:
+    """``[(key, url)]`` as Git resolves the proposed configuration's URLs.
+
+    The URL entries alone go into a scratch repository and Git itself applies
+    ``url.<base>.insteadOf`` and ``pushInsteadOf`` from them and from the
+    host user's global configuration. Nothing is executed. None when Git
+    cannot resolve them.
+    """
+    remotes, urls = _url_keys(entries)
+    if not remotes and not urls:
+        return []
+    tmp = tempfile.mkdtemp(prefix="boxa-review-url-")
+    try:
+        repo = os.path.join(tmp, "repo")
+        for d in ("", "objects", "refs"):
+            os.mkdir(os.path.join(repo, d))
+        lines = ["[core]", "\trepositoryformatversion = 0", "\tbare = true"]
+        for key, value in entries:
+            section, sub, name = _split_key(key)
+            if (section, name) in (("remote", "url"), ("remote", "pushurl"),
+                                   ("url", "insteadof"), ("url", "pushinsteadof")) and sub:
+                sub_q = '"' + sub.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                lines += [f"[{section} {sub_q}]", f"\t{name} = {_cfg_quote(value)}"]
+        with open(os.path.join(repo, "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+        with open(os.path.join(repo, "config"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        env = host_git_env(home) if home else git_env(tmp)
+
+        def run(*args: str) -> Optional[list]:
+            proc = subprocess.run(["git", "--git-dir", repo, *args], env=env, cwd=tmp,
+                                  capture_output=True, timeout=30)
+            if proc.returncode != 0:
+                return None
+            return [u for u in proc.stdout.decode("utf-8", "surrogateescape").splitlines() if u]
+
+        out = []
+        for remote, names in sorted(remotes.items()):
+            queries = [("--push", "--all")] + ([("--all",)] if "url" in names else [])
+            for flags in queries:
+                got = run("remote", "get-url", *flags, "--", remote)
+                if got is None:
+                    return None
+                out += [(f"remote.{remote}.{'pushurl' if '--push' in flags else 'url'}", u)
+                        for u in got]
+        for key, value in urls:
+            got = run("ls-remote", "--get-url", "--", value)
+            if got is None:
+                return None
+            out += [(key, u) for u in got]
+        return out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_config(content: bytes, project: str, home: str = "",
@@ -324,7 +429,7 @@ def check_config(content: bytes, project: str, home: str = "",
         check.refuse("invalid-config", f"{where} is not valid Git configuration")
         return check
     paths = _Paths(project, home)
-    execs = []
+    execs, refused = [], set()
     for key, value in entries:
         section, sub, name = _split_key(key)
         if section in ("include", "includeif"):
@@ -373,15 +478,30 @@ def check_config(content: bytes, project: str, home: str = "",
             execs.append(key)
             continue
         if (section == "remote" and name in ("url", "pushurl")) or \
-                (section == "submodule" and name == "url"):
+                (section == "submodule" and name == "url") or _names_url(key, value):
             problem = _url_problem(value, paths)
             if problem:
                 check.refuse("project-remote", f"{where} sets {key}: the URL {problem}")
+                refused.add(key)
             continue
         if section == "url" and name in ("insteadof", "pushinsteadof") and sub:
             problem = _url_problem(sub, paths)
             if problem:
                 check.refuse("project-remote", f"{where} rewrites URLs to {sub!r}, which {problem}")
+    if not any(f.code == "include" for f in check.findings):
+        # The raw text is not what Git uses: rewrites from this file and from
+        # the host user's global configuration apply first.
+        resolved = _resolved_urls(entries, home)
+        if resolved is None:
+            check.refuse("project-remote", f"{where}: Git cannot resolve its remote URLs, so "
+                                           "their destination cannot be checked")
+        else:
+            for key, url in resolved:
+                problem = _url_problem(url, paths)
+                if problem and key not in refused:
+                    refused.add(key)
+                    check.refuse("project-remote", f"{where} sets {key}: Git resolves it to "
+                                                   f"{url!r}, which {problem}")
     if execs:
         check.notes.append("Sets commands the host runs: " + ", ".join(sorted(set(execs))))
     if check.helpers:

@@ -10,7 +10,9 @@ automatic because the host can validate it completely:
     of ``BRANCH`` does not change. The destination is compared as the push
     URLs Git itself resolves (``git remote get-url --push --all``), so
     ``url.<base>.insteadOf`` and ``pushInsteadOf`` rewrites from every
-    configuration scope are included.
+    configuration scope are included. Any ``includeIf "onbranch:..."`` in
+    effect refuses the automatic path: Git reads such config for the branch
+    that is checked out, not for the branch a later push runs from.
 
 Every Git call here only reads configuration and refs. None runs hooks,
 filters or fsmonitor.
@@ -25,7 +27,7 @@ import tempfile
 from typing import Optional
 
 from . import fsops
-from .gitcheck import STORE_NAME, parse_config
+from .gitcheck import STORE_NAME, host_git_env, parse_config
 
 __all__ = ["OpRefused", "plan_set_upstream", "host_git_env"]
 
@@ -34,18 +36,6 @@ class OpRefused(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def host_git_env(home: str) -> dict:
-    """The host user's Git environment: their global and system config count."""
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "LC_ALL": "C",
-           "GIT_TERMINAL_PROMPT": "0"}
-    for key in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    if os.environ.get("XDG_CONFIG_HOME") and os.environ.get("HOME") == home:
-        env["XDG_CONFIG_HOME"] = os.environ["XDG_CONFIG_HOME"]
-    return env
 
 
 def _git(gitdir: str, env: dict, *args: str) -> subprocess.CompletedProcess:
@@ -117,6 +107,15 @@ def plan_set_upstream(project: str, branch: str, upstream: str, env: dict) -> tu
         raise OpRefused("no-tracking-ref", f"there is no remote-tracking branch {upstream!r}; "
                                            "fetch it first")
     cfg = _effective(gitdir, env)
+    conditional = sorted(k for k in cfg if k.lower().startswith("includeif.onbranch:"))
+    if conditional:
+        # The configuration Git reads here is the one for the checked-out
+        # branch; a push from another branch can read different remotes.
+        raise OpRefused("branch-conditional-config",
+                        f"the host configuration has branch-conditional includes "
+                        f"({', '.join(conditional)}), so the destination of a push depends on "
+                        "the branch it runs from and cannot be checked here. That needs review: "
+                        f"boxa-review git config branch.{branch}.remote {remote}")
     pinned = _get(cfg, "branch", branch, "pushremote") or _get(cfg, "remote", None, "pushdefault")
     current = _get(cfg, "branch", branch, "remote")
     before = pinned or current or "origin"

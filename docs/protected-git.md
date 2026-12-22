@@ -21,7 +21,7 @@ the Container can read but cannot change. The agent proposes a change with
 `.git/boxa-protected/` and leaves relative links in their place:
 
 - `config`, `config.worktree`, `hooks`, `commondir` (`.`), `remotes`, `branches`;
-- the same for every existing submodule gitdir under `.git/modules/`;
+- the same six for every existing submodule gitdir under `.git/modules/`;
 - a new `helpers/` directory for scripts that approved hooks or configuration
   call.
 
@@ -39,7 +39,9 @@ The Container root phase then pins every link with `open_tree` and
 privileged `docker exec`). A pinned link cannot be removed, renamed or
 replaced. `docker run -v` cannot express this pin. After pinning, the same
 command checks the whole view against the mount table and fails with the
-missing pieces. `gitlayout verify PROJECT` repeats that check as any user.
+missing pieces, and with the content errors of the host check (an include or
+a refused key in a stored configuration, a store file with a second name).
+`gitlayout verify PROJECT` repeats that check as any user.
 
 Plain host Git follows the links for reads and writes. `git config`,
 `git remote add`, `git push -u` and DWIM tracking on the host write into the
@@ -116,8 +118,16 @@ version when it arrives and again just before it becomes active:
   Project and store helpers by absolute path. A relative path, a path into the
   Project, the work tree root or a tool that runs Project-defined commands
   (`make`, `npm`, `pre-commit` and similar) is refused. Remote, push and
-  submodule URLs and `url.*.insteadOf` targets may not point into the Project
-  and may not use `ext::` or `fd::`.
+  submodule URLs, `url.*.insteadOf` targets and a `branch.*.pushRemote`,
+  `branch.*.remote` or `remote.pushDefault` that Git takes as a URL (it has
+  a slash) may not point into the Project and may not use `ext::` or `fd::`.
+  The host compares what Git opens, not the raw text: a `file://` URL is
+  percent-decoded, its host part dropped (`file://localhost/`, `file://x/`),
+  repeated slashes collapsed and the path resolved with `..` and symlinks.
+  The remote URLs are also resolved by Git itself in a scratch repository
+  that holds only the proposed URL entries, together with the host user's
+  global configuration, so an `insteadOf` or `pushInsteadOf` rewrite that
+  produces a Project path is refused even when no single value names one.
 - **Hooks and helpers.** The same path rules, applied to the text of the
   script, including its interpreter line. This scan is a heuristic. It
   refuses what it recognizes. The diff stays the review.
@@ -152,7 +162,11 @@ and its push URLs as Git resolves them with `git remote get-url --push
 --all`. That includes `url.<base>.insteadOf` and `pushInsteadOf` from every
 configuration scope, the user's global one included. A tracking change that
 would publish elsewhere is refused as `destination-changes` and needs a
-reviewed proposal. The operation is recorded in history and can be restored
+reviewed proposal. Git evaluates an `includeIf "onbranch:..."` for the branch
+that is checked out, not for the branch a later push runs from, so while any
+such include is in effect the operation is refused as
+`branch-conditional-config` and the tracking entry needs a reviewed
+`boxa-review git config` proposal instead. The operation is recorded in history and can be restored
 like an approved change.
 
 ## Protecting execution inputs is not reviewing commits
@@ -182,22 +196,30 @@ with `boxa-review git status`.
 Unsupported repository layouts are refused before anything changes: `.git` as
 a file (a linked worktree or submodule checkout), a bare repository,
 `core.worktree`, `core.hooksPath`, includes, existing linked worktrees, nested
-submodules, hooks that are symlinks, and Projects on a Windows drive under
-`/mnt`.
+submodules, symlinks in `hooks`, `remotes` or `branches` (a submodule's
+included), and Projects on a Windows drive under `/mnt`.
 
 ## Conversion, revert and failure
 
-`convert` moves files with a hard link and an atomic swap of the link, so Git
-sees each file at every instant. Directories move by rename, then the link
-follows. A manifest in the store records each entry. A failure at any step
-rolls back what was done. A crash leaves the manifest, and `revert` finishes
+Every file enters the store as a fresh copy with the same bytes and mode and
+a link count of one. A hard link that the Container made to a file of `.git`
+before the conversion therefore keeps the old file, which Git no longer
+reads. A file is copied, then an atomic swap puts the link in its place, so
+Git sees the file at every instant. A directory is copied file by file, the
+original is renamed aside, the link takes its place, and the original is
+removed. Preflight checks every configuration file that enters the store,
+submodule `config.worktree` included. After the swap `convert` runs the full
+host `check` and rolls everything back when it reports an error; only then
+is the layout recorded as complete. A manifest in the store records each
+entry. A failure at any step rolls back what was done. A crash leaves the manifest, and `revert` finishes
 from the state on disk. `revert` moves everything back and keeps what the
 host added since. It refuses while approved helpers exist, because approved
 hooks may call them. Stop the Container before converting or reverting.
 
 `check` reports a broken layout as an error and claims no protection then:
-a link replaced by a regular file, a `core.hooksPath` added on the host, a
-missing store entry, an unfinished conversion. It lists what the layout does
+a link replaced by a regular file, a `core.hooksPath` or include added on the
+host, a missing store entry, a store file with more than one name (a hard
+link elsewhere would stay writable), an unfinished conversion. It lists what the layout does
 not cover as "Not protected": linked worktrees, submodules added after the
 conversion, and hooks or helpers that call Project files.
 
@@ -209,8 +231,10 @@ plain `sh` in the agent view, followed by an ordinary host Git command. All
 are blocked before they take effect, and the protected entries stay
 byte-identical: A01-A03, A05-A14, A17, A18, A27, A31 (also `.git/modules`
 itself), A32, the inner-container user namespace (A28, A34), and new rows for
-helpers (modify, rename, redirect by symlink), a new store entry and
-`config.worktree`. The same attacks in a view without the layout take effect,
+helpers (modify, rename, redirect by symlink), a new store entry,
+`config.worktree`, a legacy `remotes/<name>` of an existing submodule (A14S)
+and a hard link from a writable name to a store file (L01, refused with
+`EXDEV` because the store is its own mount). The same attacks in a view without the layout take effect,
 so the test detects a failure. In mutation runs, removing the pins or the
 ancestor binds made the matrix fail. Shared state holds in that view: staging, commits both ways
 with the agent's own committer identity, merge, rebase, stash, worktree add,

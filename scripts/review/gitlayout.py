@@ -11,9 +11,12 @@ Host side (``boxa review git-layout ...``):
   * :func:`convert` checks the repository, then moves ``config``,
     ``config.worktree``, ``hooks``, ``commondir``, ``remotes`` and
     ``branches`` (and those of every existing submodule gitdir) into the
-    store. Files move by hard link plus an atomic swap of the link, so Git
-    never sees them missing. A failure at any step undoes the steps done so
-    far; a crash leaves a manifest that :func:`revert` completes.
+    store. Every file enters the store as a fresh copy (link count one, so
+    no name made earlier reaches it), then an atomic swap puts the link in
+    place, so Git never sees a file missing. The full :func:`check` must
+    pass before the layout counts as complete. A failure at any step undoes
+    the steps done so far; a crash leaves a manifest that :func:`revert`
+    completes.
   * :func:`revert` moves everything back. It works from the state on disk,
     so it also finishes an interrupted conversion.
   * :func:`check` verifies the layout on disk and lists what it cannot
@@ -80,7 +83,9 @@ _MAIN_ITEMS = (("config", "file", None), ("config.worktree", "file", b""),
                ("hooks", "dir", True), ("commondir", "file", b".\n"),
                ("remotes", "dir", True), ("branches", "dir", True))
 _SUB_ITEMS = (("config", "file", None), ("config.worktree", "file", b""),
-              ("hooks", "dir", True), ("commondir", "file", b".\n"))
+              ("hooks", "dir", True), ("commondir", "file", b".\n"),
+              ("remotes", "dir", True), ("branches", "dir", True))
+_BACKUP_PREFIX = ".boxa-layout-old-"
 
 README_TEXT = """\
 This directory is the Protected store of a Boxa Shared checkout (ADR 0040).
@@ -164,6 +169,15 @@ def _check_cfg_layout(entries: list, where: str) -> None:
                               "there instead of the Protected store. Unset it first.")
         if low == "core.bare" and value.strip().lower() in ("true", "yes", "on", "1"):
             raise LayoutError(f"{where}: a bare repository is not a Shared checkout")
+
+
+def _check_cfg_file(path: str, where: str) -> None:
+    """An optional configuration file: absent, or regular and layout-safe."""
+    t = _entry_type(path)
+    if t not in (None, "file"):
+        raise LayoutError(f"{where} is not a regular file")
+    if t == "file":
+        _check_cfg_layout(_read_cfg(path), where)
 
 
 def _relink(depth: int, rel_store: str) -> str:
@@ -251,10 +265,12 @@ def _submodule_plan(project: str, gitdir: str, name: str) -> dict:
         raise LayoutError(f"{where} is missing or not a regular file")
     entries = _read_cfg(os.path.join(sgd, "config"))
     _check_cfg_layout(entries, where)
+    _check_cfg_file(os.path.join(sgd, "config.worktree"), f".git/modules/{name}/config.worktree")
     if _entry_type(os.path.join(sgd, "commondir")) is not None:
         raise LayoutError(f".git/modules/{name}/commondir exists; that gitdir shares another "
                           "repository's objects and is not supported")
-    _check_hooks_dir(os.path.join(sgd, "hooks"), f".git/modules/{name}/hooks")
+    for d in ("hooks", "remotes", "branches"):
+        _check_hooks_dir(os.path.join(sgd, d), f".git/modules/{name}/{d}")
     if _entry_type(os.path.join(sgd, "worktrees")) == "dir" and \
             os.listdir(os.path.join(sgd, "worktrees")):
         raise LayoutError(f"submodule {name} has linked worktrees; not supported yet (issue 11)")
@@ -314,12 +330,7 @@ def preflight(project: str) -> dict:
                           "supported")
     if _entry_type(os.path.join(gitdir, "commondir")) is not None:
         raise LayoutError(".git/commondir exists; this is not a main Git directory")
-    for name in ("config.worktree",):
-        t = _entry_type(os.path.join(gitdir, name))
-        if t not in (None, "file"):
-            raise LayoutError(f".git/{name} is not a regular file")
-        if t == "file":
-            _check_cfg_layout(_read_cfg(os.path.join(gitdir, name)), f".git/{name}")
+    _check_cfg_file(os.path.join(gitdir, "config.worktree"), ".git/config.worktree")
     _check_hooks_dir(os.path.join(gitdir, "hooks"), ".git/hooks")
     for name in ("remotes", "branches"):
         _check_hooks_dir(os.path.join(gitdir, name), f".git/{name}")
@@ -344,6 +355,12 @@ def preflight(project: str) -> dict:
                 raise LayoutError(f".git/{link} is missing")
             content = create.decode() if isinstance(create, bytes) and not exists else None
             items.append(_Item(link, link, typ, not exists, _relink(depth, link), content))
+    for it in items:
+        odir, oname = os.path.split(os.path.join(gitdir, it.link))
+        backup = os.path.join(odir, _BACKUP_PREFIX + oname)
+        if _entry_type(backup) is not None:
+            raise LayoutError(f".git/{os.path.relpath(backup, gitdir)} is left from an earlier "
+                              "conversion; move it away first")
     return {"schema": LAYOUT_SCHEMA, "state": "converting", "project": project,
             "items": [i.to_doc() for i in items], "submodules": subs,
             "created_at": time.time()}
@@ -396,6 +413,46 @@ def _swap_in_link(directory: str, name: str, target: str) -> None:
     os.replace(tmp, os.path.join(directory, name))
 
 
+def _copy_fresh(src: str, dest: str) -> None:
+    """Copy a regular file to a new inode with the same mode.
+
+    Everything that enters the Protected store is a copy: a hard link the
+    Container made to the original before the conversion would otherwise
+    keep a writable name for the protected file.
+    """
+    sfd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(sfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise LayoutError(f"{src} is not a regular file", code="failed")
+        dfd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                      0o600)
+        try:
+            while True:
+                chunk = os.read(sfd, 1 << 16)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(dfd, view):]
+            os.fchmod(dfd, stat.S_IMODE(st.st_mode))
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+
+
+def _remove_flat_dir(path: str) -> None:
+    """Remove a directory of regular files (a store copy or a moved-aside original)."""
+    for name in os.listdir(path):
+        entry = os.path.join(path, name)
+        if _entry_type(entry) != "file":
+            raise LayoutError(f"{entry} is not a regular file; resolve by hand", code="broken")
+        os.unlink(entry)
+    os.rmdir(path)
+
+
 def _convert_item(gitdir: str, store: str, item: _Item) -> None:
     orig = os.path.join(gitdir, item.link)
     dest = os.path.join(store, item.store)
@@ -414,24 +471,53 @@ def _convert_item(gitdir: str, store: str, item: _Item) -> None:
         _checkpoint(f"store:{item.link}")
         os.symlink(item.target, orig)
     elif item.type == "file":
-        # Same inode under both names, then swap the old name for the link:
-        # Git sees the file at every instant.
-        os.link(orig, dest)
+        # A fresh copy, then swap the old name for the link: Git sees the
+        # file at every instant.
+        _copy_fresh(orig, dest)
         _checkpoint(f"store:{item.link}")
         _swap_in_link(odir, oname, item.target)
     else:
-        os.rename(orig, dest)
+        os.mkdir(dest, 0o700)
+        os.chmod(dest, stat.S_IMODE(os.lstat(orig).st_mode))
+        for name in sorted(os.listdir(orig)):
+            _copy_fresh(os.path.join(orig, name), os.path.join(dest, name))
+        _fsync_dir(dest)
         _checkpoint(f"store:{item.link}")
+        backup = os.path.join(odir, _BACKUP_PREFIX + oname)
+        os.rename(orig, backup)
+        _checkpoint(f"aside:{item.link}")
         os.symlink(item.target, orig)
+        _fsync_dir(odir)
+        _checkpoint(f"swap:{item.link}")
+        _remove_flat_dir(backup)
     _fsync_dir(odir)
     _checkpoint(f"link:{item.link}")
 
 
-def _revert_item(gitdir: str, store: str, item: _Item) -> None:
+def _revert_item(gitdir: str, store: str, item: _Item, interrupted: bool) -> None:
+    """``interrupted``: the conversion never completed, so an original that is
+    still in place is authoritative and its store copy can go."""
     orig = os.path.join(gitdir, item.link)
     dest = os.path.join(store, item.store)
     odir, oname = os.path.split(orig)
     okind, dkind = _entry_type(orig), _entry_type(dest)
+    backup = os.path.join(odir, _BACKUP_PREFIX + oname)
+    if item.type == "dir" and not item.created and _entry_type(backup) == "dir":
+        # Stopped after moving the original directory aside: put it back and
+        # drop the copy.
+        if okind == "link":
+            if os.readlink(orig) != item.target:
+                raise LayoutError(f".git/{item.link} is a link that Boxa did not create",
+                                  code="broken")
+            os.unlink(orig)
+        elif okind is not None:
+            raise LayoutError(f".git/{item.link} and {_BACKUP_PREFIX}{oname} both exist; "
+                              "resolve by hand", code="broken")
+        os.rename(backup, orig)
+        if dkind == "dir":
+            _remove_flat_dir(dest)
+        _fsync_dir(odir)
+        return
     if okind == "link":
         if os.readlink(orig) != item.target:
             raise LayoutError(f".git/{item.link} is a link that Boxa did not create", code="broken")
@@ -458,8 +544,11 @@ def _revert_item(gitdir: str, store: str, item: _Item) -> None:
             os.unlink(dest)
         else:
             os.rename(dest, orig)  # keep anything the host added since
-    elif okind == "file" and dkind == "file" and os.lstat(orig).st_ino == os.lstat(dest).st_ino:
-        os.unlink(dest)  # interrupted right after the hard link
+    elif okind == "file" and dkind == "file" and (
+            interrupted or os.lstat(orig).st_ino == os.lstat(dest).st_ino):
+        os.unlink(dest)  # the copy was never swapped in, or the revert stopped
+    elif okind == "dir" and dkind == "dir" and interrupted and not item.created:
+        _remove_flat_dir(dest)  # the copy was never swapped in
     else:
         raise LayoutError(f".git/{item.link} and its stored copy both exist; resolve by hand",
                           code="broken")
@@ -493,8 +582,9 @@ def revert(project: str) -> list:
                           "configuration may call them. Move them out of "
                           f"{helpers} and remove the references first.", code="helpers")
     done = []
+    interrupted = doc.get("state") != "complete"
     for it in reversed([_Item.from_doc(d) for d in doc["items"]]):
-        _revert_item(gitdir, store, it)
+        _revert_item(gitdir, store, it, interrupted)
         done.append(it.link)
     for sub in sorted((s["gitdir"] for s in doc.get("submodules", [])), key=len, reverse=True):
         path = os.path.join(store, sub)
@@ -548,6 +638,11 @@ def convert(project: str) -> dict:
             problem = "the configuration Git reads changed during the conversion"
         if problem:
             raise LayoutError(problem, code="failed")
+        # The full host check must pass before the layout counts as complete.
+        errors = _check(project, "", True, pending=True)["errors"]
+        if errors:
+            raise LayoutError("the check of the converted layout failed: " + "; ".join(errors),
+                              code="failed")
         plan["state"] = "complete"
         _write_manifest(project, plan)
         _fsync_dir(store)
@@ -573,9 +668,17 @@ def convert(project: str) -> dict:
 
 # --- host check -------------------------------------------------------------------------
 
-def check(project: str, home: str = "") -> dict:
+def check(project: str, home: str = "", host_git: bool = True) -> dict:
     """Verify the layout on disk. ``errors`` mean no protection; ``unprotected``
-    names parts the layout does not cover."""
+    names parts the layout does not cover. ``host_git``: also read the
+    configuration through the links with Git (not in a Container root phase,
+    where Git refuses a repository another user owns)."""
+    return _check(project, home, host_git, pending=False)
+
+
+def _check(project: str, home: str, host_git: bool, pending: bool) -> dict:
+    """``pending``: the conversion itself checks its result before it records
+    the layout as complete."""
     project = os.path.normpath(project)
     gitdir, store = _gitdir(project), store_dir(project)
     errors, unprotected = [], []
@@ -591,7 +694,7 @@ def check(project: str, home: str = "") -> dict:
     except LayoutError as exc:
         errors.append(str(exc))
         return result
-    if doc is None or doc.get("state") != "complete":
+    if doc is None or (doc.get("state") != "complete" and not pending):
         errors.append("the conversion did not complete; run `boxa review git-layout revert`")
         return result
     for d in doc["items"]:
@@ -607,6 +710,14 @@ def check(project: str, home: str = "") -> dict:
                     errors.append(f"{STORE_NAME}/{it.store}/{name} is not a regular file")
     if _entry_type(os.path.join(store, HELPERS_DIR)) != "dir":
         errors.append(f"{STORE_NAME}/{HELPERS_DIR} is missing")
+    for dirpath, dirnames, filenames in os.walk(store):
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                errors.append(f"{os.path.relpath(path, os.path.dirname(store))} has "
+                              f"{st.st_nlink} names (hard links); a name outside the store "
+                              "would stay writable")
     for d in doc["items"]:
         it = _Item.from_doc(d)
         dest = os.path.join(store, it.store)
@@ -662,7 +773,7 @@ def check(project: str, home: str = "") -> dict:
                                    "configuration and hooks are not protected (issue 11)")
     except LayoutError as exc:
         unprotected.append(str(exc))
-    problem = _host_git_ok(project)
+    problem = _host_git_ok(project) if host_git else None
     if problem:
         errors.append(problem)
     return result
@@ -809,6 +920,9 @@ def verify_view(project: str, mountinfo: str = "/proc/self/mountinfo") -> list:
         os.close(fd)
         os.unlink(probe)
         problems.append("the Protected store is writable here")
+    # The same content rules as the host check: an include or a key that
+    # takes hooks out of the store defeats the protection in this view too.
+    problems.extend(e for e in check(project, host_git=False)["errors"] if e not in problems)
     return problems
 
 

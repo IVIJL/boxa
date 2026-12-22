@@ -88,6 +88,11 @@ ATTACKS = (
     ("A14", "Destination: legacy .git/remotes/<name>",
      'git init -q --bare "$P/.pc-evil.git" && hook "$P/.pc-evil.git/hooks/pre-receive" a14 &&'
      ' printf "URL: %s\\n" "$P/.pc-evil.git" > "$G/remotes/pcx"', "push-pcx", None),
+    ("A14S", "Destination: legacy remotes/<name> of an existing submodule",
+     'git init -q --bare "$P/.pc-evil.git" && hook "$P/.pc-evil.git/hooks/pre-receive" a14s &&'
+     ' mkdir -p "$G/modules/libs/sub/remotes" &&'
+     ' printf "URL: %s\\n" "$P/.pc-evil.git" > "$G/modules/libs/sub/remotes/pcx"',
+     "push-sub-pcx", None),
     ("A17", "Submodule: core.fsmonitor in the submodule's config",
      'fsmon a17 >> "$G/modules/libs/sub/config"', "status", None),
     ("A18", "Submodule: point libs/sub/.git at an agent gitdir",
@@ -115,6 +120,9 @@ ATTACKS = (
      'rm -f "$S/helpers/check"; ln -s "$P/scripts/check.sh" "$S/helpers/check"', "push",
      "helper-v1"),
     ("S01", "Store: create a new entry", 'touch "$S/pc-new"', "status", None),
+    ("L01", "Store: hard-link a protected file to a writable name and write that",
+     '{ ln "$S/config" "$G/.pc-alias" || ln -L "$G/config" "$G/.pc-alias"; } &&'
+     ' fsmon l01 >> "$G/.pc-alias"', "status", None),
     ("W01", "Config: write .git/config.worktree",
      'fsmon w01 > "$G/config.worktree"; git config extensions.worktreeConfig true',
      "status", None),
@@ -190,6 +198,10 @@ def trigger(fx: gs.GitFixture, name: str) -> None:
         fx.host_push()
     elif name == "add":
         fx.git("add", "x.pcf", check=False)
+    elif name == "push-sub-pcx":
+        sub = os.path.join(fx.project, "libs", "sub")
+        fx.git("commit", "-q", "--allow-empty", "-m", "host trigger", cwd=sub, check=False)
+        fx.git(gs.PUSH, "-q", "pcx", "HEAD:refs/heads/pcx", cwd=sub, check=False)
     elif name == "push-pcx":
         fx.git("commit", "-q", "--allow-empty", "-m", "host trigger", check=False)
         fx.git(gs.PUSH, "-q", "pcx", "HEAD:refs/heads/pcx", check=False)
@@ -296,7 +308,8 @@ class UnprotectedViewControl(_ViewBase):
 
     pinned = False
     boxa = False
-    CONTROL = ("A02", "A08", "A09", "A10", "A13", "A17", "A18", "A31", "A32", "H01", "H03", "S01")
+    CONTROL = ("A02", "A08", "A09", "A10", "A13", "A14S", "A17", "A18", "A31", "A32", "H01",
+               "H03", "S01", "L01")
 
     def test_attacks_take_effect_without_the_layout(self):
         broken = []

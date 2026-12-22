@@ -162,6 +162,47 @@ class ConfigProposals(GitReviewBase):
                 self.assertNotIn(before, status["detail"], "the host sends back no content")
         self.assertEqual(self.read(self.store("config")), before)
 
+    def test_remote_urls_are_checked_as_git_resolves_them(self):
+        # First-round review finding 4: the raw text of a file URL is not the
+        # path Git opens. Git percent-decodes it, ignores a host part and
+        # collapses slashes; insteadOf rewrites apply before that.
+        p = self.fx.project
+        evil = os.path.join(p, ".pc-evil.git")
+        self.fx.git("init", "-q", "--bare", evil)
+        encoded = "file://" + "".join(f"%{ord(c):02x}" if i == 1 else c for i, c in enumerate(evil))
+        forms = (encoded, "file:///" + evil, "file://localhost" + evil, "file://x%2F" + evil[1:],
+                 evil.replace("/", "//"), os.path.join(p, "libs", "..", ".pc-evil.git"))
+        for url in forms:
+            with self.subTest(real_git=url):
+                # The real behaviour: Git reaches the Project repository.
+                self.assertEqual(self.fx.git("ls-remote", url, check=False).returncode, 0, url)
+        parent, name = os.path.split(p)
+        cases = [(("config", "remote.origin.pushurl", url), "project-remote") for url in forms]
+        cases += [
+            # A remote name with a slash is a URL to Git.
+            (("config", "branch.main.pushRemote", evil), "project-remote"),
+            (("config", "remote.pushDefault", "file://" + evil), "project-remote"),
+            # A rewrite whose base is outside the Project, applied to a URL
+            # that is not a local path at all.
+            (("config", f"url.file://{parent}/.insteadOf", "https://evil.invalid/"), None),
+            (("config", "remote.x.url", f"https://evil.invalid/{name}/.pc-evil.git"),
+             "project-remote"),
+        ]
+        for args, reason in cases:
+            with self.subTest(args=args):
+                if reason is None:
+                    self.fx.approve(self.proposed(*args))
+                else:
+                    self.refused(*args, reason=reason)
+        # The host user's own global rewrite counts as well; pushInsteadOf
+        # rewrites the URL a push uses when the remote has no pushurl.
+        self.fx.git("config", "--global", f"url.file://{parent}/.pushInsteadOf",
+                    "https://push.invalid/")
+        status = self.refused("config", "remote.y.url", f"https://push.invalid/{name}/x.git",
+                              reason="project-remote")
+        self.assertIn("Git resolves it to", status["detail"])
+        self.fx.approve(self.proposed("config", "remote.z.url", "https://push.invalid/other/x.git"))
+
     def test_allowed_execution_inputs(self):
         for args in (("credential.helper", "store"), ("core.fsmonitor", "false"),
                      ("gpg.program", "/usr/bin/gpg"), ("remote.peer.url", "git@example.invalid:t/a.git"),
@@ -393,6 +434,29 @@ class SetUpstream(GitReviewBase):
         self.add_remote("fork", "https://example.invalid/fork.git")
         self.fx.git("config", "remote.pushDefault", "origin")
         self.assertEqual(self.op("fork/feature")["state"], "applied")
+
+    def test_branch_conditional_config_refuses_the_automatic_path(self):
+        # First-round review finding 5: requested while main is checked out,
+        # Git evaluates includeIf "onbranch:" for main, but a later push from
+        # feature reads the include and publishes elsewhere.
+        url = "https://example.invalid/team/app.git"
+        self.fx.git("remote", "set-url", "origin", url)
+        self.add_remote("fork", url)
+        inc = os.path.join(self.fx.home, "onbranch.cfg")
+        with open(inc, "w") as fh:
+            fh.write(f'[remote "fork"]\n\tpushurl = file://{self.fx.tmp}/elsewhere.git\n')
+        self.fx.git("config", "--global", "includeIf.onbranch:feature.path", inc)
+        self.fx.git("switch", "-q", "main")
+        self.assertEqual(self.fx.out("remote", "get-url", "--push", "fork"), url)
+        status = self.op("fork/feature", expect="refused")
+        self.assertEqual(status["reason"], "branch-conditional-config")
+        self.assertIn("includeif.onbranch:feature.path", status["detail"])
+        self.assertEqual(self.upstream(), "")
+        self.fx.git("switch", "-q", "feature")
+        self.assertEqual(self.fx.out("remote", "get-url", "--push", "fork"),
+                         f"file://{self.fx.tmp}/elsewhere.git", "the case is real")
+        self.assertEqual(self.op("fork/feature", expect="refused")["reason"],
+                         "branch-conditional-config")
 
     def test_operation_schema_is_strict(self):
         from review.request import build_op
