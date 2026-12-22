@@ -16,12 +16,13 @@ import sys
 import time
 from typing import Callable, Optional
 
-from . import fsops
+from . import fsops, gitlayout, gitops
 from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
+from .gitcheck import MemberError, check_member, member_mode, parse_member
 from .paths import Paths, check_locations
 from .policy import Policy, load_policy
-from .request import MAX_REQUEST_BYTES, RequestError, parse_request
+from .request import MAX_REQUEST_BYTES, OpRequest, RequestError, parse_any
 from .store import (APPLIED, PENDING, REJECTED, RETENTION_SECONDS, STALE, SUPERSEDED,
                     Store, new_id, proposal_digest)
 
@@ -115,17 +116,90 @@ class ReviewService:
         return created
 
     @staticmethod
-    def _status(rid: str, state: str, reason: str, proposal: Optional[str] = None) -> dict:
-        return {"schema": STATUS_SCHEMA, "request_id": rid, "state": state,
-                "reason": reason, "proposal": proposal}
+    def _status(rid: str, state: str, reason: str, proposal: Optional[str] = None,
+                detail: str = "") -> dict:
+        doc = {"schema": STATUS_SCHEMA, "request_id": rid, "state": state,
+               "reason": reason, "proposal": proposal}
+        if detail:
+            # Host-written explanation for the agent. It names policy and
+            # layout facts only, never content the agent did not send.
+            doc["detail"] = detail
+        return doc
+
+    # --- Git targets (issue 04) ----------------------------------------------
+
+    def _layout_errors(self, project_key: str) -> list:
+        try:
+            return gitlayout.check(project_key, self.paths.home)["errors"]
+        except (gitlayout.LayoutError, OSError, fsops.FsError) as exc:
+            return [str(exc) or exc.__class__.__name__]
+
+    def _git_member(self, project_key: str, member: Optional[str]) -> str:
+        """The member's kind; raises MemberError when it is not addressable."""
+        if member is None:
+            raise MemberError("member-required", "a git-store request must name a member")
+        try:
+            doc = gitlayout.load_manifest(project_key) or {}
+        except gitlayout.LayoutError:
+            doc = {}
+        if doc.get("state") != "complete":
+            raise MemberError("layout-unavailable", "the Project's Git directory is not converted")
+        subs = [s["name"] for s in doc.get("submodules", []) if isinstance(s, dict)]
+        return parse_member(member, subs)[0]
+
+    def _apply_op(self, project, rid: str, op: OpRequest) -> dict:
+        targets = [t for t in project.targets.values()
+                   if t.kind == "git-store" and op.op in t.operations]
+        if len(targets) != 1:
+            return self._status(rid, "invalid", "operation-not-allowed",
+                                detail="the host policy allows no such operation for this Project")
+        target = targets[0]
+        errors = self._layout_errors(project.key)
+        if errors:
+            return self._status(rid, "refused", "layout-unavailable", detail=errors[0])
+        env = gitops.host_git_env(self.paths.home)
+        with self.store.lock():
+            try:
+                base, new, detail = gitops.plan_set_upstream(project.key, op.branch, op.upstream,
+                                                             env)
+            except gitops.OpRefused as exc:
+                return self._status(rid, "refused", exc.code, detail=str(exc))
+            destination = target.destination("config")
+            base_sha, new_sha = self.store.put_blob(base), self.store.put_blob(new)
+            rec_id = new_id()
+            now = self.clock()
+            rec = {
+                "id": rec_id, "kind": "operation", "state": APPLIED,
+                "project_key": project.key, "channel": project.channel,
+                "request_id": rid, "target_id": target.id, "target_kind": target.kind,
+                "member": "config", "destination": destination,
+                "effect": f"Track {op.upstream} from {op.branch} (automatic, validated)",
+                "scope": target.scopes[0], "base_sha256": base_sha, "new_sha256": new_sha,
+                "digest": proposal_digest("operation", rec_id, project.key, target.id,
+                                          destination, target.scopes[0], base_sha, new_sha),
+                "note": "", "secret": False, "secret_reason": "", "created_at": now,
+                "decided_at": now, "outcome": detail, "notified_instance": None,
+                "superseded_by": None,
+            }
+            journal = {"op_id": rec_id, "op": "operation", "record": rec,
+                       "destination": destination, "expected_sha256": base_sha,
+                       "new_sha256": new_sha}
+            try:
+                activate(self.store, journal, lambda: self.store.save(rec))
+            except Conflict as exc:
+                return self._status(rid, "refused", "target-changed", detail=str(exc))
+        self.log(f"automatic operation {op.op} applied for target {target.id}")
+        return self._status(rid, "applied", "automatic-operation", rec_id, detail=detail)
 
     def _ingest_one(self, policy: Policy, project, rid: str, raw: bytes) -> tuple:
         try:
-            req = parse_request(raw)
+            req = parse_any(raw)
         except RequestError as exc:
             return self._status(rid, "invalid", exc.code), None
         if req.request_id != rid:
             return self._status(rid, "invalid", "request-id-mismatch"), None
+        if isinstance(req, OpRequest):
+            return self._apply_op(project, rid, req), None
         target = project.targets.get(req.target)
         if target is None:
             return self._status(rid, "invalid", "unknown-target"), None
@@ -134,8 +208,26 @@ class ReviewService:
             return self._status(rid, "invalid", "scope-not-allowed"), None
         if len(req.content) > target.max_bytes:
             return self._status(rid, "invalid", "too-large"), None
+        member_kind, host_notes, helpers = None, [], []
+        if target.kind == "git-store":
+            try:
+                member_kind = self._git_member(project.key, req.member)
+            except MemberError as exc:
+                return self._status(rid, "invalid", exc.code, detail=str(exc)), None
+            errors = self._layout_errors(project.key)
+            if errors:
+                return self._status(rid, "invalid", "layout-unavailable", detail=errors[0]), None
+            chk = check_member(member_kind, req.member, req.content, project.key, self.paths.home,
+                               gitlayout.submodule_worktree(project.key, req.member))
+            if not chk.ok:
+                return self._status(rid, "invalid", chk.findings[0].code,
+                                    detail="; ".join(f.message for f in chk.findings)), None
+            host_notes, helpers = chk.notes, sorted(chk.helpers)
+        elif req.member is not None:
+            return self._status(rid, "invalid", "member-not-allowed"), None
+        destination = target.destination(req.member)
         try:
-            cur_sha, current = current_digest(target.path)
+            cur_sha, current = current_digest(destination)
         except Conflict:
             return self._status(rid, "invalid", "target-unavailable"), None
         # Only a match/mismatch verdict goes back: never the current content.
@@ -145,7 +237,8 @@ class ReviewService:
             return self._status(rid, "rejected", "no-change"), None
         with self.store.lock():
             same_target = [r for r in self.store.pending()
-                           if r["project_key"] == project.key and r["target_id"] == target.id]
+                           if r["project_key"] == project.key and r["target_id"] == target.id
+                           and r["destination"] == destination]
             for rec in same_target:
                 if rec["base_sha256"] == cur_sha and rec["scope"] == scope \
                         and self.store.get_blob(rec["new_sha256"]) == req.content:
@@ -163,14 +256,17 @@ class ReviewService:
                 "id": rec_id, "kind": "proposal", "state": PENDING,
                 "project_key": project.key, "channel": project.channel,
                 "request_id": rid, "target_id": target.id, "target_kind": target.kind,
-                "destination": target.path, "effect": target.effect, "scope": scope,
+                "destination": destination, "effect": target.effect, "scope": scope,
                 "base_sha256": cur_sha, "new_sha256": new_sha,
                 "digest": proposal_digest("proposal", rec_id, project.key, target.id,
-                                          target.path, scope, cur_sha, new_sha),
+                                          destination, scope, cur_sha, new_sha),
                 "note": req.note, "secret": secret, "secret_reason": secret_reason,
                 "created_at": now, "decided_at": None, "outcome": "",
                 "notified_instance": None, "superseded_by": None,
             }
+            if member_kind is not None:
+                rec.update(member=req.member, member_kind=member_kind, host_notes=host_notes,
+                           helpers=helpers)
             self.store.save(rec)
             for old in same_target:
                 old.update(state=SUPERSEDED, superseded_by=rec_id, decided_at=now,
@@ -248,8 +344,41 @@ class ReviewService:
         except Exception:  # noqa: BLE001 - any policy problem blocks applying
             return False
         target = policy.target(rec["project_key"], rec["target_id"])
-        return target is not None and target.path == rec["destination"] \
+        return target is not None and target.destination(rec.get("member")) == rec["destination"] \
             and rec["scope"] in target.scopes and target.kind == rec["target_kind"]
+
+    def _git_precheck(self, rec: dict) -> None:
+        """Before a git-store version becomes active: the layout is intact,
+        the content still passes, and every store helper it calls exists.
+        Raises DecisionError and leaves the proposal pending otherwise."""
+        errors = self._layout_errors(rec["project_key"])
+        if errors:
+            raise DecisionError(409, "The Protected store layout is not intact, so nothing can "
+                                     f"be applied: {errors[0]}. Nothing was changed.")
+        content = self.store.get_blob(rec["new_sha256"])
+        if content is None:
+            raise DecisionError(409, "The proposed snapshot is missing. Nothing was changed.")
+        chk = check_member(rec["member_kind"], rec["member"], content, rec["project_key"],
+                           self.paths.home,
+                           gitlayout.submodule_worktree(rec["project_key"], rec["member"]))
+        if not chk.ok:
+            raise DecisionError(409, "This version no longer passes the host checks: "
+                                     f"{chk.findings[0].message}. Nothing was changed.")
+        store = rec["destination"][:-len(rec["member"]) - 1]
+        missing = []
+        for helper in sorted(chk.helpers):
+            try:
+                st = os.stat(os.path.join(store, helper), follow_symlinks=False)
+            except FileNotFoundError:
+                missing.append(helper)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                missing.append(helper)
+        if missing:
+            raise DecisionError(409, "This version calls Protected store content that is not "
+                                     f"approved yet ({', '.join(missing)}). Approve that first, "
+                                     "so that only a complete version runs on the host. Nothing "
+                                     "was changed.")
 
     def decide(self, rec_id: str, action: str, digest: str, scope: str) -> dict:
         if action not in ("approve", "reject"):
@@ -286,9 +415,13 @@ class ReviewService:
                 rec.update(state=APPLIED, decided_at=self.clock(), outcome="applied")
                 self.store.save(rec)
 
+            if rec.get("member_kind"):
+                self._git_precheck(rec)
             journal = {"op_id": rec["id"], "op": "decision", "record_id": rec["id"],
                        "destination": rec["destination"], "expected_sha256": rec["base_sha256"],
                        "new_sha256": rec["new_sha256"]}
+            if rec.get("member_kind"):
+                journal["mode_new"] = member_mode(rec["member_kind"])
             try:
                 activate(self.store, journal, finish)
             except Conflict as exc:
@@ -387,6 +520,12 @@ class ReviewService:
                 "decided_at": now, "outcome": f"restored the version before {rec['id']}",
                 "notified_instance": None, "superseded_by": None,
             }
+            if rec.get("member_kind"):
+                errors = self._layout_errors(rec["project_key"])
+                if errors:
+                    raise DecisionError(409, "The Protected store layout is not intact: "
+                                             f"{errors[0]}. Nothing was changed.")
+                restore_rec.update(member=rec["member"], member_kind=rec["member_kind"])
             journal = {"op_id": new_rec_id, "op": "restore", "record": restore_rec,
                        "destination": rec["destination"], "expected_sha256": rec["new_sha256"],
                        "new_sha256": rec["base_sha256"]}
@@ -400,7 +539,7 @@ class ReviewService:
 
     def recover(self) -> list:
         def applied(journal: dict) -> None:
-            if journal.get("op") == "restore":
+            if journal.get("op") in ("restore", "operation"):
                 rec = journal.get("record")
                 if isinstance(rec, dict) and self.store.load(rec.get("id", "")) is None:
                     self.store.save(rec)
@@ -413,7 +552,7 @@ class ReviewService:
                 self.publish_status(rec)
 
         def not_applied(journal: dict) -> None:
-            if journal.get("op") == "restore":
+            if journal.get("op") in ("restore", "operation"):
                 return
             rec = self.store.load(journal.get("record_id", ""))
             if rec is None or rec["state"] != PENDING:

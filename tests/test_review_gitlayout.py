@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Layout L3 on the host: conversion, revert, failed setup, check (issue 04).
+
+Run with:
+
+    PYTHONPATH=scripts python3 -m unittest tests.test_review_gitlayout   # repo root
+
+Every case works on a disposable checkout in a fresh temporary directory
+(see ``git_support``). What is load-bearing here:
+
+  * the conversion is reversible to the same ``.git`` tree, and existing
+    hooks stay byte-identical with the same mode;
+  * a failure at any step, and a SIGKILL at any step followed by ``revert``,
+    leaves a checkout that plain Git uses as before;
+  * plain host Git works through the links: status, commit with a hook, an
+    ordinary push to the local bare fixture, ``git config``, ``remote add``
+    and ``push -u`` keep the layout intact;
+  * unsupported repository layouts are refused before anything changes;
+  * ``check`` reports a broken layout as an error and names what it cannot
+    protect;
+  * the environment table names Git in WSL, the attached Container, a
+    standalone Dev Container and Windows Git over a UNC path, each with a
+    reason.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import git_support as gs  # noqa: E402
+from review import gitlayout  # noqa: E402
+from review.gitlayout import LayoutError  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    submodule = True
+
+    def setUp(self):
+        self.fx = gs.GitFixture(submodule=self.submodule)
+        self.addCleanup(self.fx.cleanup)
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_NOSYSTEM": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def add_user_hook(self, name="pre-commit", mode=0o755):
+        path = os.path.join(self.fx.gitdir, "hooks", name)
+        with open(path, "w") as fh:
+            fh.write(f"#!/bin/sh\n# the user's own hook\ntouch {gs.sq(self.fx.marker(name))}\n")
+        os.chmod(path, mode)
+        return path
+
+    def git_works(self):
+        self.fx.git("status", "--porcelain")
+        self.assertEqual(self.fx.out("config", "--get", "remote.origin.url"), self.fx.remote)
+        self.assertEqual(self.fx.out("rev-parse", "--abbrev-ref", "main@{u}"), "origin/main")
+
+
+class ConvertAndRevert(Base):
+    def test_round_trip_restores_the_same_tree_and_keeps_hooks_untouched(self):
+        self.add_user_hook("pre-commit")
+        self.add_user_hook("post-merge", mode=0o644)  # present but disabled
+        before = self.fx.tree_state()
+        plan = gitlayout.convert(self.fx.project)
+        self.assertEqual(plan["state"], "complete")
+        for name in ("config", "config.worktree", "hooks", "commondir", "remotes", "branches"):
+            self.assertEqual(os.readlink(os.path.join(self.fx.gitdir, name)),
+                             f"boxa-protected/{name}")
+        sub = os.path.join(self.fx.gitdir, "modules", "libs", "sub", "config")
+        self.assertEqual(os.readlink(sub), "../../../boxa-protected/modules/libs/sub/config")
+        # Existing hooks: same bytes, same mode, still where Git looks.
+        for name, mode in (("pre-commit", 0o755), ("post-merge", 0o644)):
+            path = os.path.join(self.fx.store, "hooks", name)
+            self.assertEqual(os.stat(path).st_mode & 0o777, mode)
+            with open(path) as fh:
+                self.assertIn("the user's own hook", fh.read())
+        self.git_works()
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+        gitlayout.revert(self.fx.project)
+        self.assertEqual(self.fx.tree_state(), before)
+        self.git_works()
+
+    def test_host_git_works_through_the_links_and_keeps_the_layout(self):
+        self.add_user_hook("pre-commit")
+        gitlayout.convert(self.fx.project)
+        with open(os.path.join(self.fx.store, "hooks", "pre-push"), "w") as fh:
+            fh.write(f"#!/bin/sh\ntouch {gs.sq(self.fx.marker('pre-push'))}\n")
+        os.chmod(os.path.join(self.fx.store, "hooks", "pre-push"), 0o755)
+        self.fx.git("commit", "-q", "--allow-empty", "-m", "host commit")
+        self.assertTrue(self.fx.fired("pre-commit"), "the user's hook still runs on the host")
+        proc = self.fx.host_push("host-branch")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(self.fx.fired("pre-push"))
+        self.assertEqual(self.fx.out("rev-parse", "HEAD"),
+                         self.fx.out("rev-parse", "refs/heads/host-branch", cwd=self.fx.remote))
+        # Ordinary host writes go through the link into the store.
+        self.fx.git("config", "user.signingkey", "ABC")
+        self.fx.git("remote", "add", "mirror", os.path.join(self.fx.tmp, "mirror.git"))
+        self.fx.git("switch", "-q", "-c", "topic")
+        self.fx.git(gs.PUSH, "-q", "-u", "origin", "topic")
+        self.fx.git("config", "--unset", "user.signingkey")
+        self.assertEqual(self.fx.out("rev-parse", "--abbrev-ref", "topic@{u}"), "origin/topic")
+        self.assertEqual(os.readlink(os.path.join(self.fx.gitdir, "config")),
+                         "boxa-protected/config")
+        with open(os.path.join(self.fx.store, "config")) as fh:
+            self.assertIn('[remote "mirror"]', fh.read())
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+
+    def test_revert_refuses_while_approved_helpers_exist(self):
+        gitlayout.convert(self.fx.project)
+        with open(os.path.join(self.fx.store, "helpers", "check"), "w") as fh:
+            fh.write("#!/bin/sh\n")
+        with self.assertRaises(LayoutError) as cm:
+            gitlayout.revert(self.fx.project)
+        self.assertEqual(cm.exception.code, "helpers")
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+
+    def test_revert_keeps_what_the_host_added_since(self):
+        gitlayout.convert(self.fx.project)
+        self.fx.git("config", "--worktree", "core.sparseCheckout", "false", check=False)
+        with open(os.path.join(self.fx.store, "remotes", "legacy"), "w") as fh:
+            fh.write(f"URL: {self.fx.remote}\n")
+        gitlayout.revert(self.fx.project)
+        self.assertTrue(os.path.isfile(os.path.join(self.fx.gitdir, "remotes", "legacy")))
+        self.git_works()
+
+
+class FailedSetup(Base):
+    """A failure or a crash at any step leaves a usable checkout."""
+
+    def checkpoints(self):
+        seen = []
+        with mock.patch.object(gitlayout, "_checkpoint", side_effect=seen.append):
+            gitlayout.convert(self.fx.project)
+        gitlayout.revert(self.fx.project)
+        return seen
+
+    def test_failure_at_every_step_rolls_back(self):
+        self.add_user_hook("pre-commit")
+        before = self.fx.tree_state()
+        names = self.checkpoints()
+        self.assertGreater(len(names), 20)
+        for name in names:
+            with self.subTest(step=name):
+                def boom(n, target=name):
+                    if n == target:
+                        raise OSError(5, "injected failure")
+                with mock.patch.object(gitlayout, "_checkpoint", side_effect=boom):
+                    with self.assertRaises(OSError):
+                        gitlayout.convert(self.fx.project)
+                self.assertEqual(self.fx.tree_state(), before)
+                self.git_works()
+
+    def test_failed_verification_rolls_back(self):
+        before = self.fx.tree_state()
+        with mock.patch.object(gitlayout, "_host_git_ok", return_value="injected: unreadable"):
+            with self.assertRaises(LayoutError) as cm:
+                gitlayout.convert(self.fx.project)
+        self.assertIn("rolled back", str(cm.exception))
+        self.assertEqual(self.fx.tree_state(), before)
+        self.git_works()
+
+    def test_sigkill_at_every_step_then_revert(self):
+        self.add_user_hook("pre-commit")
+        before = self.fx.tree_state()
+        names = self.checkpoints()
+        for name in names[::3] + names[-2:]:
+            with self.subTest(step=name):
+                code = textwrap.dedent(f"""
+                    import os, signal, sys
+                    sys.path.insert(0, {gs.SCRIPTS!r})
+                    from review import gitlayout
+                    def kill(n):
+                        if n == {name!r}:
+                            os.kill(os.getpid(), signal.SIGKILL)
+                    gitlayout._checkpoint = kill
+                    gitlayout.convert({self.fx.project!r})
+                """)
+                proc = subprocess.run([sys.executable, "-c", code], env=self.fx.env(),
+                                      capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, -signal.SIGKILL, proc.stderr)
+                self.fx.git("status", "--porcelain")  # usable even before the revert
+                # An interrupted conversion is never reported as protected.
+                self.assertTrue(gitlayout.check(self.fx.project)["errors"])
+                gitlayout.revert(self.fx.project)
+                self.assertEqual(self.fx.tree_state(), before)
+                self.git_works()
+
+
+class Unsupported(Base):
+    def refused(self, needle):
+        before = self.fx.tree_state()
+        with self.assertRaises(LayoutError) as cm:
+            gitlayout.convert(self.fx.project)
+        self.assertIn(needle, str(cm.exception))
+        self.assertEqual(self.fx.tree_state(), before)
+        self.assertFalse(os.path.exists(self.fx.store))
+
+    def test_hooks_path(self):
+        self.fx.git("config", "core.hooksPath", ".husky")
+        self.refused("core.hooksPath")
+
+    def test_include(self):
+        self.fx.git("config", "include.path", "../shared.cfg")
+        self.refused("include")
+
+    def test_include_if(self):
+        self.fx.git("config", "includeIf.gitdir:/x/.path", "y.cfg")
+        self.refused("include")
+
+    def test_hook_symlink_into_the_work_tree(self):
+        os.symlink("../../scripts/check.sh", os.path.join(self.fx.gitdir, "hooks", "pre-commit"))
+        self.refused("symlink")
+
+    def test_linked_worktrees(self):
+        self.fx.git("worktree", "add", "-q", ".worktrees/wa", "-b", "wa")
+        self.refused("linked worktrees")
+
+    def test_core_worktree(self):
+        self.fx.git("config", "core.worktree", self.fx.project)
+        self.refused("core.worktree")
+
+    def test_bare(self):
+        self.fx.git("config", "core.bare", "true")
+        self.refused("bare")
+
+    def test_nested_submodules(self):
+        os.makedirs(os.path.join(self.fx.gitdir, "modules", "libs", "sub", "modules", "x",
+                                 "objects"))
+        with open(os.path.join(self.fx.gitdir, "modules", "libs", "sub", "modules", "x", "HEAD"),
+                  "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+        self.refused("nested submodules")
+
+    def test_linked_worktree_or_submodule_checkout_as_project(self):
+        sub = os.path.join(self.fx.project, "libs", "sub")
+        with self.assertRaises(LayoutError) as cm:
+            gitlayout.convert(sub)
+        self.assertIn(".git is a file", str(cm.exception))
+
+    def test_windows_drive(self):
+        with self.assertRaises(LayoutError) as cm:
+            gitlayout.preflight("/mnt/c/Users/me/app")
+        self.assertIn("/mnt", str(cm.exception))
+
+    def test_already_converted(self):
+        gitlayout.convert(self.fx.project)
+        with self.assertRaises(LayoutError) as cm:
+            gitlayout.convert(self.fx.project)
+        self.assertEqual(cm.exception.code, "exists")
+        self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
+
+
+class Check(Base):
+    def setUp(self):
+        super().setUp()
+        gitlayout.convert(self.fx.project)
+
+    def test_a_replaced_link_is_an_error(self):
+        # A host tool that writes by rename onto the name replaces the link.
+        cfg = os.path.join(self.fx.gitdir, "config")
+        with open(cfg) as fh:
+            data = fh.read()
+        os.unlink(cfg)
+        with open(cfg, "w") as fh:
+            fh.write(data)
+        errors = gitlayout.check(self.fx.project)["errors"]
+        self.assertTrue(any(".git/config is not the Boxa link" in e for e in errors), errors)
+
+    def test_a_host_hooks_path_is_an_error(self):
+        self.fx.git("config", "core.hooksPath", ".husky")
+        errors = gitlayout.check(self.fx.project)["errors"]
+        self.assertTrue(any("core.hookspath" in e.lower() for e in errors), errors)
+
+    def test_hook_calling_a_project_script_is_named_unprotected(self):
+        hook = os.path.join(self.fx.store, "hooks", "pre-push")
+        with open(hook, "w") as fh:
+            fh.write(f"#!/bin/sh\n{gs.sq(os.path.join(self.fx.project, 'scripts', 'check.sh'))}\n")
+        os.chmod(hook, 0o755)
+        result = gitlayout.check(self.fx.project)
+        self.assertEqual(result["errors"], [])
+        self.assertTrue(any("scripts/check.sh" in u for u in result["unprotected"]),
+                        result["unprotected"])
+
+    def test_new_linked_worktree_is_named_unprotected(self):
+        self.fx.git("worktree", "add", "-q", ".worktrees/wa", "-b", "wa")
+        unprotected = gitlayout.check(self.fx.project)["unprotected"]
+        self.assertTrue(any("linked worktree wa" in u for u in unprotected), unprotected)
+
+    def test_mount_plan_covers_every_ancestor(self):
+        plan = gitlayout.mount_plan(self.fx.project)
+        binds = {b["path"]: b["readonly"] for b in plan["binds"]}
+        p, g = self.fx.project, self.fx.gitdir
+        self.assertEqual(binds, {
+            g: False, self.fx.store: True, f"{g}/modules": False, f"{g}/modules/libs": False,
+            f"{g}/modules/libs/sub": False, f"{p}/libs": False, f"{p}/libs/sub": False,
+            f"{p}/libs/sub/.git": True})
+        self.assertIn(f"{g}/modules/libs/sub/hooks", plan["pins"])
+        self.assertEqual(len(plan["pins"]), 10)
+
+
+class Environments(unittest.TestCase):
+    def env(self, platform="linux", env=None, files=(), version=""):
+        return gitlayout.environment(env or {}, platform, exists=lambda p: p in files,
+                                     read=lambda p: version)
+
+    def test_each_named_environment(self):
+        self.assertEqual(self.env("win32"), "windows-git")
+        self.assertEqual(self.env(env={"MSYSTEM": "MINGW64"}), "windows-git")
+        self.assertEqual(self.env(files=("/.dockerenv",), env={"REMOTE_CONTAINERS": "true"}),
+                         "devcontainer")
+        self.assertEqual(self.env(files=("/.dockerenv",), env={"BOXA_PROJECT_NAME": "app"}),
+                         "boxa-container")
+        self.assertEqual(self.env(env={"WSL_DISTRO_NAME": "Ubuntu"}), "wsl-host")
+        self.assertEqual(self.env(version="Linux 6.18-microsoft-standard-WSL2"), "wsl-host")
+        self.assertEqual(self.env(), "linux-host")
+        self.assertEqual(self.env("darwin"), "macos-host")
+
+    def test_unsupported_ones_carry_a_reason(self):
+        for name in ("devcontainer", "windows-git", "linux-host", "macos-host"):
+            label, supported, reason = gitlayout.ENVIRONMENTS[name]
+            self.assertFalse(supported, name)
+            self.assertIn("No protection is claimed" if name != "windows-git" else "H08", reason)
+        self.assertTrue(gitlayout.ENVIRONMENTS["wsl-host"][1])
+
+    def test_a_view_without_the_mounts_is_unprotected(self):
+        fx = gs.GitFixture(submodule=False)
+        self.addCleanup(fx.cleanup)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_NOSYSTEM": "1"}):
+            gitlayout.convert(fx.project)
+        mountinfo = os.path.join(fx.tmp, "mountinfo")
+        with open(mountinfo, "w") as fh:
+            fh.write(f"1 0 8:1 / {fx.project} rw,relatime - ext4 /dev/sda rw\n")
+        problems = gitlayout.verify_view(fx.project, mountinfo)
+        self.assertTrue(any("not a mount point" in p for p in problems), problems)
+        self.assertTrue(any("not pinned" in p for p in problems), problems)
+        self.assertTrue(any("writable here" in p for p in problems), problems)
+
+
+if __name__ == "__main__":
+    unittest.main()

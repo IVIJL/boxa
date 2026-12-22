@@ -9,6 +9,9 @@ Commands (all host-only; nothing here runs inside a Container):
   channel PROJECT_PATH             Create and print the outbox directory of a
                                    Project (to be mounted into its Container).
   check                            Validate the policy and the state location.
+  git-layout ACTION PROJECT_PATH   Protected store layout of a Shared checkout's
+                                   Git directory (issue 04): convert, check,
+                                   revert, or print the Container mounts.
 
 Nothing is created until one of these runs. State lives only under the
 review state directory and the inbox root (see :mod:`review.paths`).
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import os
 import re
 import signal
@@ -26,6 +30,7 @@ import threading
 import time
 from typing import Optional
 
+from . import gitlayout
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -183,6 +188,57 @@ def cmd_check(svc: ReviewService) -> int:
     return 0
 
 
+def _policy_snippet(store: str) -> str:
+    return json.dumps({"id": "git", "kind": "git-store", "path": store,
+                       "effect": "Change the protected Git configuration, hooks or helpers",
+                       "scopes": ["project"], "operations": ["set-upstream"]}, indent=2)
+
+
+def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
+    key = os.path.realpath(project_path)
+    home = svc.paths.home
+    try:
+        if action == "convert":
+            plan = gitlayout.convert(key)
+            print(f"Converted {key}/.git: {len(plan['items'])} entries now live in "
+                  f".git/{gitlayout.STORE_NAME} behind links.")
+            for sub in plan["submodules"]:
+                print(f"  submodule {sub['name']} (work tree: {sub['worktree'] or 'not checked out'})")
+            print("Existing hooks were moved unchanged. Undo with: boxa review git-layout revert "
+                  f"{key}")
+            print("\nThe protection exists only in a Container started with the mounts from "
+                  f"`boxa review git-layout mounts {key}`. Add this target to the review policy:")
+            print(_policy_snippet(gitlayout.store_dir(key)))
+            result = gitlayout.check(key, home)
+            for item in result["unprotected"]:
+                print(f"Not protected: {item}")
+            return 0
+        if action == "revert":
+            gitlayout.revert(key)
+            print(f"Reverted {key}/.git to its layout before the conversion.")
+            return 0
+        if action == "mounts":
+            plan = gitlayout.mount_plan(key)
+            print(json.dumps({"docker_args": gitlayout.docker_args(plan), "pins": plan["pins"]},
+                             indent=2))
+            return 0
+        result = gitlayout.check(key, home)
+    except gitlayout.LayoutError as exc:
+        return _err(f"git-layout {action}: {exc}")
+    for err in result["errors"]:
+        print(f"ERROR: {err}")
+    for item in result["unprotected"]:
+        print(f"Not protected: {item}")
+    print("\nEnvironments:")
+    for name, (label, supported, reason) in gitlayout.ENVIRONMENTS.items():
+        print(f"  {label}: {'supported' if supported else 'unsupported'}. {reason}")
+    if result["errors"]:
+        print("\nThe layout is not intact: no protection is claimed for this checkout.")
+        return 1
+    print("\nThe layout on disk is intact.")
+    return 0
+
+
 def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
          env: Optional[dict] = None) -> int:
     parser = argparse.ArgumentParser(prog="boxa review",
@@ -197,6 +253,10 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     p_channel = sub.add_parser("channel", help="create and print a Project's outbox directory")
     p_channel.add_argument("project_path")
     sub.add_parser("check", help="validate the policy and state location")
+    p_gl = sub.add_parser("git-layout", help="convert, check or revert the Protected store "
+                                             "layout of a Shared checkout")
+    p_gl.add_argument("action", choices=["convert", "check", "revert", "mounts"])
+    p_gl.add_argument("project_path")
     args = parser.parse_args(argv)
 
     svc = ReviewService(default_paths(env))
@@ -212,6 +272,8 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
             return cmd_open(svc, args.proposal, platform)
         if args.cmd == "channel":
             return cmd_channel(svc, args.project_path)
+        if args.cmd == "git-layout":
+            return cmd_git_layout(svc, args.action, args.project_path)
         return cmd_check(svc)
     except (PolicyError, LocationError, StoreError) as exc:
         return _err(str(exc))

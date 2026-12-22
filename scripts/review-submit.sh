@@ -8,6 +8,7 @@ set -euo pipefail
 #
 #   boxa-review submit --target ID --new FILE (--base FILE | --base-absent)
 #   boxa-review status REQUEST_ID
+#   boxa-review git status|config|hook|helper|set-upstream ...  (issue 04)
 #
 # The request goes into this Container's outbox (BOXA_REVIEW_OUTBOX, default
 # /run/boxa-review/outbox). The host derives the Project from that channel

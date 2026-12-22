@@ -1,0 +1,919 @@
+"""Layout L3 for a Shared checkout's Git directory (ADR 0040, issue 04).
+
+The host's fixed Git inputs move into a **Protected store**,
+``<project>/.git/boxa-protected``. Relative links replace them at their usual
+paths. Plain host Git follows the links for reads and writes, so the user's
+``git config``, ``git push -u`` and hooks keep working and the layout stays
+intact (issue 01: P20, R03, H06).
+
+Host side (``boxa review git-layout ...``):
+
+  * :func:`convert` checks the repository, then moves ``config``,
+    ``config.worktree``, ``hooks``, ``commondir``, ``remotes`` and
+    ``branches`` (and those of every existing submodule gitdir) into the
+    store. Files move by hard link plus an atomic swap of the link, so Git
+    never sees them missing. A failure at any step undoes the steps done so
+    far; a crash leaves a manifest that :func:`revert` completes.
+  * :func:`revert` moves everything back. It works from the state on disk,
+    so it also finishes an interrupted conversion.
+  * :func:`check` verifies the layout on disk and lists what it cannot
+    protect (linked worktrees, hooks that call Project files).
+  * :func:`mount_plan` lists the Container mounts: the store read-only,
+    ``.git`` and every ancestor of a protected entry self-bound so they
+    cannot be renamed, each submodule pointer read-only, and the links that
+    the Container root phase pins.
+
+Container side:
+
+  * :func:`pin` (root phase only) pins each link with
+    ``open_tree(OPEN_TREE_CLONE | AT_SYMLINK_NOFOLLOW)`` and ``move_mount``.
+    Unlink and rename of a pinned link fail with ``EBUSY``. It then runs
+    :func:`verify_view` and fails when anything is missing.
+  * :func:`verify_view` checks this process's mount table. A view without
+    the mounts (a standalone Dev Container, another Container, a host-engine
+    ``docker run``) is reported as unprotected; no protection is claimed
+    there.
+
+Unsupported repository layouts are refused before anything changes: a
+``.git`` file, a bare repository, ``core.worktree``, ``core.hooksPath``,
+includes, linked worktrees, nested submodules, hooks that are symlinks, and
+Projects on a Windows drive under ``/mnt``.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from . import fsops
+from .gitcheck import GIT_HOOKS, HELPERS_DIR, STORE_NAME, check_config, check_script, git_env, \
+    parse_config
+
+__all__ = [
+    "LayoutError",
+    "STORE_NAME",
+    "MANIFEST_NAME",
+    "convert",
+    "revert",
+    "check",
+    "mount_plan",
+    "pin",
+    "verify_view",
+    "environment",
+    "ENVIRONMENTS",
+    "load_manifest",
+    "main",
+]
+
+MANIFEST_NAME = "layout.json"
+README_NAME = "README.txt"
+LAYOUT_SCHEMA = "boxa.git-layout/1"
+_MAIN_ITEMS = (("config", "file", None), ("config.worktree", "file", b""),
+               ("hooks", "dir", True), ("commondir", "file", b".\n"),
+               ("remotes", "dir", True), ("branches", "dir", True))
+_SUB_ITEMS = (("config", "file", None), ("config.worktree", "file", b""),
+              ("hooks", "dir", True), ("commondir", "file", b".\n"))
+
+README_TEXT = """\
+This directory is the Protected store of a Boxa Shared checkout (ADR 0040).
+
+The Git configuration, hooks and helpers that the host runs live here. A
+Container can read them but cannot change, rename or replace them, so a
+write such as `git config`, `git remote add`, `git branch -u` or editing a
+hook fails there with "Read-only file system" or "Device or resource busy".
+
+To change them from a Container, propose the change for host review:
+
+  boxa-review git status                       explain the protection here
+  boxa-review git config <git config args>     propose a configuration change
+  boxa-review git hook NAME --new FILE         propose a hook
+  boxa-review git helper NAME --new FILE       propose a helper a hook calls
+  boxa-review git set-upstream REMOTE/BRANCH   track a branch (automatic when safe)
+
+The user approves or rejects each change on the host. Nothing changes
+before that.
+"""
+
+
+class LayoutError(Exception):
+    def __init__(self, message: str, code: str = "unsupported") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _checkpoint(name: str) -> None:
+    """Test seam: failure tests raise here to interrupt the conversion."""
+
+
+# --- small helpers ----------------------------------------------------------------
+
+def _gitdir(project: str) -> str:
+    return os.path.join(project, ".git")
+
+
+def store_dir(project: str) -> str:
+    return os.path.join(project, ".git", STORE_NAME)
+
+
+def _fsync_dir(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _read_cfg(path: str) -> list:
+    try:
+        data = fsops.read_regular(path, 1024 * 1024)
+    except fsops.FsError:
+        raise LayoutError(f"{path} is not a regular file") from None
+    if data is None:
+        return []
+    entries = parse_config(data)
+    if entries is None:
+        raise LayoutError(f"{path} is not valid Git configuration")
+    return entries
+
+
+def _cfg_get(entries: list, key: str) -> Optional[str]:
+    found = None
+    for k, v in entries:
+        if k.lower() == key:
+            found = v
+    return found
+
+
+def _check_cfg_layout(entries: list, where: str) -> None:
+    for key, value in entries:
+        low = key.lower()
+        section = low.split(".", 1)[0]
+        if section in ("include", "includeif"):
+            raise LayoutError(f"{where} has {key}; an include reads a file outside the Protected "
+                              "store. Remove it or move its content into the configuration.")
+        if low == "core.hookspath":
+            raise LayoutError(f"{where} sets core.hooksPath = {value!r}. Git would run hooks from "
+                              "there instead of the Protected store. Unset it first.")
+        if low == "core.bare" and value.strip().lower() in ("true", "yes", "on", "1"):
+            raise LayoutError(f"{where}: a bare repository is not a Shared checkout")
+
+
+def _relink(depth: int, rel_store: str) -> str:
+    return "/".join([".."] * depth + [STORE_NAME, rel_store])
+
+
+@dataclass(frozen=True)
+class _Item:
+    link: str        # path relative to .git
+    store: str       # path relative to the store
+    type: str        # file | dir
+    created: bool    # did not exist before the conversion
+    target: str      # text of the link
+    content: Optional[str] = None  # created file content (text)
+
+    def to_doc(self) -> dict:
+        return {"link": self.link, "store": self.store, "type": self.type,
+                "created": self.created, "target": self.target, "content": self.content}
+
+    @staticmethod
+    def from_doc(doc: dict) -> "_Item":
+        return _Item(doc["link"], doc["store"], doc["type"], bool(doc["created"]),
+                     doc["target"], doc.get("content"))
+
+
+# --- preflight ----------------------------------------------------------------------
+
+def _entry_type(path: str) -> Optional[str]:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    if stat.S_ISREG(st.st_mode):
+        return "file"
+    return "other"
+
+
+def _check_hooks_dir(path: str, where: str) -> None:
+    kind = _entry_type(path)
+    if kind is None:
+        return
+    if kind != "dir":
+        raise LayoutError(f"{where} is not a plain directory")
+    for name in os.listdir(path):
+        t = _entry_type(os.path.join(path, name))
+        if t == "link":
+            raise LayoutError(f"{where}/{name} is a symlink. A hook that points elsewhere would "
+                              "run a file the Container can change. Replace it with a copy first.")
+        if t != "file":
+            raise LayoutError(f"{where}/{name} is not a regular file")
+
+
+def _find_submodules(gitdir: str) -> list:
+    """Gitdirs below .git/modules as names (``libs/sub``); refuse nesting."""
+    root = os.path.join(gitdir, "modules")
+    kind = _entry_type(root)
+    if kind is None:
+        return []
+    if kind != "dir":
+        raise LayoutError(".git/modules is not a plain directory")
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if "HEAD" in filenames and "objects" in dirnames:
+            name = os.path.relpath(dirpath, root)
+            if os.path.isdir(os.path.join(dirpath, "modules")):
+                raise LayoutError(f"submodule {name} has nested submodules; they are not supported "
+                                  "yet (issue 11)")
+            found.append(name)
+            dirnames[:] = []
+            continue
+        for d in dirnames:
+            if os.path.islink(os.path.join(dirpath, d)):
+                raise LayoutError(f"{os.path.join(dirpath, d)} is a symlink")
+    return sorted(found)
+
+
+def _submodule_plan(project: str, gitdir: str, name: str) -> dict:
+    sgd = os.path.join(gitdir, "modules", name)
+    where = f".git/modules/{name}/config"
+    if _entry_type(os.path.join(sgd, "config")) != "file":
+        raise LayoutError(f"{where} is missing or not a regular file")
+    entries = _read_cfg(os.path.join(sgd, "config"))
+    _check_cfg_layout(entries, where)
+    if _entry_type(os.path.join(sgd, "commondir")) is not None:
+        raise LayoutError(f".git/modules/{name}/commondir exists; that gitdir shares another "
+                          "repository's objects and is not supported")
+    _check_hooks_dir(os.path.join(sgd, "hooks"), f".git/modules/{name}/hooks")
+    if _entry_type(os.path.join(sgd, "worktrees")) == "dir" and \
+            os.listdir(os.path.join(sgd, "worktrees")):
+        raise LayoutError(f"submodule {name} has linked worktrees; not supported yet (issue 11)")
+    worktree = _cfg_get(entries, "core.worktree")
+    wt_rel = None
+    if worktree:
+        wt = os.path.normpath(os.path.join(sgd, worktree))
+        if not wt.startswith(project + "/"):
+            raise LayoutError(f"submodule {name} has its work tree outside the Project")
+        wt_rel = os.path.relpath(wt, project)
+        cur = project
+        for part in wt_rel.split("/"):
+            cur = os.path.join(cur, part)
+            if _entry_type(cur) != "dir":
+                raise LayoutError(f"{os.path.relpath(cur, project)} (above or at submodule {name}) "
+                                  "is not a plain directory")
+        pointer = os.path.join(project, wt_rel, ".git")
+        if _entry_type(pointer) != "file":
+            raise LayoutError(f"{wt_rel}/.git is not a gitdir pointer file")
+        data = fsops.read_regular(pointer, 4096) or b""
+        text = data.decode("utf-8", "replace").strip()
+        if not text.startswith("gitdir: "):
+            raise LayoutError(f"{wt_rel}/.git is not a gitdir pointer file")
+        target = os.path.normpath(os.path.join(project, wt_rel, text[8:]))
+        if os.path.realpath(target) != os.path.realpath(sgd):
+            raise LayoutError(f"{wt_rel}/.git does not point at .git/modules/{name}")
+    return {"name": name, "gitdir": f"modules/{name}", "worktree": wt_rel,
+            "core_worktree": worktree}
+
+
+def preflight(project: str) -> dict:
+    """Check that ``project`` is a supported layout; return the conversion plan."""
+    if not os.path.isabs(project) or os.path.realpath(project) != os.path.normpath(project):
+        raise LayoutError("the Project path must be absolute and contain no symlinks")
+    parts = project.split("/")
+    if len(parts) > 2 and parts[1] == "mnt" and len(parts[2]) == 1:
+        raise LayoutError("Projects on a Windows drive under /mnt have no evidence for this "
+                          "layout (drvfs); keep the Project on the WSL filesystem")
+    if not os.path.isdir(project):
+        raise LayoutError("the Project path is not a directory")
+    gitdir = _gitdir(project)
+    kind = _entry_type(gitdir)
+    if kind == "file":
+        raise LayoutError(".git is a file (a linked worktree or a submodule checkout). Convert "
+                          "the main checkout instead.")
+    if kind != "dir":
+        raise LayoutError("the Project has no .git directory")
+    if _entry_type(os.path.join(gitdir, STORE_NAME)) is not None:
+        raise LayoutError("the Protected store already exists; run `check`, or `revert` first",
+                          code="exists")
+    if _entry_type(os.path.join(gitdir, "config")) != "file":
+        raise LayoutError(".git/config is missing or not a regular file")
+    entries = _read_cfg(os.path.join(gitdir, "config"))
+    _check_cfg_layout(entries, ".git/config")
+    if _cfg_get(entries, "core.worktree"):
+        raise LayoutError(".git/config sets core.worktree; a redirected work tree is not "
+                          "supported")
+    if _entry_type(os.path.join(gitdir, "commondir")) is not None:
+        raise LayoutError(".git/commondir exists; this is not a main Git directory")
+    for name in ("config.worktree",):
+        t = _entry_type(os.path.join(gitdir, name))
+        if t not in (None, "file"):
+            raise LayoutError(f".git/{name} is not a regular file")
+        if t == "file":
+            _check_cfg_layout(_read_cfg(os.path.join(gitdir, name)), f".git/{name}")
+    _check_hooks_dir(os.path.join(gitdir, "hooks"), ".git/hooks")
+    for name in ("remotes", "branches"):
+        _check_hooks_dir(os.path.join(gitdir, name), f".git/{name}")
+    wts = os.path.join(gitdir, "worktrees")
+    if _entry_type(wts) == "dir" and os.listdir(wts):
+        raise LayoutError("the checkout has linked worktrees. Their pointers cannot be protected "
+                          "yet (issue 11); remove them or wait for that issue.")
+    subs = [_submodule_plan(project, gitdir, n) for n in _find_submodules(gitdir)]
+    items = []
+    for name, typ, create in _MAIN_ITEMS:
+        exists = _entry_type(os.path.join(gitdir, name)) is not None
+        if create is None and not exists:
+            raise LayoutError(f".git/{name} is missing")
+        content = create.decode() if isinstance(create, bytes) and not exists else None
+        items.append(_Item(name, name, typ, not exists, _relink(0, name), content))
+    for sub in subs:
+        depth = 1 + sub["name"].count("/") + 1
+        for name, typ, create in _SUB_ITEMS:
+            link = f"{sub['gitdir']}/{name}"
+            exists = _entry_type(os.path.join(gitdir, link)) is not None
+            if create is None and not exists:
+                raise LayoutError(f".git/{link} is missing")
+            content = create.decode() if isinstance(create, bytes) and not exists else None
+            items.append(_Item(link, link, typ, not exists, _relink(depth, link), content))
+    return {"schema": LAYOUT_SCHEMA, "state": "converting", "project": project,
+            "items": [i.to_doc() for i in items], "submodules": subs,
+            "created_at": time.time()}
+
+
+# --- manifest -----------------------------------------------------------------------
+
+def _write_manifest(project: str, doc: dict) -> None:
+    fsops.write_atomic(os.path.join(store_dir(project), MANIFEST_NAME),
+                       json.dumps(doc, sort_keys=True, indent=1).encode(), 0o644)
+
+
+def load_manifest(project: str) -> Optional[dict]:
+    try:
+        raw = fsops.read_regular(os.path.join(store_dir(project), MANIFEST_NAME), 1024 * 1024)
+    except (fsops.FsError, OSError):
+        raise LayoutError("the Protected store manifest is not a regular file",
+                          code="broken") from None
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        raise LayoutError("the Protected store manifest is not valid JSON", code="broken") from None
+    if not isinstance(doc, dict) or doc.get("schema") != LAYOUT_SCHEMA \
+            or not isinstance(doc.get("items"), list):
+        raise LayoutError("the Protected store manifest has an unknown format", code="broken")
+    for it in doc["items"]:
+        if not isinstance(it, dict):
+            raise LayoutError("the Protected store manifest has an unknown format", code="broken")
+        for key in ("link", "store"):
+            val = it.get(key)
+            if not isinstance(val, str) or val.startswith("/") or ".." in val.split("/") \
+                    or os.path.normpath(val) != val:
+                raise LayoutError("the Protected store manifest names a path outside .git",
+                                  code="broken")
+    return doc
+
+
+# --- convert / revert ------------------------------------------------------------------
+
+def _swap_in_link(directory: str, name: str, target: str) -> None:
+    """Atomically replace ``directory/name`` with a symlink to ``target``."""
+    tmp = os.path.join(directory, f".boxa-layout-{os.getpid()}-{name.replace('/', '_')}.tmp")
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    os.symlink(target, tmp)
+    os.replace(tmp, os.path.join(directory, name))
+
+
+def _convert_item(gitdir: str, store: str, item: _Item) -> None:
+    orig = os.path.join(gitdir, item.link)
+    dest = os.path.join(store, item.store)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    odir, oname = os.path.split(orig)
+    if item.created:
+        if item.type == "dir":
+            os.mkdir(dest, 0o755)
+        else:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            try:
+                os.write(fd, (item.content or "").encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        _checkpoint(f"store:{item.link}")
+        os.symlink(item.target, orig)
+    elif item.type == "file":
+        # Same inode under both names, then swap the old name for the link:
+        # Git sees the file at every instant.
+        os.link(orig, dest)
+        _checkpoint(f"store:{item.link}")
+        _swap_in_link(odir, oname, item.target)
+    else:
+        os.rename(orig, dest)
+        _checkpoint(f"store:{item.link}")
+        os.symlink(item.target, orig)
+    _fsync_dir(odir)
+    _checkpoint(f"link:{item.link}")
+
+
+def _revert_item(gitdir: str, store: str, item: _Item) -> None:
+    orig = os.path.join(gitdir, item.link)
+    dest = os.path.join(store, item.store)
+    odir, oname = os.path.split(orig)
+    okind, dkind = _entry_type(orig), _entry_type(dest)
+    if okind == "link":
+        if os.readlink(orig) != item.target:
+            raise LayoutError(f".git/{item.link} is a link that Boxa did not create", code="broken")
+        if dkind == "file" and not item.created:
+            tmp = os.path.join(odir, f".boxa-layout-{os.getpid()}-revert.tmp")
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            os.link(dest, tmp)
+            os.replace(tmp, orig)  # the link is replaced by the file atomically
+            os.unlink(dest)
+        else:
+            os.unlink(orig)
+        okind, dkind = _entry_type(orig), _entry_type(dest)
+    if dkind is None:
+        return
+    if okind is None:
+        if item.created and dkind == "dir" and not os.listdir(dest):
+            os.rmdir(dest)
+        elif item.created and dkind == "file" and \
+                (fsops.read_regular(dest, 1024 * 1024) or b"").decode("utf-8", "replace") \
+                == (item.content or ""):
+            os.unlink(dest)
+        else:
+            os.rename(dest, orig)  # keep anything the host added since
+    elif okind == "file" and dkind == "file" and os.lstat(orig).st_ino == os.lstat(dest).st_ino:
+        os.unlink(dest)  # interrupted right after the hard link
+    else:
+        raise LayoutError(f".git/{item.link} and its stored copy both exist; resolve by hand",
+                          code="broken")
+    _fsync_dir(odir)
+
+
+def revert(project: str) -> list:
+    """Move every protected entry back; finish an interrupted conversion."""
+    project = os.path.normpath(project)
+    gitdir, store = _gitdir(project), store_dir(project)
+    if _entry_type(store) is None:
+        raise LayoutError("this checkout has no Protected store", code="absent")
+    if _entry_type(store) != "dir":
+        raise LayoutError(".git/boxa-protected is not a plain directory", code="broken")
+    doc = load_manifest(project)
+    if doc is None:
+        left = [n for n in os.listdir(store)
+                if not (n.startswith(".boxa-review-") and n.endswith(".tmp"))]
+        if left:
+            raise LayoutError("the Protected store has no manifest; restore by hand",
+                              code="broken")
+        # A conversion interrupted before it wrote its manifest moved nothing.
+        for name in os.listdir(store):
+            os.unlink(os.path.join(store, name))
+        os.rmdir(store)
+        return []
+    helpers = os.path.join(store, HELPERS_DIR)
+    if _entry_type(helpers) == "dir" and os.listdir(helpers):
+        raise LayoutError("the Protected store holds approved helpers "
+                          f"({', '.join(sorted(os.listdir(helpers)))}). Approved hooks or "
+                          "configuration may call them. Move them out of "
+                          f"{helpers} and remove the references first.", code="helpers")
+    done = []
+    for it in reversed([_Item.from_doc(d) for d in doc["items"]]):
+        _revert_item(gitdir, store, it)
+        done.append(it.link)
+    for sub in sorted((s["gitdir"] for s in doc.get("submodules", [])), key=len, reverse=True):
+        path = os.path.join(store, sub)
+        while path != store and _entry_type(path) == "dir" and not os.listdir(path):
+            os.rmdir(path)
+            path = os.path.dirname(path)
+    for name in (README_NAME, MANIFEST_NAME):
+        try:
+            os.unlink(os.path.join(store, name))
+        except FileNotFoundError:
+            pass
+    if _entry_type(helpers) == "dir":
+        os.rmdir(helpers)
+    left = os.listdir(store)
+    if left:
+        raise LayoutError(f"the Protected store still holds {sorted(left)}; nothing else was "
+                          "lost, resolve by hand", code="broken")
+    os.rmdir(store)
+    _fsync_dir(gitdir)
+    return done
+
+
+def _host_git_ok(project: str) -> Optional[str]:
+    proc = subprocess.run(["git", "--git-dir", _gitdir(project), "config", "--local", "--list"],
+                          env=git_env(), capture_output=True, timeout=30)
+    if proc.returncode != 0:
+        return "host Git cannot read the configuration through the link"
+    return None
+
+
+def convert(project: str) -> dict:
+    """Convert ``project``'s .git to layout L3. All or nothing."""
+    project = os.path.normpath(project)
+    plan = preflight(project)
+    gitdir, store = _gitdir(project), store_dir(project)
+    before = subprocess.run(["git", "--git-dir", gitdir, "config", "--local", "--list"],
+                            env=git_env(), capture_output=True, timeout=30).stdout
+    os.mkdir(store, 0o755)
+    try:
+        _write_manifest(project, plan)
+        _checkpoint("manifest")
+        for doc in plan["items"]:
+            _convert_item(gitdir, store, _Item.from_doc(doc))
+        os.mkdir(os.path.join(store, HELPERS_DIR), 0o755)
+        fsops.write_atomic(os.path.join(store, README_NAME), README_TEXT.encode(), 0o644)
+        _checkpoint("complete")
+        problem = _host_git_ok(project)
+        after = subprocess.run(["git", "--git-dir", gitdir, "config", "--local", "--list"],
+                               env=git_env(), capture_output=True, timeout=30).stdout
+        if problem is None and after != before:
+            problem = "the configuration Git reads changed during the conversion"
+        if problem:
+            raise LayoutError(problem, code="failed")
+        plan["state"] = "complete"
+        _write_manifest(project, plan)
+        _fsync_dir(store)
+    except BaseException as exc:
+        try:
+            if _entry_type(os.path.join(store, MANIFEST_NAME)) is None:
+                # Nothing moved yet: only the empty store (and at most a
+                # temporary manifest file) exists.
+                for name in os.listdir(store):
+                    if name.startswith(".boxa-review-") and name.endswith(".tmp"):
+                        os.unlink(os.path.join(store, name))
+                os.rmdir(store)
+            else:
+                revert(project)
+        except Exception as rexc:  # noqa: BLE001 - report both, never hide the first
+            raise LayoutError(f"setup failed ({exc}) and the rollback did not finish ({rexc}); "
+                              "run `boxa review git-layout revert` again", code="failed") from exc
+        if isinstance(exc, LayoutError):
+            raise LayoutError(f"setup failed and was rolled back: {exc}", code="failed") from exc
+        raise
+    return plan
+
+
+# --- host check -------------------------------------------------------------------------
+
+def check(project: str, home: str = "") -> dict:
+    """Verify the layout on disk. ``errors`` mean no protection; ``unprotected``
+    names parts the layout does not cover."""
+    project = os.path.normpath(project)
+    gitdir, store = _gitdir(project), store_dir(project)
+    errors, unprotected = [], []
+    result = {"project": project, "errors": errors, "unprotected": unprotected}
+    if _entry_type(gitdir) != "dir":
+        errors.append(".git is not a directory")
+        return result
+    if _entry_type(store) != "dir":
+        errors.append("there is no Protected store (the checkout is not converted)")
+        return result
+    try:
+        doc = load_manifest(project)
+    except LayoutError as exc:
+        errors.append(str(exc))
+        return result
+    if doc is None or doc.get("state") != "complete":
+        errors.append("the conversion did not complete; run `boxa review git-layout revert`")
+        return result
+    for d in doc["items"]:
+        it = _Item.from_doc(d)
+        orig, dest = os.path.join(gitdir, it.link), os.path.join(store, it.store)
+        if _entry_type(orig) != "link" or os.readlink(orig) != it.target:
+            errors.append(f".git/{it.link} is not the Boxa link to the Protected store")
+        if _entry_type(dest) != it.type:
+            errors.append(f"{STORE_NAME}/{it.store} is missing or not a plain {it.type}")
+        elif it.type == "dir":
+            for name in os.listdir(dest):
+                if _entry_type(os.path.join(dest, name)) != "file":
+                    errors.append(f"{STORE_NAME}/{it.store}/{name} is not a regular file")
+    if _entry_type(os.path.join(store, HELPERS_DIR)) != "dir":
+        errors.append(f"{STORE_NAME}/{HELPERS_DIR} is missing")
+    for d in doc["items"]:
+        it = _Item.from_doc(d)
+        dest = os.path.join(store, it.store)
+        if it.type == "file" and it.store.endswith(("config", "config.worktree")) \
+                and _entry_type(dest) == "file":
+            data = fsops.read_regular(dest, 1024 * 1024) or b""
+            res = check_config(data, project, home, where=f"{STORE_NAME}/{it.store}",
+                               keep_worktree=submodule_worktree(project, it.store))
+            for f in res.findings:
+                # Keys that take hooks or includes out of the store defeat the
+                # layout; a command that calls Project files leaves only
+                # that command unprotected.
+                if f.code in ("include", "refused-key", "invalid-config"):
+                    errors.append(f.message)
+                else:
+                    unprotected.append(f.message)
+        if it.store.endswith("hooks") and _entry_type(dest) == "dir":
+            for name in sorted(os.listdir(dest)):
+                path = os.path.join(dest, name)
+                if name not in GIT_HOOKS or _entry_type(path) != "file" \
+                        or not os.access(path, os.X_OK):
+                    continue
+                res = check_script(fsops.read_regular(path, 1024 * 1024) or b"", project, home,
+                                   where=f"hook {it.store}/{name}")
+                for f in res.findings:
+                    unprotected.append(f"{f.message}. The hook is kept unchanged; propose a "
+                                       "version without it to protect it.")
+    helpers = os.path.join(store, HELPERS_DIR)
+    if _entry_type(helpers) == "dir":
+        for name in sorted(os.listdir(helpers)):
+            if _entry_type(os.path.join(helpers, name)) != "file":
+                errors.append(f"{STORE_NAME}/{HELPERS_DIR}/{name} is not a regular file")
+                continue
+            res = check_script(fsops.read_regular(os.path.join(helpers, name), 1024 * 1024)
+                               or b"", project, home, where=f"helper {name}")
+            unprotected.extend(f.message for f in res.findings)
+    for sub in doc.get("submodules", []):
+        if sub.get("worktree"):
+            ptr = os.path.join(project, sub["worktree"], ".git")
+            if _entry_type(ptr) != "file":
+                errors.append(f"{sub['worktree']}/.git is not a pointer file")
+    wts = os.path.join(gitdir, "worktrees")
+    if _entry_type(wts) == "dir":
+        for name in sorted(os.listdir(wts)):
+            unprotected.append(f"linked worktree {name}: its pointers are writable from the "
+                               "Container until a host step pins them (issue 11); do not run "
+                               "host Git there")
+    known = {s["gitdir"] for s in doc.get("submodules", [])}
+    try:
+        for name in _find_submodules(gitdir):
+            if f"modules/{name}" not in known:
+                unprotected.append(f"submodule {name} was added after the conversion; its "
+                                   "configuration and hooks are not protected (issue 11)")
+    except LayoutError as exc:
+        unprotected.append(str(exc))
+    problem = _host_git_ok(project)
+    if problem:
+        errors.append(problem)
+    return result
+
+
+def submodule_worktree(project: str, member: str) -> Optional[str]:
+    """The ``core.worktree`` value a submodule's configuration must keep.
+
+    For ``modules/<name>/config`` this is the value recorded in the layout
+    manifest, as Git wrote it at ``submodule add``; None for anything else.
+    """
+    if not member.startswith("modules/") or not member.endswith("/config"):
+        return None
+    try:
+        doc = load_manifest(project) or {}
+    except LayoutError:
+        return None
+    for sub in doc.get("submodules", []):
+        if isinstance(sub, dict) and f"{sub.get('gitdir')}/config" == member:
+            return sub.get("core_worktree")
+    return None
+
+
+# --- Container mounts ---------------------------------------------------------------------
+
+def mount_plan(project: str) -> dict:
+    """Mounts for the Project's Container, in mount order, and the links to pin."""
+    project = os.path.normpath(project)
+    doc = load_manifest(project)
+    if doc is None or doc.get("state") != "complete":
+        raise LayoutError("the checkout is not converted", code="absent")
+    gitdir, store = _gitdir(project), store_dir(project)
+    binds = [(gitdir, False), (store, True)]
+    seen = {gitdir, store}
+    for sub in doc.get("submodules", []):
+        cur = gitdir
+        for part in sub["gitdir"].split("/"):
+            cur = os.path.join(cur, part)
+            if cur not in seen:
+                binds.append((cur, False))
+                seen.add(cur)
+        if sub.get("worktree"):
+            cur = project
+            for part in sub["worktree"].split("/"):
+                cur = os.path.join(cur, part)
+                if cur not in seen:
+                    binds.append((cur, False))
+                    seen.add(cur)
+            binds.append((os.path.join(cur, ".git"), True))
+    pins = [os.path.join(gitdir, d["link"]) for d in doc["items"]]
+    return {"project": project, "binds": [{"path": p, "readonly": ro} for p, ro in binds],
+            "pins": pins}
+
+
+def docker_args(plan: dict) -> list:
+    args = ["-v", f"{plan['project']}:{plan['project']}"]
+    for b in plan["binds"]:
+        args += ["-v", f"{b['path']}:{b['path']}" + (":ro" if b["readonly"] else "")]
+    return args
+
+
+_SYS_OPEN_TREE = 428
+_SYS_MOVE_MOUNT = 429
+_AT_FDCWD = -100
+_OPEN_TREE_CLONE = 0x1
+_OPEN_TREE_CLOEXEC = 0x80000
+_AT_SYMLINK_NOFOLLOW = 0x100
+_MOVE_MOUNT_F_EMPTY_PATH = 0x4
+
+
+def _pin_link(path: str) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    raw = path.encode()
+    fd = libc.syscall(_SYS_OPEN_TREE, _AT_FDCWD, raw,
+                      _OPEN_TREE_CLONE | _AT_SYMLINK_NOFOLLOW | _OPEN_TREE_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), f"open_tree {path}: {os.strerror(ctypes.get_errno())}")
+    try:
+        if libc.syscall(_SYS_MOVE_MOUNT, fd, b"", _AT_FDCWD, raw, _MOVE_MOUNT_F_EMPTY_PATH) < 0:
+            raise OSError(ctypes.get_errno(),
+                          f"move_mount {path}: {os.strerror(ctypes.get_errno())}")
+    finally:
+        os.close(fd)
+
+
+def _unescape_mountinfo(field: str) -> str:
+    out, i = [], 0
+    while i < len(field):
+        if field[i] == "\\" and i + 3 < len(field) and field[i + 1:i + 4].isdigit():
+            out.append(chr(int(field[i + 1:i + 4], 8)))
+            i += 4
+        else:
+            out.append(field[i])
+            i += 1
+    return "".join(out)
+
+
+def _mounts(mountinfo: str = "/proc/self/mountinfo") -> dict:
+    """mount point -> read-only? (the last mount on a path wins)"""
+    out = {}
+    with open(mountinfo, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) < 6:
+                continue
+            out[_unescape_mountinfo(parts[4])] = "ro" in parts[5].split(",")
+    return out
+
+
+def verify_view(project: str, mountinfo: str = "/proc/self/mountinfo") -> list:
+    """Problems that leave this view unprotected; empty when protected."""
+    project = os.path.normpath(project)
+    try:
+        plan = mount_plan(project)
+    except LayoutError as exc:
+        return [str(exc)]
+    mounts = _mounts(mountinfo)
+    problems = []
+    if project not in mounts:
+        problems.append("the Project is not a separate mount here")
+    for b in plan["binds"]:
+        if b["path"] not in mounts:
+            problems.append(f"{b['path']} is not a mount point, so it can be renamed or replaced")
+        elif b["readonly"] and not mounts[b["path"]]:
+            problems.append(f"{b['path']} is not mounted read-only")
+    doc = load_manifest(project) or {}
+    targets = {os.path.join(_gitdir(project), d["link"]): d["target"]
+               for d in doc.get("items", [])}
+    for link in plan["pins"]:
+        if link not in mounts:
+            problems.append(f"{link} is not pinned, so it can be replaced")
+        try:
+            if os.readlink(link) != targets.get(link):
+                problems.append(f"{link} does not point into the Protected store")
+        except OSError:
+            problems.append(f"{link} is not a link")
+    probe = os.path.join(store_dir(project), f".boxa-probe-{os.getpid()}")
+    try:
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            problems.append(f"the Protected store write probe failed unexpectedly ({exc.strerror})")
+    else:
+        os.close(fd)
+        os.unlink(probe)
+        problems.append("the Protected store is writable here")
+    return problems
+
+
+def pin(project: str, mountinfo: str = "/proc/self/mountinfo") -> list:
+    """Container root phase: pin every link, then verify the whole view."""
+    plan = mount_plan(project)
+    mounts = _mounts(mountinfo)
+    for link in plan["pins"]:
+        if link in mounts:
+            continue
+        if not os.path.islink(link):
+            raise LayoutError(f"{link} is not a link; refusing to pin", code="broken")
+        _pin_link(link)
+    return verify_view(project, mountinfo)
+
+
+# --- environments -----------------------------------------------------------------------------
+
+ENVIRONMENTS = {
+    "wsl-host": ("Git in WSL", True,
+                 "The host side of the layout. Host Git follows the links for reads and "
+                 "writes and keeps the layout (issue 01: P20, H02-H04, H06)."),
+    "boxa-container": ("Git inside the attached Container", True,
+                       "Supported when this view has the protected mounts and pins; "
+                       "`boxa-review git status` checks that. An editor attached to the "
+                       "Container shares its mounts."),
+    "devcontainer": ("A standalone Dev Container", False,
+                     "It mounts the Project as a plain writable bind without the protected "
+                     "mounts and pins, so processes there can change every protected input "
+                     "(issue 01: A30, H08). No protection is claimed."),
+    "windows-git": ("Windows Git over a UNC path", False,
+                    "Git for Windows 2.56.0 over \\\\wsl.localhost cannot read the "
+                    "configuration through the link (issue 01: H08), and Windows processes "
+                    "write the Project without the Container mounts. Use Git in WSL from the "
+                    "Windows editor instead."),
+    "linux-host": ("Git on a native Linux host", False,
+                   "No evidence yet (issue 01: H05 and the ADR's open points). No protection "
+                   "is claimed."),
+    "macos-host": ("Git on macOS", False,
+                   "No evidence yet (issue 01: H05). No protection is claimed."),
+}
+
+
+def environment(env: Optional[dict] = None, platform: Optional[str] = None,
+                exists: Callable[[str], bool] = os.path.exists,
+                read: Optional[Callable[[str], str]] = None) -> str:
+    """Name the environment this process runs Git in (a key of ENVIRONMENTS)."""
+    env = os.environ if env is None else env
+    platform = platform or sys.platform
+
+    def _read(path: str) -> str:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return fh.read(4096)
+        except OSError:
+            return ""
+
+    read = read or _read
+    if platform in ("win32", "cygwin", "msys") or env.get("MSYSTEM"):
+        return "windows-git"
+    if platform == "darwin":
+        return "macos-host"
+    in_container = exists("/.dockerenv") or exists("/run/.containerenv")
+    if in_container:
+        if env.get("BOXA_PROJECT_NAME") or exists("/etc/boxa-shared"):
+            return "boxa-container"
+        return "devcontainer"
+    if env.get("WSL_DISTRO_NAME") or "microsoft" in read("/proc/version").lower():
+        return "wsl-host"
+    return "linux-host"
+
+
+def describe(project: str, env_name: str) -> dict:
+    """What protection this environment gives for ``project``."""
+    label, supported, reason = ENVIRONMENTS[env_name]
+    problems = []
+    if env_name == "boxa-container":
+        problems = verify_view(project)
+        supported = not problems
+    return {"environment": env_name, "label": label, "supported": supported,
+            "reason": reason, "problems": problems}
+
+
+# --- Container root-phase entry ---------------------------------------------------------------
+
+def main(argv: Optional[list] = None) -> int:
+    """``pin PROJECT`` (Container root phase) or ``verify PROJECT``."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 2 or argv[0] not in ("pin", "verify"):
+        print("usage: gitlayout (pin|verify) PROJECT", file=sys.stderr)
+        return 2
+    project = os.path.normpath(argv[1])
+    try:
+        problems = pin(project) if argv[0] == "pin" else verify_view(project)
+    except (LayoutError, OSError) as exc:
+        print(f"boxa: Git protection: {exc}", file=sys.stderr)
+        return 1
+    if problems:
+        print("boxa: Git protection is NOT in effect here:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        return 1
+    print("boxa: Git protection is in effect for this view.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

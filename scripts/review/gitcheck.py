@@ -1,0 +1,404 @@
+"""Validation of Protected changes to a Shared checkout's Git inputs (issue 04).
+
+A ``git-store`` target names the Protected store of one Project,
+``<project>/.git/boxa-protected``. A request selects one *member* of it:
+
+    config                      the repository configuration
+    config.worktree             the per-worktree configuration
+    hooks/<hook>                a hook Git runs (a known hook name only)
+    helpers/<name>              a helper an approved hook or config may call
+    modules/<sub>/config        an existing submodule's configuration
+    modules/<sub>/config.worktree
+    modules/<sub>/hooks/<hook>
+
+Everything here runs on the host against untrusted bytes. Nothing is
+executed: configuration is parsed with ``git config --file ... --list``,
+which neither follows includes nor runs anything, and scripts are scanned as
+text.
+
+The rules make an approval cover a *complete* version. Content that the host
+would execute may call host tooling found on ``PATH`` and helpers inside the
+Protected store. It may not name a file of the Project's work tree, a
+relative path, the work tree root, or a tool that runs Project-defined
+commands, because those are mutable from the Container. Configuration may not
+move hooks or includes out of the store, and a remote may not point into the
+Project. The scan of scripts is a heuristic. It refuses what it recognizes;
+the diff remains the review.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from typing import Iterable, Optional
+
+__all__ = [
+    "STORE_NAME",
+    "HELPERS_DIR",
+    "GIT_HOOKS",
+    "MemberError",
+    "Finding",
+    "Check",
+    "parse_member",
+    "member_mode",
+    "parse_config",
+    "check_config",
+    "check_script",
+    "check_member",
+    "git_env",
+]
+
+STORE_NAME = "boxa-protected"
+HELPERS_DIR = "helpers"
+
+GIT_HOOKS = frozenset((
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+    "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout",
+    "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+    "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite",
+    "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change",
+))
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SUB_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,7}$")
+MAX_CONFIG_ENTRIES = 2000
+
+
+class MemberError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Finding:
+    code: str
+    message: str
+
+
+@dataclass
+class Check:
+    """Result of validating one proposed member version."""
+    findings: list = field(default_factory=list)   # refusals
+    helpers: set = field(default_factory=set)      # store members it calls
+    notes: list = field(default_factory=list)      # shown on the review page
+
+    @property
+    def ok(self) -> bool:
+        return not self.findings
+
+    def refuse(self, code: str, message: str) -> None:
+        self.findings.append(Finding(code, message))
+
+
+# --- members ------------------------------------------------------------------
+
+def parse_member(member: str, submodules: Iterable[str]) -> tuple:
+    """Return ``(kind, relpath)``; kind is ``config``, ``hook`` or ``helper``.
+
+    ``submodules`` are the submodule names the host layout recorded. Nothing
+    outside this grammar can be addressed, so a member never escapes the
+    store.
+    """
+    if not isinstance(member, str) or len(member) > 200 or "\0" in member \
+            or member != os.path.normpath(member) or member.startswith("/"):
+        raise MemberError("unknown-member", "the member is not a Protected store entry")
+    if member in ("config", "config.worktree"):
+        return "config", member
+    head, _, rest = member.partition("/")
+    if head == "hooks" and rest in GIT_HOOKS:
+        return "hook", member
+    if head == HELPERS_DIR and _NAME_RE.match(rest):
+        return "helper", member
+    if head == "modules":
+        for sub in sorted(submodules, key=len, reverse=True):
+            prefix = f"modules/{sub}/"
+            if member.startswith(prefix) and _SUB_RE.match(sub):
+                tail = member[len(prefix):]
+                if tail in ("config", "config.worktree"):
+                    return "config", member
+                if tail.startswith("hooks/") and tail[6:] in GIT_HOOKS:
+                    return "hook", member
+    raise MemberError("unknown-member", "the member is not a Protected store entry")
+
+
+def member_mode(kind: str) -> int:
+    """File mode for a member created by an approval."""
+    return 0o755 if kind in ("hook", "helper") else 0o644
+
+
+# --- running git on untrusted bytes ---------------------------------------------
+
+def git_env(home: Optional[str] = None) -> dict:
+    """An environment in which git reads no user or system configuration."""
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C",
+            "HOME": home or "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def parse_config(data: bytes) -> Optional[list]:
+    """``[(key, value)]`` of a config file's own entries, or None if invalid.
+
+    ``git config --file`` lists the file's entries without following
+    includes, so an ``include.path`` shows up as an entry and is never read.
+    """
+    tmp = tempfile.mkdtemp(prefix="boxa-review-cfg-")
+    try:
+        path = os.path.join(tmp, "config")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        proc = subprocess.run(["git", "config", "--file", path, "--null", "--list"],
+                              env=git_env(tmp), capture_output=True, timeout=30)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if proc.returncode != 0:
+        return None
+    out = []
+    for entry in proc.stdout.split(b"\0"):
+        if not entry:
+            continue
+        key, _, value = entry.partition(b"\n")
+        try:
+            out.append((key.decode("utf-8"), value.decode("utf-8")))
+        except UnicodeDecodeError:
+            return None
+        if len(out) > MAX_CONFIG_ENTRIES:
+            return None
+    return out
+
+
+def _split_key(key: str) -> tuple:
+    section, _, rest = key.partition(".")
+    sub, _, name = rest.rpartition(".")
+    return section.lower(), sub, name.lower()
+
+
+# --- paths in executable text ---------------------------------------------------
+
+class _Paths:
+    def __init__(self, project: str, home: str) -> None:
+        self.project = os.path.normpath(project)
+        self.store = os.path.join(self.project, ".git", STORE_NAME)
+        self.home = home
+
+    @staticmethod
+    def _within(path: str, root: str) -> bool:
+        return path == root or path.startswith(root.rstrip("/") + "/")
+
+    def classify(self, token: str) -> tuple:
+        """``(verdict, detail)``: ok, helper (store member) or refuse."""
+        tok = token
+        if tok.startswith("~/") and self.home:
+            tok = os.path.join(self.home, tok[2:])
+        if tok.startswith("/"):
+            norm = os.path.normpath(tok)
+            if self._within(norm, self.store):
+                rel = os.path.relpath(norm, self.store)
+                if rel.startswith(HELPERS_DIR + "/") or rel.startswith("hooks/"):
+                    return "helper", rel
+                return "refuse", "a Protected store path that is not a helper or hook"
+            if self._within(norm, self.project):
+                return "refuse", "a file inside the Project, which the Container can change"
+            return "ok", ""
+        if tok.startswith("./") or tok.startswith("../"):
+            return "refuse", "a relative path, which resolves inside the Project work tree"
+        if "/" in tok and not tok.startswith("$") and "://" not in tok:
+            first = tok.split("/", 1)[0]
+            if first and os.path.lexists(os.path.join(self.project, first)):
+                return "refuse", "a relative path into the Project work tree"
+        return "ok", ""
+
+
+# Tools whose purpose is to run commands defined by files in the Project.
+_PROJECT_RUNNERS = frozenset((
+    "make", "gmake", "npm", "npx", "pnpm", "yarn", "bun", "deno", "pre-commit", "husky",
+    "lint-staged", "tox", "nox", "poetry", "pipenv", "composer", "rake", "bundle", "gradle",
+    "gradlew", "mvn", "mvnw", "just", "task", "docker", "docker-compose", "podman", "lefthook",
+))
+_WORKTREE_WORDS = ("--show-toplevel", "--show-cdup", "--show-prefix", "GIT_WORK_TREE")
+_TOKEN_RE = re.compile(r"[^\s'\"`;|&(){}<>,]+")
+
+
+def _scan_tokens(tokens: Iterable[str], paths: _Paths, check: Check, where: str) -> None:
+    for raw in tokens:
+        for tok in [raw] + ([raw.split("=", 1)[1]] if "=" in raw else []):
+            if not tok:
+                continue
+            verdict, detail = paths.classify(tok)
+            if verdict == "helper":
+                check.helpers.add(detail)
+            elif verdict == "refuse":
+                check.refuse("project-dependency", f"{where} names {tok!r}: {detail}")
+            if tok in _PROJECT_RUNNERS or os.path.basename(tok) in _PROJECT_RUNNERS:
+                check.refuse("project-dependency",
+                             f"{where} runs {tok!r}, which executes commands defined by Project "
+                             "files. Project commands belong in the Inner container.")
+            if any(w in tok for w in _WORKTREE_WORDS):
+                check.refuse("project-dependency",
+                             f"{where} resolves the work tree ({tok!r}) to run files from it")
+
+
+def check_script(content: bytes, project: str, home: str = "", where: str = "the script") -> Check:
+    """Scan a hook or helper for references to mutable Project content."""
+    check = Check()
+    paths = _Paths(project, home)
+    text = content.decode("utf-8", "replace")
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if number == 1 and stripped.startswith("#!"):
+            _scan_tokens(_TOKEN_RE.findall(stripped[2:]), paths, check, f"{where} (interpreter line)")
+            continue
+        if stripped.startswith("#") or not stripped:
+            continue
+        _scan_tokens(_TOKEN_RE.findall(line), paths, check, f"{where}, line {number}")
+    if check.helpers:
+        check.notes.append("Calls Protected store content: " + ", ".join(sorted(check.helpers)))
+    return check
+
+
+# --- configuration --------------------------------------------------------------
+
+_BOOL_WORDS = {"true", "false", "yes", "no", "on", "off", "1", "0", ""}
+
+# (section, subsection required?, names) whose value is a command or a program.
+_EXEC_EXACT = {
+    ("core", "fsmonitor"), ("core", "sshcommand"), ("core", "editor"), ("core", "pager"),
+    ("core", "askpass"), ("core", "gitproxy"), ("core", "alternaterefscommand"),
+    ("credential", "helper"), ("gpg", "program"), ("sequence", "editor"), ("diff", "external"),
+    ("uploadpack", "packobjectshook"), ("sendemail", "smtpserver"), ("web", "browser"),
+    ("init", "templatedir"),
+}
+_EXEC_SUB = {
+    "credential": {"helper"}, "gpg": {"program", "defaultkeycommand"},
+    "filter": {"clean", "smudge", "process"},
+    "diff": {"textconv", "command"}, "merge": {"driver"}, "mergetool": {"cmd", "path"},
+    "difftool": {"cmd", "path"}, "browser": {"cmd", "path"}, "man": {"cmd", "path"},
+    "remote": {"uploadpack", "receivepack", "vcs"}, "trailer": {"command", "cmd"},
+    "sendemail": {"smtpserver"},
+}
+_REFUSED = {
+    ("core", "hookspath"): "moves the hooks out of the Protected store; hooks are proposed "
+                           "with `boxa-review git hook`",
+    ("core", "worktree"): "redirects the work tree Git uses",
+}
+
+
+def _url_problem(url: str, paths: _Paths) -> Optional[str]:
+    low = url.lower()
+    if low.startswith("ext::") or low.startswith("fd::"):
+        return "uses a transport that runs a command"
+    if "::" in url.split("/", 1)[0]:
+        return None  # another remote helper, looked up on PATH
+    if "://" in url:
+        if low.startswith("file://"):
+            local = url[7:]
+        else:
+            return None
+    elif re.match(r"^[^/:]+:", url) and not re.match(r"^[A-Za-z]:[\\/]", url):
+        return None  # scp-like ssh address
+    else:
+        local = url
+    if not local.startswith("/") and not local.startswith("~"):
+        return "is a relative local path, which may resolve inside the Project"
+    if local.startswith("~/") and paths.home:
+        local = os.path.join(paths.home, local[2:])
+    norm = os.path.normpath(local)
+    if paths._within(norm, paths.project):
+        return ("is a repository inside the Project; pushing there would run hooks the "
+                "Container can write")
+    return None
+
+
+def check_config(content: bytes, project: str, home: str = "",
+                 where: str = "the configuration", keep_worktree: Optional[str] = None) -> Check:
+    """``keep_worktree``: a submodule's ``core.worktree``, which must stay as
+    Git wrote it; any other value or key that redirects is refused."""
+    check = Check()
+    entries = parse_config(content)
+    if entries is None:
+        check.refuse("invalid-config", f"{where} is not valid Git configuration")
+        return check
+    paths = _Paths(project, home)
+    execs = []
+    for key, value in entries:
+        section, sub, name = _split_key(key)
+        if section in ("include", "includeif"):
+            check.refuse("include", f"{where} has {key}: an include reads a file outside the "
+                                    "Protected store, so the approval would not cover it")
+            continue
+        reason = _REFUSED.get((section, name)) if not sub else None
+        if reason and (section, name) == ("core", "worktree") and keep_worktree is not None \
+                and value == keep_worktree:
+            reason = None
+        if reason:
+            check.refuse("refused-key", f"{where} sets {key}, which {reason}")
+            continue
+        if section == "protocol" and name == "allow" and value.strip().lower() == "always" \
+                and sub.lower() in ("", "ext", "fd"):
+            check.refuse("refused-key", f"{where} sets {key} = always, which allows a transport "
+                                        "that runs commands")
+            continue
+        is_exec = (not sub and (section, name) in _EXEC_EXACT) or \
+                  (bool(sub) and name in _EXEC_SUB.get(section, ()))
+        if section == "alias" and value.startswith("!"):
+            is_exec = True
+            value = value[1:]
+        if section == "pager":
+            is_exec = True
+        if is_exec:
+            if section == "core" and name == "fsmonitor" and value.strip().lower() in _BOOL_WORDS:
+                continue
+            if value.startswith("!"):
+                value = value[1:]
+            try:
+                tokens = shlex.split(value, comments=False, posix=True)
+            except ValueError:
+                check.refuse("unparsable-command", f"{where} has {key} with a command that "
+                                                   "cannot be parsed")
+                continue
+            nested = []
+            for tok in tokens:
+                if any(c.isspace() for c in tok):
+                    try:
+                        nested.extend(shlex.split(tok, posix=True))
+                    except ValueError:
+                        check.refuse("unparsable-command",
+                                     f"{where} has {key} with a command that cannot be parsed")
+            _scan_tokens(tokens + nested, paths, check, f"{where} ({key})")
+            execs.append(key)
+            continue
+        if (section == "remote" and name in ("url", "pushurl")) or \
+                (section == "submodule" and name == "url"):
+            problem = _url_problem(value, paths)
+            if problem:
+                check.refuse("project-remote", f"{where} sets {key}: the URL {problem}")
+            continue
+        if section == "url" and name in ("insteadof", "pushinsteadof") and sub:
+            problem = _url_problem(sub, paths)
+            if problem:
+                check.refuse("project-remote", f"{where} rewrites URLs to {sub!r}, which {problem}")
+    if execs:
+        check.notes.append("Sets commands the host runs: " + ", ".join(sorted(set(execs))))
+    if check.helpers:
+        check.notes.append("Calls Protected store content: " + ", ".join(sorted(check.helpers)))
+    return check
+
+
+def check_member(kind: str, member: str, content: bytes, project: str, home: str = "",
+                 keep_worktree: Optional[str] = None) -> Check:
+    """Validate a proposed version of ``member`` (see :func:`parse_member`)."""
+    if kind == "config":
+        return check_config(content, project, home, where=member, keep_worktree=keep_worktree)
+    check = check_script(content, project, home, where=member)
+    if kind == "hook":
+        check.notes.insert(0, f"Runs on the host as your user whenever Git calls the "
+                              f"{os.path.basename(member)} hook.")
+    else:
+        check.notes.insert(0, "Runs on the host as your user when an approved hook or "
+                              "configuration calls it.")
+    return check

@@ -4,9 +4,9 @@ An agent in a Container submits a bounded proposal into its own outbox. The
 host service ingests it under the Project key of the channel it arrived in,
 notifies the user, and serves a local diff page to a separately authorized
 browser session that can approve or reject exactly the displayed version.
-This slice works on synthetic ``file`` targets only; later issues add target
-kinds through :data:`review.policy.KINDS` without changing the request
-protocol. Python 3 stdlib only.
+Target kinds: synthetic ``file`` targets (issue 03) and ``git-store``, the
+Protected store of a Shared checkout's Git directory (issue 04). Python 3
+stdlib only.
 
 Modules:
   * ``paths``    — host locations and the refusal to keep state under any
@@ -24,4 +24,8 @@ Modules:
   * ``platform`` — the one seam for notifications and browser launch.
   * ``cli``      — the host ``boxa review`` command surface.
   * ``submit``   — the Container-side ``boxa-review`` command.
+  * ``gitlayout`` — layout L3 of a Shared checkout's .git: convert, revert,
+                   check, Container mounts, the root-phase pin, view check.
+  * ``gitcheck`` — what an Approved version of a Git input may contain.
+  * ``gitops``   — the named safe Git operation applied without review.
 """

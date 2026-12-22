@@ -27,10 +27,12 @@ the allowed scopes and the secret classification come from here, never from
 the request. The Project key is never read from a request either: the
 caller's channel (see :func:`channel_id`) selects the Project entry.
 
-Target kinds live in :data:`KINDS`. This slice ships ``file``, which is for
-synthetic fixtures only and refuses real protected locations (profiles, Git
-configuration, ``.git`` directories). Later issues add kinds for real targets
-without changing the request protocol.
+Target kinds live in :data:`KINDS`. ``file`` is for synthetic fixtures only
+and refuses real protected locations (profiles, Git configuration, ``.git``
+directories). ``git-store`` (issue 04) names a Shared checkout's Protected
+store; a request then names one member of it (``config``, ``hooks/pre-push``,
+``helpers/check``...), and ``operations`` lists the named safe Git
+operations the host applies without review (only ``set-upstream``).
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import fsops
+from .gitcheck import STORE_NAME
 from .paths import Paths, container_visible_dirs, is_within
 
 __all__ = [
@@ -57,6 +60,7 @@ __all__ = [
     "channel_id",
     "load_policy",
     "parse_policy",
+    "GIT_OPERATIONS",
 ]
 
 POLICY_SCHEMA = "boxa.review.policy/1"
@@ -85,6 +89,13 @@ class Target:
     scopes: tuple
     secret: bool
     max_bytes: int
+    operations: tuple = ()
+
+    def destination(self, member: Optional[str]) -> str:
+        """The host path a request for ``member`` changes (git-store only)."""
+        if self.kind == "git-store":
+            return os.path.join(self.path, member or "")
+        return self.path
 
 
 @dataclass(frozen=True)
@@ -130,7 +141,7 @@ _REAL_HOME_TARGETS = (".claude", ".codex", ".agents", ".ssh", ".gitconfig",
                       ".config/autostart", ".config/systemd")
 
 
-def _validate_file_kind(path: str, paths: Paths) -> None:
+def _validate_file_kind(path: str, paths: Paths, project_key: str) -> None:
     parts = path.split(os.sep)
     if ".git" in parts:
         raise PolicyError("kind 'file' cannot name a path inside a .git directory")
@@ -146,7 +157,19 @@ def _validate_file_kind(path: str, paths: Paths) -> None:
             raise PolicyError("a target cannot lie inside the review state or inbox")
 
 
-KINDS = {"file": _validate_file_kind}
+def _validate_git_store_kind(path: str, paths: Paths, project_key: str) -> None:
+    """A Shared checkout's Protected store (issue 04): exactly
+    ``<project key>/.git/boxa-protected``. The member a request names is
+    resolved below it by :func:`review.gitcheck.parse_member`."""
+    if path != os.path.join(project_key, ".git", STORE_NAME):
+        raise PolicyError(f"kind 'git-store' must name <project key>/.git/{STORE_NAME}")
+    for root in (paths.state_dir, paths.inbox_root):
+        if is_within(path, root):
+            raise PolicyError("a target cannot lie inside the review state or inbox")
+
+
+KINDS = {"file": _validate_file_kind, "git-store": _validate_git_store_kind}
+GIT_OPERATIONS = ("set-upstream",)
 
 
 # --- Parsing ------------------------------------------------------------------
@@ -202,7 +225,8 @@ def parse_policy(raw: bytes, paths: Paths) -> Policy:
         targets: dict = {}
         for j, t in enumerate(p["targets"]):
             tw = f"{where}.targets[{j}]"
-            _keys(t, {"id", "kind", "path", "effect", "scopes"}, {"secret", "max_bytes"}, tw)
+            _keys(t, {"id", "kind", "path", "effect", "scopes"},
+                  {"secret", "max_bytes", "operations"}, tw)
             tid = t["id"]
             if not isinstance(tid, str) or not TARGET_ID_RE.match(tid):
                 raise PolicyError(f"{tw}.id must match {TARGET_ID_RE.pattern}")
@@ -212,7 +236,7 @@ def parse_policy(raw: bytes, paths: Paths) -> Policy:
             if kind not in KINDS:
                 raise PolicyError(f"{tw}.kind must be one of {sorted(KINDS)}")
             path = _abs_path(t["path"], f"{tw}.path")
-            KINDS[kind](path, paths)
+            KINDS[kind](path, paths, key)
             effect = t["effect"]
             if not isinstance(effect, str) or not effect.strip() or len(effect) > 200 \
                     or not effect.isprintable():
@@ -228,7 +252,14 @@ def parse_policy(raw: bytes, paths: Paths) -> Policy:
             if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) \
                     or not 1 <= max_bytes <= HARD_MAX_CONTENT:
                 raise PolicyError(f"{tw}.max_bytes must be 1..{HARD_MAX_CONTENT}")
-            targets[tid] = Target(tid, kind, path, effect, tuple(scopes), secret, max_bytes)
+            operations = t.get("operations", [])
+            if kind != "git-store" and operations:
+                raise PolicyError(f"{tw}.operations is only allowed for kind 'git-store'")
+            if not isinstance(operations, list) or len(set(operations)) != len(operations) \
+                    or any(o not in GIT_OPERATIONS for o in operations):
+                raise PolicyError(f"{tw}.operations must be a list from {list(GIT_OPERATIONS)}")
+            targets[tid] = Target(tid, kind, path, effect, tuple(scopes), secret, max_bytes,
+                                  tuple(operations))
         projects[key] = Project(key, targets)
     return Policy(projects)
 

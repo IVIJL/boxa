@@ -138,7 +138,8 @@ def _diff(old: Optional[bytes], new: Optional[bytes], label: str) -> str:
 def _meta(rec: dict) -> str:
     rows = [
         ("Effect", rec["effect"]),
-        ("Target", f"{rec['target_id']} ({rec['target_kind']})"),
+        ("Target", f"{rec['target_id']} ({rec['target_kind']})"
+                   + (f", member {rec['member']}" if rec.get("member") else "")),
         ("Destination", rec["destination"]),
         ("Project", rec["project_key"]),
         ("Scope", f"{rec['scope']}: {SCOPE_TEXT.get(rec['scope'], rec['scope'])}"),
@@ -147,6 +148,8 @@ def _meta(rec: dict) -> str:
         ("State", rec["state"]),
         ("Received", _ts(rec.get("created_at"))),
     ]
+    for note in rec.get("host_notes") or []:
+        rows.append(("Host check", note))
     if rec.get("decided_at"):
         rows.append(("Decided", _ts(rec["decided_at"])))
     if rec.get("outcome"):

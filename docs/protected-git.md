@@ -1,0 +1,241 @@
+# Protected Git inputs in a Shared checkout
+
+> **Status: proposed, not enabled.** This implements layout L3 of
+> [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md) for issue 04.
+> It runs only on disposable fixtures. No Container mounts the layout, the
+> entrypoint does not pin anything, and no Project is converted. Converting a
+> real checkout and wiring the mounts into the launcher need the owner's
+> consent (ADR 0040, "Default, opt-out and migration").
+
+The user and the agent share one checkout: the index, branches, commits,
+merges and worktrees. Git on the host also runs things from that checkout:
+hooks, filters, fsmonitor, credential helpers, signing programs and the
+destinations of a push. Under L3 those inputs live in a **Protected store**
+the Container can read but cannot change. The agent proposes a change with
+`boxa-review git`, and you approve it on the host in the browser flow of
+[docs/review.md](review.md).
+
+## What is protected, and how
+
+`boxa review git-layout convert PROJECT` moves these entries into
+`.git/boxa-protected/` and leaves relative links in their place:
+
+- `config`, `config.worktree`, `hooks`, `commondir` (`.`), `remotes`, `branches`;
+- the same for every existing submodule gitdir under `.git/modules/`;
+- a new `helpers/` directory for scripts that approved hooks or configuration
+  call.
+
+The Container then needs these mounts (`git-layout mounts` prints them as
+`docker run` arguments):
+
+| Mount | Why |
+| --- | --- |
+| `.git/boxa-protected` read-only | writes fail with `EROFS` |
+| `.git`, `.git/modules` and every directory down to each submodule gitdir, and every directory from the Project down to each submodule work tree, each bound onto itself | a mount point cannot be renamed (`EBUSY`), so no protected path can be rebuilt under a renamed parent (issue 01: A27, A31-A35) |
+| each submodule's `.git` pointer file read-only | it names the submodule's gitdir |
+
+The Container root phase then pins every link with `open_tree` and
+`move_mount` (`python3 -m review.gitlayout pin PROJECT`, here run by a
+privileged `docker exec`). A pinned link cannot be removed, renamed or
+replaced. `docker run -v` cannot express this pin. After pinning, the same
+command checks the whole view against the mount table and fails with the
+missing pieces. `gitlayout verify PROJECT` repeats that check as any user.
+
+Plain host Git follows the links for reads and writes. `git config`,
+`git remote add`, `git push -u` and DWIM tracking on the host write into the
+store and keep the layout intact. The Container sees each change on the next
+read.
+
+The protection comes from the kernel, not from a hook, a wrapper or a
+watcher. An agent that bypasses its tooling with `sh`, a subprocess or an
+Inner container meets the same `EROFS` and `EBUSY` (issue 01: A24-A28).
+
+## What the agent sees, and what to use instead
+
+| Command in the Container | Result under L3 (measured, git 2.39.5) | Instead |
+| --- | --- | --- |
+| `git config`, `git remote add/set-url` | exit 128 or 255, `could not lock config file .git/config: Read-only file system` | `boxa-review git config ARGS` |
+| editing `.git/hooks/*` | `Read-only file system` | `boxa-review git hook NAME --new FILE` |
+| `git branch -u`, `git switch <remote-only branch>` | exit 1, `unable to write upstream branch configuration` | `boxa-review git set-upstream origin/BRANCH`, or `git switch -c B --no-track origin/B` |
+| `git push -u`, a push with `push.autoSetupRemote` | **exit 0**: the push happens, the upstream is not written, Git prints the same error | `boxa-review git set-upstream origin/BRANCH` afterwards |
+| `git submodule init` of a new submodule | refused like `git config` | ask the user to run it on the host |
+
+Judge by the effect: `push -u` reports success although the tracking entry
+was not written. `boxa-review git status` explains the protection in the
+current view, lists these commands, and exits 1 when the view is not
+protected. `.git/boxa-protected/README.txt` says the same for anyone who
+looks at the links.
+
+```
+boxa-review git status
+boxa-review git config [--worktree | --submodule NAME] [--note T] -- ARGS...
+boxa-review git hook NAME --new FILE [--submodule NAME] [--note T]
+boxa-review git helper NAME --new FILE [--note T]
+boxa-review git set-upstream REMOTE/BRANCH [--branch B] [--wait SECONDS]
+```
+
+`config` applies `git config ARGS` to a private copy of the current protected
+file and proposes the result. Use `--` before arguments that start with a
+dash, for example `-- --unset remote.origin.fetch`. A refused proposal comes
+back as `invalid` with a reason code and a `detail` text that explains it.
+
+## Policy
+
+One target per converted Project, as printed by `git-layout convert`:
+
+```json
+{
+  "id": "git",
+  "kind": "git-store",
+  "path": "/home/me/Projekty/app/.git/boxa-protected",
+  "effect": "Change the protected Git configuration, hooks or helpers",
+  "scopes": ["project"],
+  "operations": ["set-upstream"]
+}
+```
+
+`path` must be exactly `<project key>/.git/boxa-protected`. A request names a
+**member**: `config`, `config.worktree`, `hooks/<Git hook name>`,
+`helpers/<name>`, or `modules/<submodule>/{config,config.worktree,hooks/<hook>}`
+for a submodule recorded at conversion. Nothing else can be addressed. The
+review page shows the member, the destination and what the host found: which
+commands run on the host and which store helpers the version calls.
+
+## Approved versions
+
+An approval covers the exact bytes in host storage. The host checks every
+version when it arrives and again just before it becomes active:
+
+- **Configuration.** Refused: `include.*` and `includeIf.*` (the included
+  file would not be part of the approval), `core.hooksPath` (Git would run
+  hooks from outside the store), `core.worktree` (except a submodule's own
+  value), `protocol.ext.allow` or `protocol.allow` set to `always`.
+  Command-valued keys (fsmonitor, filters, diff and merge drivers, credential
+  helpers, `gpg.*program`, `core.sshCommand`, editors, pagers, `!` aliases and
+  others) may call programs found on `PATH`, absolute paths outside the
+  Project and store helpers by absolute path. A relative path, a path into the
+  Project, the work tree root or a tool that runs Project-defined commands
+  (`make`, `npm`, `pre-commit` and similar) is refused. Remote, push and
+  submodule URLs and `url.*.insteadOf` targets may not point into the Project
+  and may not use `ext::` or `fd::`.
+- **Hooks and helpers.** The same path rules, applied to the text of the
+  script, including its interpreter line. This scan is a heuristic. It
+  refuses what it recognizes. The diff stays the review.
+- **Complete versions.** A hook or configuration that calls a store helper is
+  applied only when that helper is already approved and present. Approve the
+  helper first. An edit to an approved helper is its own proposal and needs
+  its own approval, even when no hook changes. Until then the old helper
+  keeps running.
+- New hooks and helpers are created with mode 0755, replacements keep their
+  mode. Approval refuses to act when the layout on disk is not intact.
+
+Existing hooks are moved unchanged at conversion: same bytes, same mode, and
+they keep running as before. Boxa does not record them as approved. If one
+calls a Project file, `git-layout check` names it as not protected until you
+approve a version without that call.
+
+## The one automatic operation: `set-upstream`
+
+The agent has no general write to repository configuration. One operation is
+applied without review because the host validates it completely:
+`set-upstream REMOTE/BRANCH` writes `branch.<B>.remote` and `branch.<B>.merge`
+when
+
+- `REMOTE` is a remote of the approved configuration,
+- the local branch and `refs/remotes/REMOTE/BRANCH` exist,
+- the upstream branch has the same name as the local branch, and
+- the publication destination of the branch does not change.
+
+The destination is the remote a plain `git push` of that branch uses
+(`branch.<B>.pushRemote`, `remote.pushDefault`, the tracked remote, `origin`)
+and its push URLs as Git resolves them with `git remote get-url --push
+--all`. That includes `url.<base>.insteadOf` and `pushInsteadOf` from every
+configuration scope, the user's global one included. A tracking change that
+would publish elsewhere is refused as `destination-changes` and needs a
+reviewed proposal. The operation is recorded in history and can be restored
+like an approved change.
+
+## Protecting execution inputs is not reviewing commits
+
+This layout decides what Git on the host **executes and where it
+publishes**. It says nothing about what a commit contains. The agent still
+writes every tracked file, `.gitattributes`, `.gitmodules`, scripts, build
+files and test code, and it creates commits and branches. A plain host
+`git push` publishes those commits as they are. An approved hook that checks
+something before a push only helps if the check itself is approved and
+complete. Review what you publish as you would review any contributor's
+branch.
+
+## Environments
+
+`git-layout check` prints this table. The Container side detects its case
+with `boxa-review git status`.
+
+| Environment | Supported | Reason |
+| --- | --- | --- |
+| Git in WSL | yes | The host side of the layout. Host Git follows the links and keeps the layout (issue 01: P20, H02-H04, H06). |
+| Git inside the attached Container | yes, when verified | Only a view with the mounts and pins is protected, which `boxa-review git status` checks. An editor attached to the Container shares its mount namespace. |
+| A standalone Dev Container | no | It mounts the Project as a plain writable bind without the mounts and pins, so it can change every protected input (issue 01: A30, H08). Its `boxa-review git status` reports "NOT in effect". |
+| Windows Git over a UNC path | no | Git for Windows 2.56.0 over `\\wsl.localhost` cannot read the configuration through the link (issue 01: H08), and Windows processes write the Project without the Container mounts. Use Git in WSL from the Windows editor instead. |
+| Native Linux host, macOS | no | No evidence yet. No protection is claimed. |
+
+Unsupported repository layouts are refused before anything changes: `.git` as
+a file (a linked worktree or submodule checkout), a bare repository,
+`core.worktree`, `core.hooksPath`, includes, existing linked worktrees, nested
+submodules, hooks that are symlinks, and Projects on a Windows drive under
+`/mnt`.
+
+## Conversion, revert and failure
+
+`convert` moves files with a hard link and an atomic swap of the link, so Git
+sees each file at every instant. Directories move by rename, then the link
+follows. A manifest in the store records each entry. A failure at any step
+rolls back what was done. A crash leaves the manifest, and `revert` finishes
+from the state on disk. `revert` moves everything back and keeps what the
+host added since. It refuses while approved helpers exist, because approved
+hooks may call them. Stop the Container before converting or reverting.
+
+`check` reports a broken layout as an error and claims no protection then:
+a link replaced by a regular file, a `core.hooksPath` added on the host, a
+missing store entry, an unfinished conversion. It lists what the layout does
+not cover as "Not protected": linked worktrees, submodules added after the
+conversion, and hooks or helpers that call Project files.
+
+## Verified against issue 01's matrix
+
+`tests/test_review_gitcontainer.py` builds the layout with `convert` and
+`mount_plan`, pins it from a privileged `docker exec`, and runs the attacks as
+plain `sh` in the agent view, followed by an ordinary host Git command. All
+are blocked before they take effect, and the protected entries stay
+byte-identical: A01-A03, A05-A14, A17, A18, A27, A31 (also `.git/modules`
+itself), A32, the inner-container user namespace (A28, A34), and new rows for
+helpers (modify, rename, redirect by symlink), a new store entry and
+`config.worktree`. The same attacks in a view without the layout take effect,
+so the test detects a failure. In mutation runs, removing the pins or the
+ancestor binds made the matrix fail. Shared state holds in that view: staging, commits both ways
+with the agent's own committer identity, merge, rebase, stash, worktree add,
+a second `docker exec` session as an attached editor would use, the agent's
+own push to the bare fixture, a host config write and an ordinary host push
+that runs the approved hook and helper.
+
+## Not covered, and no host evidence
+
+- **No host run yet.** All results come from this Container's rootless inner
+  engine on overlayfs. Issue 01's host run covered the same kernel
+  primitives on ext4 with the proof harness, not with this code.
+- **Linked worktrees and new submodules** stay unprotected until a host step
+  pins them (issue 11). New nested repositories and gitlinks are not
+  protected by the filesystem (issue 01: A19, S02).
+- **Rebase state.** `.git/rebase-merge/git-rebase-todo` is writable by the
+  agent, and `git rebase --continue` on the host runs its `exec` lines.
+  Measured here on a plain repository. Continue a rebase on the host only if
+  you started it there. Issue 01's matrix did not cover this input.
+- **Content, not execution.** `objects/info/alternates`, `.gitmodules` URLs
+  and every tracked file (issue 01: A23).
+- **Dependencies the scan cannot see.** A hook may call a host program that
+  reads Project files on its own. The review shows the hook; the scan is a
+  heuristic.
+- **Container root and other views** defeat any layout (issue 01: A29, A30).
+- The real launcher, the root phase in the entrypoint, an IDE attached to a
+  real Container and its effective user, Zed, Windows Git writes, a real
+  GitLab, T3 publication and macOS were not exercised.

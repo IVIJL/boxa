@@ -90,7 +90,7 @@ def activate(store: Store, journal: dict, finish: Callable[[], None]) -> None:
         try:
             mode = stat.S_IMODE(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode)
         except FileNotFoundError:
-            mode = 0o644
+            mode = journal.get("mode_new", 0o644)
         tmp = fsops.temp_name()
         store.write_journal(journal["op_id"], dict(journal, temp=tmp))
         _checkpoint("journaled")

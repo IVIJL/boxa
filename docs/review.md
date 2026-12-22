@@ -2,9 +2,11 @@
 
 > **Status: proposed, not enabled.** This is the review flow of
 > [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md), built for
-> synthetic `file` targets only (issue 03). No Container mounts a review
-> outbox yet, and nothing runs until you start it. Real protected targets
-> such as Git configuration and profile files come in later issues.
+> synthetic `file` targets (issue 03) and for the Protected store of a
+> Shared checkout's Git directory, kind `git-store` (issue 04, see
+> [protected-git.md](protected-git.md)). No Container mounts a review outbox
+> yet, and nothing runs until you start it. Profile files come in later
+> issues.
 
 An agent in a **Container** proposes a change to a target the host policy
 names. The host notifies you. You open a local diff in a browser session
@@ -21,6 +23,8 @@ boxa review list                             list pending proposals
 boxa review open [PROPOSAL_ID]               authorize a fresh browser session and open it
 boxa review channel PROJECT_PATH             create and print a Project's outbox directory
 boxa review check                            validate the policy and state location
+boxa review git-layout ACTION PROJECT_PATH   convert, check, revert or print the mounts
+                                             of a Shared checkout's Git layout
 ```
 
 Inside a Container:
@@ -29,11 +33,14 @@ Inside a Container:
 boxa-review submit --target ID --new FILE (--base FILE | --base-sha256 HEX | --base-absent)
                    [--scope SCOPE] [--note TEXT]
 boxa-review status REQUEST_ID
+boxa-review git status|config|hook|helper|set-upstream ...   (see protected-git.md)
 ```
 
 `submit` prints a request id. `status` prints what the host decided:
 `pending`, `applied`, `rejected`, `stale` or `superseded`, or `invalid` with
-a reason. A request that is `stale-base` was made against a version that is
+a reason. A named safe Git operation is `applied` at once or `refused`. A
+refusal of a Git proposal or operation carries a `detail` text that explains
+it. A request that is `stale-base` was made against a version that is
 no longer active; the agent must look again and resubmit.
 
 ## Policy
@@ -70,6 +77,9 @@ writable, never a symlink:
   `all-containers-and-host`. The first one is the default.
 - Kind `file` refuses profile, shell startup, Git configuration and `.git`
   paths. It is for synthetic fixtures.
+- Kind `git-store` names `<project key>/.git/boxa-protected`. A request then
+  names one member of it, and the optional `operations` list allows the
+  automatic `set-upstream`. See [protected-git.md](protected-git.md).
 
 ## Where things live
 
@@ -215,5 +225,6 @@ approve.
   `-v ~/.local/state/boxa/review-inbox/<channel>:/run/boxa-review/outbox`
   for each Project and `boxa-review` in the image.
 - `boxa review serve` does not start automatically.
-- Only kind `file`. Git configuration, profile files and scope fan-out are
-  later issues of ADR 0040.
+- Kinds `file` and `git-store`. Profile files and scope fan-out are later
+  issues of ADR 0040. The Git layout is not wired into the launcher or the
+  entrypoint, see [protected-git.md](protected-git.md).
