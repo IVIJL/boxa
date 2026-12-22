@@ -42,3 +42,8 @@ Preserve ADR 0025's per-path consent, ADR 0028's launch-time injection and the e
 - Guidance comes from a hook at the moment of the refused write, not from extra sentences in skills or instruction files.
 - Plugins, agents and settings need no sync: every Container mounts the one host store read-only, so a host change is visible at once. Only the running client session needs its reload.
 - Plugin installs from a Container: the owner chose the simple option. The install runs on the host, the Container shows the client's own error and the docs give the short steps. A Container command that asks the host to install a named plugin was considered and deferred until the gap shows in use, because the host would then run an install on an agent's request and the owner would approve a name and source instead of a diff.
+
+**2026-12-22, owner decisions:** The owner approved P2 with the limits U01–U04: Claude settings, plugin installs, agent definitions and Codex config cannot change from a Container and need a proposal approved on the host. This issue is unblocked. The approval covers the layout for the opt-in test installation. It enables nothing on the live installation and approves no migration.
+
+The owner also approved how `boxa review serve` starts: the launcher starts it when the first protected Container starts, with no systemd service. The Windows tool paths come from `wslpath`, so an automount root other than `/mnt/c` works. Both parts are a direction, not measured: prove the start under the CLI, T3 and a Job, a second launcher racing the first, a stale server after a crash, and `wslpath` with a changed automount root.
+

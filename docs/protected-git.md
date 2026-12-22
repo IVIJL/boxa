@@ -276,9 +276,12 @@ that runs the approved hook and helper.
 
 ## Not covered, and no host evidence
 
-- **No host run yet.** All results come from this Container's rootless inner
-  engine on overlayfs. Issue 01's host run covered the same kernel
-  primitives on ext4 with the proof harness, not with this code.
+- **One host run, WSL2 only.** On 2026-12-22 the suite passed on the host
+  engine (Docker Desktop 29.10.1, ext4, non-root agent, 76 tests), and plain
+  host Git 2.43.0 worked through the links with a real global configuration,
+  including an ordinary push. Windows Git over a UNC path was not run, Git
+  for Windows was not installed. The other results come from this
+  Container's rootless inner engine on overlayfs.
 - **Linked worktrees and new submodules** stay unprotected until a host step
   pins them (issue 11). New nested repositories and gitlinks are not
   protected by the filesystem (issue 01: A19, S02).

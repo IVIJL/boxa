@@ -90,7 +90,13 @@ nested repository or root in the Container.
 In the released product protection is on for every Project. The user does
 not choose per Project. A user may accept the risk after one prominent
 warning and turn the protection off. Boxa remembers that choice and does
-not repeat the warning within its scope. The choice is reversible. A
+not repeat the warning within its scope. The choice is reversible. The
+Git protection can be turned off per Project. The profile protection can
+be turned off only for the whole installation, because every Container
+shares the profile and one unprotected Container removes the pins of the
+others. A Project with the Git protection off therefore still cannot
+change client settings, plugins, agent definitions or Codex config from
+its Container. A
 failed or missing protection is never such a choice. Boxa then stops with
 the reason and the fix. It never switches to unprotected operation on
 its own.
@@ -168,6 +174,23 @@ Owner decisions, 2026-12-21:
 - Work and occasional commits from graphical VS Code on Windows stay
   possible. The owner did not give up direct Windows Git.
 
+Owner decisions, 2026-12-22:
+
+- Profile layout P2 (protected store) is approved with its limits:
+  Claude settings, plugin installs, agent definitions and Codex config
+  cannot change from a Container and need a proposal approved on the
+  host. This approves the layout for the voluntary test installation. It
+  enables nothing on a live installation and approves no migration.
+- The launcher starts `boxa review serve` when the first protected
+  Container starts. There is no systemd service. Windows tool paths come
+  from `wslpath`, so an automount root other than `/mnt/c` works. This is
+  a direction and has not been measured.
+- The opt-out has two scopes: per Project for the Git protection, the
+  whole installation for the profile protection.
+- Rebase state gets its own issue before protection becomes the default.
+  The agent can write `.git/rebase-merge/git-rebase-todo`, and a host
+  `git rebase --continue` runs its `exec` lines. L3 does not cover it.
+
 Recommended, not decided:
 
 - Store the opt-out on the host, outside the agent's reach, with a status
@@ -181,7 +204,6 @@ Recommended, not decided:
 
 Open or unverified:
 
-- The scope of a remembered opt-out.
 - macOS with Docker Desktop, native Linux, Projects under `/mnt/c` and
   other engines have no evidence.
 - A live editor, the effective user of an attached editor server, Zed, a
@@ -190,12 +212,10 @@ Open or unverified:
   during `commit`, `restore` and `merge` have no safety evidence.
 - The pin step for new worktrees and submodules, including deep paths,
   already open files, concurrency and restart.
-- The profile side has one technically verified candidate, a sibling
-  **Protected store** with pinned links. Tested host clients kept the
+- The profile side uses a sibling **Protected store** with pinned links,
+  approved on 2026-12-22 (see above). Tested host clients kept the
   links (Codex 0.177.4 and 0.128.0, Claude Code 2.1.346), and the host
-  engine reproduced the Container result. The owner has not approved its
-  workflow impact: a Container client cannot change Claude settings,
-  plugins, agent definitions or Codex configuration directly. Real
+  engine reproduced the Container result. Real
   login continuity, concurrent refresh and macOS have no evidence. See
   the [profile proof](../../.scratch/protected-changes/issues/02-profile-proof.md).
 
