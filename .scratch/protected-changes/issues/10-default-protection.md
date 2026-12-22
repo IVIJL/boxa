@@ -28,7 +28,9 @@ impact and agreed. Keep a voluntary test installation separate from both.
 - [09 — Verify the same publication checks in T3 Lab](09-t3-parity.md)
 - [11 — Manage worktrees and nested repositories under protection](11-worktrees-nested-repos.md)
 - [12 — Stop a Container from running code through host rebase state](12-rebase-state.md)
-- [13 — Mount the Git protection and start the review service from the launcher](13-launcher-wiring.md)
+- [13 — Mount the Git protection from the launcher](13-launcher-wiring.md)
+- [14 — Start and stop the review service with protected Containers](14-review-service-lifecycle.md)
+- [15 — Measure the Git in-progress states that issue 12 left unverified](15-rebase-state-measurements.md)
 
 ## Comments
 
@@ -48,3 +50,4 @@ Host verification is separate from development. Surface operations that need a h
 - Consequence: a Project with Git protection off still cannot change Claude settings, plugins, agent definitions or Codex config from its Container (U01–U04). Running fully as today, profile included, needs the installation-wide opt-out.
 - Each opt-out keeps the rules already decided: one prominent warning, remembered, reversible, stored on the host outside the agent's reach, and a defect is never an opt-out.
 
+**2026-12-22, from the triage of issue 13:** Issue 13 was split; this issue now waits for 13, 14 and 15. Mounts are fixed when a Container is created, so turning the protection on for an existing installation means every running Container is stopped once and recreated on its next start (the launcher does the recreate, issue 13). That interruption belongs to the single consent of criterion 2.
