@@ -31,6 +31,7 @@ impact and agreed. Keep a voluntary test installation separate from both.
 - [13 — Mount the Git protection from the launcher](13-launcher-wiring.md)
 - [14 — Start and stop the review service with protected Containers](14-review-service-lifecycle.md)
 - [15 — Measure the Git in-progress states that issue 12 left unverified](15-rebase-state-measurements.md)
+- [16 — Keep the Git protection in the MCP broker's view](16-mcp-broker-view.md)
 
 ## Comments
 
