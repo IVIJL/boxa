@@ -54,6 +54,50 @@ class Lab(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preferences.load()
 
+    def test_wsl_inhibitor_server_only(self):
+        # Exercise the actual server launch without touching the live port or a user's Lab.
+        with patch.object(launch, "LAB", self.home), patch.object(launch, "PID", self.home/"pid"), \
+                patch.object(t3, "is_wsl", return_value=True), patch.object(launch, "setup"), \
+                patch.object(launch, "ready", side_effect=[False, True, True]), \
+                patch.object(launch.socket, "socket"), patch.object(launch.sp, "Popen") as popen:
+            popen.return_value.pid = 42
+            launch.start("test-t3")
+            launch.start("test-t3")
+            popen.assert_called_once()
+            env = popen.call_args.kwargs["env"]
+        folder = self.home/"wsl-sleep"
+        self.assertEqual(env["PATH"], str(folder) + ":" + routing.trusted_environment()["PATH"])
+        self.assertEqual([p.name for p in folder.iterdir()], ["powershell.exe"])
+        self.assertNotIn(str(folder), routing.trusted_environment()["PATH"])
+        for args in (["-NoProfile", "-NonInteractive", "-Command", "Write-Output ignored"],
+                     ["-File", "ignored.ps1"], []):
+            result = subprocess.run(["powershell.exe", *args], env=env, cwd=self.home,
+                                    input=b"", capture_output=True, timeout=4)
+            self.assertEqual(result.returncode, 64)
+            self.assertEqual(result.stdout, b"")
+
+    def test_sleep_command_pinned_to_t3_wsl(self):
+        import wsl_keep_awake as hold
+        self.assertEqual(t3.VERSION, "0.1.16", "Review the WSL inhibitor invocation on T3 upgrade")
+        args = ["-NoProfile", "-NonInteractive", "-Command", hold.T3_COMMAND]
+        with patch.object(hold.os, "execve") as run, patch.object(hold.os, "chdir"), \
+                patch.dict(os.environ, {"WSLENV":"CUSTOM", "WSL_INTEROP":"/run/WSL/test"}):
+            self.assertEqual(hold.main([*args, "extra"]), 64)
+            self.assertEqual(hold.main([*args[:-1], args[-1] + " "]), 64)
+            run.assert_not_called()
+            hold.main(args)
+            run.assert_called_once_with(hold.POWERSHELL,
+                [hold.POWERSHELL, *args[:3], hold.HOLD], {"WSL_INTEROP":"/run/WSL/test"})
+
+    def test_native_server_uses_normal_path_and_wsl_rejects_redirect(self):
+        with patch.object(launch, "LAB", self.home), patch.object(t3, "is_wsl", return_value=False):
+            self.assertEqual(launch.server_environment()["PATH"], routing.trusted_environment()["PATH"])
+            self.assertFalse((self.home/"wsl-sleep").exists())
+            (self.home/"wsl-sleep").symlink_to(self.home)
+            with patch.object(t3, "is_wsl", return_value=True), self.assertRaises(RuntimeError):
+                launch.server_environment()
+            self.assertFalse((self.home/"powershell.exe").exists())
+
     def test_browser_install_and_update_keep_owner_choices(self):
         file = self.home / "desktop.json"
         probe = Mock(return_value=True)

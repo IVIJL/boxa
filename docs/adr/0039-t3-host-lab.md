@@ -100,6 +100,15 @@ On Windows set the shortcut's AppUserModelID to match Chrome's file app and
 Default profile. On Linux install an XDG launcher and offer an optional
 Desktop entry. Use the checked T3 release for both icons.
 
+Use T3's own work detection and sleep preference. On WSL, the server resolves
+`powershell.exe` through a private directory containing only the sleep adapter.
+Accept exactly the pinned T3 invocation. Execute fixed code with Windows
+PowerShell at a fixed path and acknowledge only a successful sleep request.
+Closing stdin ends the hold. Do not pass through arbitrary scripts or add
+Windows directories to the trusted path. Provider launchers rebuild their
+normal environment. The terminal Keep-awake daemon and its tray stay
+independent. Review the adapter when the pinned T3 release changes.
+
 Pass the one-use picker ticket to Windows through stdin. On either platform,
 Chrome app mode uses a private local redirect and its own profile. Keep the
 ticket out of the browser command line. Never enable remote debugging on the

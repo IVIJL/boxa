@@ -29,9 +29,14 @@ boxa keep-awake disable
 ```
 
 `refresh` is a silent no-op when keep-awake is not enabled. Otherwise it
-rebuilds and replaces only the daemon binary, then restarts the existing
+rebuilds and replaces the daemon binary and restarts the existing
 service without prompts, elevation, or changes to autostart, firewall, and
-Host connection setup. `boxa update` runs this refresh automatically when its
+Host connection setup. On WSL2, system and terminal modes also update an
+existing Windows tray script for the next tray launch. The indicator checks
+`127.0.0.1` directly to match the daemon's IPv4 listener. It only reports Boxa
+leases. [T3 Lab's own sleep request](t3.md#keep-awake-during-work) is separate.
+
+`boxa update` runs this refresh automatically when its
 pulled commit range changes `keep-awake/` or `scripts/ensure-keep-awake.sh`.
 
 ## Start with your terminal instead of the system
@@ -54,7 +59,7 @@ The installer offers this elective once. A decline is remembered; plain
 `boxa doctor` reports it without changing the choice. Enable it later with
 `boxa keep-awake enable` or `boxa doctor --fix keep-awake`.
 
-## Activity hook
+## Claude activity hook
 
 Boxa's managed Claude config includes the **Activity hook**, `agent-awake.sh`,
 in every Container. It refreshes a 15-minute **Awake lease** on
@@ -70,6 +75,29 @@ The hook calls the Host connection on local port 17777 with a one-second
 timeout and always exits successfully, so it is a silent fast no-op until the
 daemon is made reachable with `boxa keep-awake enable`. Existing Claude configs
 receive the hook and settings entries additively during Container setup.
+
+## Codex terminal activity
+
+Newly built Containers use the managed hooks in
+`/etc/codex/managed_config.toml`. No personal profiles or skills are edited.
+The hook checks the Boxa identity and the owning Linux Codex process. T3's
+`codex app-server` uses T3's own sleep setting instead. Existing Containers
+keep their old hooks until you rebuild the image and recreate them.
+
+`UserPromptSubmit` and `PreToolUse` mark the session busy. One detached
+monitor per Codex session renews the lease every 90 seconds through the
+Container's loopback Host connection. The holder is `codex` with a Project
+name and a short session suffix. The daemon receives no prompt or raw
+session ID. Concurrent terminals release their own leases independently.
+
+`Stop` and `Interrupt` put the current turn into the two-minute grace period.
+The monitor sleeps between turns and exits on `SessionEnd` or when its
+owning process exits. If the monitor itself dies, the last lease expires
+within 15 minutes. A missing daemon never blocks the prompt. Verify the
+`codex` holder with `boxa keep-awake status` during a terminal turn.
+The managed events were tested with Codex CLI 0.180.0.
+
+## Activity protocol
 
 Third-party agents can implement the same activity/stop protocol. The
 **Keep-awake daemon** gives each **Awake lease** a default TTL of 15 minutes.

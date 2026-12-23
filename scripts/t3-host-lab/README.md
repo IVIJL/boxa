@@ -172,6 +172,11 @@ An offline Boxa never falls back to running the agent on WSL.
   path, with global enablement off and project overrides on. Codex may
   start in the server directory and serve multiple threads. Wrappers bind
   each process to its assigned Boxa. Legacy unscoped providers are disabled.
+- The WSL server gets one private `powershell.exe` adapter for T3's
+  [sleep inhibitor](../../docs/t3.md#keep-awake-during-work). On a T3 upgrade,
+  check the exact WSL arguments in `background/KeepAwake.ts`, the success
+  acknowledgement and release on stdin EOF. An unknown invocation exits 64.
+  No Windows directory joins the trusted executable search path.
 - T3's internal MCP endpoint runs on WSL loopback. The Boxa launcher
   omits the reserved `t3-code` and `t3-code-direct` entries from Codex
   thread start, resume and fork requests and from Claude SDK startup and

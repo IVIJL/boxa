@@ -1038,6 +1038,19 @@ keep_awake::enable() {
     fi
 }
 
+# The running tray has already loaded its script. Stage a complete replacement
+# for its next launch without disturbing the current icon or its task.
+keep_awake::tray::refresh_windows() {
+    local pending
+    [ -f "$KEEP_AWAKE_TRAY_FILE" ] || return 0
+    pending="$(mktemp "$KEEP_AWAKE_INSTALL_DIR/.tray.XXXXXXXX")" || return 1
+    if ! install -m 0600 "$BOXA_DIR/keep-awake/tray/keep-awake-tray.ps1" "$pending" \
+        || ! mv -fT "$pending" "$KEEP_AWAKE_TRAY_FILE"; then
+        rm -f "$pending"
+        return 1
+    fi
+}
+
 keep_awake::refresh() {
     local autostart_mode tmp_dir built_binary stopped_for_swap=false
     keep_awake::init_paths || return 1
@@ -1079,6 +1092,11 @@ keep_awake::refresh() {
         return 1
     fi
     rm -rf "$tmp_dir"
+
+    if [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] && [ "$autostart_mode" != none ]; then
+        keep_awake::tray::refresh_windows \
+            || printf 'keep-awake: could not refresh the optional Windows tray script.\n' >&2
+    fi
 
     # In "none" mode the daemon belongs to the user's own start mechanism and
     # may run with arguments boxa never chose. Unix can leave that process alone

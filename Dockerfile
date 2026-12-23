@@ -457,6 +457,7 @@ COPY scripts/hooks/boxa-identity-context.sh /usr/local/bin/
 LABEL io.boxa.agent-context="shared-v1"
 COPY managed-settings/claude-code/50-boxa-identity.json \
      /etc/claude-code/managed-settings.d/50-boxa-identity.json
+COPY scripts/hooks/boxa-codex-awake.py /usr/local/bin/
 COPY managed-settings/codex/managed_config.toml \
      /etc/codex/managed_config.toml
 

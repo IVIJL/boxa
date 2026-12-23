@@ -41,7 +41,8 @@ function New-CircleIcon([System.Drawing.Color]$Color) {
 
 function Get-KeepAwakeStatus {
     try {
-        $body = (Invoke-WebRequest -Uri "http://localhost:$Port/v1/status" -UseBasicParsing -TimeoutSec 2).Content
+        # Match the daemon's IPv4 bind. IPv6-first localhost can consume the whole timeout.
+        $body = (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 2).Content
         return $body | ConvertFrom-Json
     } catch {
         return $null

@@ -112,9 +112,9 @@ through the keep-awake HTTP API while it is working.
 _Avoid_: live lease, keep-awake claim, inhibitor lease
 
 **Activity hook**:
-The Claude hook that translates agent activity into **Awake lease** signals.
-On Stop, its shell-aware behaviour keeps the lease busy while a background
-shell is still running and otherwise releases it.
+A hook that translates agent activity into **Awake lease** signals.
+Claude keeps a Project lease busy while a background shell is running.
+The managed Codex hook holds a separate lease per terminal session.
 _Avoid_: agent-awake hook, keep-awake hook
 
 ### Agent-browser

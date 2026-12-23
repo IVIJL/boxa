@@ -2,7 +2,7 @@
 # hook (ADR 0011 Layer 3) and the Memory baseline/warning/OOM detection hook
 # (ADR 0020). SessionStart injects identity context and snapshots the OOM
 # baseline; PostToolUse polls the Container's cgroup after every tool call
-# (verified supported by codex-cli 0.144.5). Both scripts guard on the
+# (verified supported by codex-cli 0.144.5). All scripts guard on the
 # identity file, keeping this managed config a no-op on host.
 [hooks]
 SessionStart = [
@@ -14,3 +14,10 @@ SessionStart = [
 PostToolUse = [
     { hooks = [{ type = "command", command = "sh /usr/local/bin/boxa-memory-context.sh" }] }
 ]
+
+# Terminal activity only. The T3 app-server has its own sleep inhibitor.
+UserPromptSubmit = [{ hooks = [{ type = "command", command = "/usr/bin/python3 -I /usr/local/bin/boxa-codex-awake.py", timeout = 2 }] }]
+PreToolUse = [{ hooks = [{ type = "command", command = "/usr/bin/python3 -I /usr/local/bin/boxa-codex-awake.py", timeout = 2 }] }]
+Stop = [{ hooks = [{ type = "command", command = "/usr/bin/python3 -I /usr/local/bin/boxa-codex-awake.py", timeout = 2 }] }]
+Interrupt = [{ hooks = [{ type = "command", command = "/usr/bin/python3 -I /usr/local/bin/boxa-codex-awake.py", timeout = 2 }] }]
+SessionEnd = [{ hooks = [{ type = "command", command = "/usr/bin/python3 -I /usr/local/bin/boxa-codex-awake.py", timeout = 2 }] }]

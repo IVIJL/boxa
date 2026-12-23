@@ -1158,8 +1158,8 @@ assert_contains "Windows tray task is scheduled at logon" \
     "/Create /TN BoxaKeepAwakeTray /SC ONLOGON" "$(cat "$KEEP_AWAKE_TEST_LOG")"
 windows_tray="$TMPROOT/windows-install/keep-awake-tray.ps1"
 assert_eq "Windows tray script is installed beside daemon" true "$(file_exists "$windows_tray")"
-assert_contains "Windows tray polls versioned status endpoint" \
-    "http://localhost:\$Port/v1/status" "$(cat "$windows_tray")"
+assert_contains "Windows tray polls the IPv4 listener without a localhost IPv6 timeout" \
+    "http://127.0.0.1:\$Port/v1/status" "$(cat "$windows_tray")"
 assert_contains "Windows tray uses inhibition state" 'status.isInhibited' "$(cat "$windows_tray")"
 assert_contains "Windows tray lists active holders" 'Status.activeHolders' "$(cat "$windows_tray")"
 assert_contains "Windows tray keeps single-instance mutex" \
@@ -1383,6 +1383,13 @@ assert_contains "failed Windows system refresh reruns the old scheduled task" \
 
 rm -f "$XDG_CONFIG_HOME/boxa/keep-awake.conf"
 "$KEEP_AWAKE" enable --autostart terminal >/dev/null
+printf 'old tray\n' > "$windows_tray"
+: > "$KEEP_AWAKE_TEST_LOG"
+"$KEEP_AWAKE" refresh >/dev/null
+assert_contains "Windows refresh stages the IPv4 tray for its next launch" \
+    "http://127.0.0.1:\$Port/v1/status" "$(cat "$windows_tray")"
+assert_not_contains "Windows refresh does not stop the running tray" \
+    "keep-awake-tray.ps1" "$(cat "$KEEP_AWAKE_TEST_LOG")"
 # The wrapper is rewritten by every direct start, so its return proves the old
 # daemon was launched again after the failed swap.
 rm -f "$windows_wrapper"

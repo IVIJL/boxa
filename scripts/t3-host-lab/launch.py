@@ -155,6 +155,28 @@ def check_install():
             raise RuntimeError("Lab assets need refreshing")
 
 
+def server_environment():
+    env = routing.trusted_environment()
+    if t3.is_wsl():
+        # T3 resolves powershell.exe by name for its WSL sleep inhibitor. Give
+        # only the server a single-purpose adapter. Provider launchers rebuild
+        # their own PATH. Never add Windows directories to trusted_bins().
+        folder = LAB / "wsl-sleep"
+        if folder.resolve() != folder or os.pathsep in str(folder):
+            raise RuntimeError("Refusing redirected Lab sleep adapter directory")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        helper = folder / "powershell.exe"
+        if any(item != helper for item in folder.iterdir()):
+            raise RuntimeError("Unexpected files in Lab sleep adapter directory")
+        with tempfile.NamedTemporaryFile(dir=LAB, delete=False) as out:
+            out.write((HERE / "wsl_keep_awake.py").read_bytes())
+        tmp = Path(out.name)
+        tmp.chmod(0o700)
+        tmp.replace(helper)
+        env["PATH"] = str(folder) + os.pathsep + env["PATH"]
+    return env
+
+
 def start(binary):
     running = ready()
     if not running:
@@ -164,7 +186,7 @@ def start(binary):
     setup(running=running)
     if running:
         return
-    env = {**routing.trusted_environment(), "T3CODE_TERMINAL_SHELL": str(LAB / "bin/terminal"),
+    env = {**server_environment(), "T3CODE_TERMINAL_SHELL": str(LAB / "bin/terminal"),
            "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD": "false"}
     with (LAB / "server.log").open("ab") as log:
         proc = sp.Popen([binary, "--base-dir", DATA, "--host", "127.0.0.1", "--port", str(PORT),
