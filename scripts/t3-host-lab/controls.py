@@ -80,7 +80,7 @@ def worktree_overview(root):
         raise ControlError("Přehled worktrees se nepodařilo načíst. Ověř Git v Boxě.") from None
 
 
-def stop_box(root, expected):
+def stop_box(root, expected, *, strict=False):
     name, _ = expected
     with t3.lock(name):
         current(root, expected)
@@ -95,6 +95,8 @@ def stop_box(root, expected):
         if after and (after[0] != expected[1] or after[1]):
             raise ControlError("Po zastavení je kontejner stále aktivní nebo se změnil.")
         if result is None or result.returncode:
+            if strict:
+                raise ControlError("Úklid po zastavení Boxy se nezdařil. Zkontroluj stav ve WSL.")
             print("Boxa stopped with a cleanup warning", name, flush=True)
 
 

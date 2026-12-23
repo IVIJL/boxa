@@ -169,7 +169,7 @@ function details(p) {
 }
 
 function ask(action, data) {
-  const titles = {stopAll:"Zastavit všechny Boxy", stop:"Zastavit Boxu",
+  const titles = {quit:"Ukončit T3 a Boxy", stopAll:"Zastavit všechny Boxy", stop:"Zastavit Boxu",
     restart:"Restartovat Boxu", stackStop:"Zastavit stack"};
   const dialog = $("confirm");
   $("confirmTitle").textContent = titles[action] + "?";
@@ -180,6 +180,13 @@ function ask(action, data) {
     "Ukončí se agenti, terminály a stacky uvnitř Boxy. Zkontroluj i práci mimo T3. " +
     "Boxa zachová pojmenované svazky a uklidí nepoužívané anonymní svazky.") +
     (data.unmanaged ? " Počet vynechaných kontejnerů mimo katalog je " + data.unmanaged + "." : "");
+  if (action === "quit") {
+    $("accept").textContent = "Ukončit";
+    $("impact").textContent = (data.items.length ?
+      "Zastaví se uvedené Boxy včetně jejich terminálů a stacků, i ty spuštěné mimo T3. Ověř si práci mimo T3. " :
+      "Žádné Boxy neběží. ") +
+      "T3 Lab se vypne pro všechna připojená zařízení. Potom se zavře toto okno.";
+  }
   $("targets").replaceChildren();
   for (const item of data.items) {
     const li = el("li", "", item.name);
@@ -205,6 +212,7 @@ function lock(value) {
   query.disabled = value;
   $("reload").disabled = value;
   $("close").disabled = value;
+  $("quit").disabled = value || !docker;
   $("stopAll").disabled = value || !docker || !projects.some(p => p.running);
   for (const tab of document.querySelectorAll("[data-filter]")) tab.disabled = value;
 }
@@ -244,6 +252,36 @@ async function control(action, p, enabled) {
 }
 $("stopAll").onclick = () => control("stopAll");
 
+$("quit").onclick = async () => {
+  if (busy) return;
+  lock(true);
+  let closed = false;
+  try {
+    notice("Kontroluji rozpracované úlohy a Boxy…");
+    const plan = await post("/quit");
+    notice();
+    if (!plan.confirm || !await ask("quit", plan)) return;
+    notice("Ukončuji Boxy a T3 Lab. Počkej na dokončení…");
+    if (embedded) window.parent.postMessage({type:"quitting"}, app);
+    const result = await post("/quit", {confirm:plan.confirm});
+    if (result.closed !== true) throw new Error("T3 nepotvrdilo vypnutí.");
+    closed = true;
+    list.replaceChildren();
+    $("running").textContent = "T3 Lab je vypnutý";
+    notice("Hotovo. Pokud prohlížeč okno nezavře, zavři ho ručně.");
+    if (embedded) finish({type:"quit",windowTag:result.windowTag});
+    else window.close();
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    if (!closed) {
+      if (embedded) window.parent.postMessage({type:"quit-cancelled"}, app);
+      lock(false);
+      await showProjects(true);
+    }
+  }
+};
+
 function render(keepScroll = false) {
   const offset = keepScroll ? list.scrollTop : 0;
   const count = projects.filter(p=>p.running).length;
@@ -251,6 +289,7 @@ function render(keepScroll = false) {
   $("hintLab").textContent = (unmanaged ? "Mimo katalog · " + unmanaged + ". " : "") +
     "Pozor, agent z Boxy může přes Git spustit kód na hostu. Otevírej jen důvěryhodné projekty.";
   $("stopAll").disabled = busy || !docker || !count;
+  $("quit").disabled = busy || !docker;
   const term = query.value.toLocaleLowerCase().trim();
   const shown = projects.filter(p =>
     (filter === "all" || (filter === "recent" ? recent[p.id] : filter === "added" ? p.added : p.running))
@@ -343,6 +382,7 @@ async function showProjects(quiet = false) {
     list.replaceChildren();
     $("running").textContent = "Stav neznámý";
     $("stopAll").disabled = true;
+    $("quit").disabled = true;
     notice(e.message);
   } finally {
     if (request === version) {

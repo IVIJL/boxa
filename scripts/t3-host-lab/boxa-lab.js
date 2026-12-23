@@ -17,6 +17,17 @@
     const message = event => {
       if (event.origin !== picker || event.source !== frame.contentWindow) return;
       const {type,environment,thread} = event.data || {};
+      if (type === "quitting") dialog.oncancel = e => e.preventDefault();
+      if (type === "quit-cancelled") dialog.oncancel = null;
+      if (type === "quit") {
+        const tag = event.data.windowTag;
+        if (typeof tag === "string" && /^[a-f0-9]{32}$/.test(tag)) {
+          // Scope the optional native fallback to this one window.
+          document.title = "Boxa T3 " + tag;
+          window.setTimeout(() => { document.title = "Boxa T3 · Vypnuto"; }, 6000);
+        }
+        window.close();
+      }
       if (type === "close") dialog.close();
       const valid = value => typeof value === "string" && /^[\w:-]{1,140}$/.test(value);
       if (type === "thread" && valid(environment) && valid(thread)) {

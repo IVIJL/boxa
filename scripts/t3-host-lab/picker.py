@@ -139,7 +139,7 @@ class Handler(t3_web.Handler):
                     (not hmac.compare_digest(token.encode(), control.sessions.encode())
                      and not browser_owner(self.headers.get_all("Cookie")))):
                 return self.reply(401, {})
-            if self.path not in ("/projects", "/open", "/auto", "/control", "/wake", "/sleep", "/worktrees"):
+            if self.path not in ("/projects", "/open", "/auto", "/control", "/wake", "/sleep", "/worktrees", "/quit"):
                 return self.reply(400, {})
             # Polling has its own budget. Two open tabs cannot starve a send.
             guard = control.start if self.path in ("/projects", "/sleep", "/worktrees") else control.maintenance
@@ -147,6 +147,11 @@ class Handler(t3_web.Handler):
             if not guard.acquire(timeout=2 if self.path == "/wake" else 0):
                 return self.reply(409, {"error":"Probíhá jiná akce. Zkus to znovu za chvíli."})
             try:
+                shutdown = getattr(control, "shutdown", None)
+                if shutdown and shutdown.closed:
+                    return self.reply(409, {"error":"T3 Lab už skončil."})
+                if self.path == "/quit":
+                    return self.reply(200, shutdown.request(body))
                 if self.path == "/projects" and body == {}:
                     result = control.boxes.listing()
                 elif self.path == "/sleep" and (not body or (set(body) == {"preheat"} and body["preheat"] is True)):
@@ -188,6 +193,7 @@ def alive():
 
 
 def serve():
+    import exit_lab
     os.umask(0o077)
     pid = int(PID.read_text())
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
@@ -197,12 +203,20 @@ def serve():
         server.control = t3_web.Control(KEY.read_bytes())
         server.control.boxes = controls.Manager(server.control.key)
         server.control.sessions = t3_web.sign(SESSION.read_bytes(), "lab-browser")
+        server.control.shutdown = exit_lab.Shutdown(pid, server.control.boxes.stacks)
         server.timeout = 0.3
-        while PID.exists() and PID.read_text() == str(pid):
-            process = Path(f"/proc/{pid}/cmdline")
-            if not process.exists() or os.fsencode(DATA) not in process.read_bytes().split(b"\0"):
+        while True:
+            try:
+                process = Path(f"/proc/{pid}/cmdline")
+                if PID.read_text() != str(pid) or os.fsencode(DATA) not in process.read_bytes().split(b"\0"):
+                    break
+            except FileNotFoundError:
                 break
             server.handle_request()
+        # The request that stopped T3 must finish its response before this
+        # process exits with the other daemon threads.
+        with server.control.maintenance:
+            pass
 
 
 def start():

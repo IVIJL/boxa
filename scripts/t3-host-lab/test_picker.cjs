@@ -33,7 +33,7 @@ async function test() {
     ([,filter]) => ({dataset:{filter},setAttribute(){}}));
   const storage = new Map();
   const calls = [];
-  let dest;
+  let dest, quitSuccess = false, closes = 0;
   const context = {
     URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
     localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
@@ -45,6 +45,7 @@ async function test() {
       assert.equal(params.credentials,"same-origin");
       if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
       return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
+        url==="/quit"?(body.confirm?{closed:quitSuccess,windowTag:"f".repeat(32)}:{confirm:"quit-once",items:[]}):
         url==="/worktrees"?{items:[
           {main:true,branch:"main",state:"clean"},
           {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
@@ -123,14 +124,33 @@ async function test() {
   assert.deepEqual(calls.at(-1),{url:"/open",body:{id:"b"}});
   assert.equal(message.thread,"thread");
 
+  const threadMessage = message;
+  await vm.runInNewContext(read("picker.js"),{...context});
+  async function quit(answer) {
+    const clicked=elements.get("quit").onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(elements.get("confirm").open,true);
+    assert.match(elements.get("impact").textContent,/Žádné Boxy/);
+    elements.get(answer).onclick();
+    await clicked;
+  }
+  await quit("cancel");
+  assert.equal(calls.filter(c=>c.url==="/quit").length,1);
+  await quit("accept");
+  assert.notEqual(message.type,"quit","a failed stop must not close the app");
+  quitSuccess=true;
+  await quit("accept");
+  assert.deepEqual(calls.at(-1),{url:"/quit",body:{confirm:"quit-once"}});
+  assert.equal(message.type,"quit");
   const handlers = {};
   const body = new Element("body");
+  const shell = {body, createElement, querySelectorAll:()=>[sidebar]};
   const area={parentElement:{querySelector:()=>area.button},before:button=>area.button=button};
   const sidebar={closest:()=>({parentElement:area})};
   const location={origin:app,pathname:"/",assign:url=>dest=url};
   vm.runInNewContext(read("boxa-lab.js"),{
-    location, window:{addEventListener:(name,fn)=>handlers[name]=fn,removeEventListener(){}},
-    MutationObserver: class {observe() {}}, document:{body,createElement,querySelectorAll:()=>[sidebar]}
+    location, window:{close(){ closes++; },setTimeout(){},addEventListener:(name,fn)=>handlers[name]=fn,removeEventListener(){}},
+    MutationObserver: class {observe() {}}, document:shell
   });
   area.button.onclick();
   const dialog=body.children[0], frame=dialog.children[0];
@@ -139,7 +159,11 @@ async function test() {
   handlers.message({origin:app,source:frame.contentWindow,data:message});
   handlers.message({origin:picker,source:{},data:message});
   assert.ok(dialog.open);
+  assert.equal(closes,0);
   handlers.message({origin:picker,source:frame.contentWindow,data:message});
+  assert.equal(closes,1);
+  assert.equal(shell.title,"Boxa T3 "+"f".repeat(32));
+  handlers.message({origin:picker,source:frame.contentWindow,data:threadMessage});
   assert.ok(dialog.removed);
   assert.equal(dest, "/env/thread");
   console.log("Launch, catalog, sidebar, controls, confirmation, cancel, session and origin checks OK");

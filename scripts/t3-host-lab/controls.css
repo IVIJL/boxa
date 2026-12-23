@@ -44,6 +44,9 @@ footer strong { display:block; font-size:13px; color:var(--fg); font-weight:600 
 #accept { color:var(--red); background:var(--redBg) }
 #confirm .actions { justify-content:flex-end }
 #notice { max-height:18dvh; overflow:auto }
+#quit { flex:none }
+#quit svg { width:15px; height:15px }
+@media(max-width:490px){ #quit span { display:none } }
 @media(max-width:600px){
   .tree { display:grid; gap:3px }
   .tree > span { text-align:left; max-width:none }
