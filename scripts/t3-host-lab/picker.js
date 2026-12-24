@@ -145,6 +145,10 @@ function details(p) {
   tool(!docker ? "Docker není dostupný" : p.running ? "Boxa běží" : "Boxa je vypnutá", p.path,
     p.running ? [["restart","Restartovat"],["stop","Zastavit Boxu","danger"]] :
       [["start","Spustit Boxu","primary"]]);
+  if (p.wezterm && p.running && p.added && !p.protected) {
+    tool("Terminál Boxy", "Nová karta se zsh. V aktuálním vlákně také Ctrl+Alt+J.",
+      [["wezterm", "WezTerm", "primary"]]);
+  }
   const hint = p.changed ? "Konfigurace se změnila. Vypni automatický start a nastav ho znovu." :
     !p.compose ? "V kořeni ani ve složce docker/ není soubor Compose." :
     p.stack === "error" ? "Spuštění selhalo. Zkus znovu nebo ověř docker compose v terminálu Boxy." :
@@ -221,16 +225,16 @@ async function control(action, p, enabled) {
   if (busy) return;
   lock(true);
   const title = p ? p.name + " · " : "";
-  const pending = {start:"Spouštím Boxu a ověřuji agenty…",stop:"Zastavuji Boxu…",
+  const pending = {wezterm:"Otevírám kartu ve WezTermu…",start:"Spouštím Boxu a ověřuji agenty…",stop:"Zastavuji Boxu…",
     restart:"Restartuji Boxu a ověřuji agenty…",stopAll:"Zastavuji Boxy…",
     up:"Spouštím stack…",stackStop:"Zastavuji stack…",auto:"Ukládám nastavení…"};
-  const done = {start:"Boxa běží.",stop:"Boxa zastavena.",restart:"Boxa restartována.",
+  const done = {wezterm:"Požadavek na novou kartu předán WezTermu.",start:"Boxa běží.",stop:"Boxa zastavena.",restart:"Boxa restartována.",
     up:"Spuštění stacku zadáno.", stackStop:"Stack zastaven.",
     auto:enabled ? "Stack se spustí při příštím startu Boxy z T3." : "Automatický start stacku vypnut."};
   let message = "";
   try {
     const body = p ? {id:p.id,action} : {action};
-    if (!["auto","start","up"].includes(action)) {
+    if (!["auto","start","up","wezterm"].includes(action)) {
       notice("Kontroluji běžící Boxy…");
       const data = await post("/control", body);
       notice();

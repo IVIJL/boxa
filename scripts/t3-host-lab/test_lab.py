@@ -58,6 +58,7 @@ class Lab(unittest.TestCase):
         # Exercise the actual server launch without touching the live port or a user's Lab.
         with patch.object(launch, "LAB", self.home), patch.object(launch, "PID", self.home/"pid"), \
                 patch.object(t3, "is_wsl", return_value=True), patch.object(launch, "setup"), \
+                patch("wsl_open.discover", return_value={}), \
                 patch.object(launch, "ready", side_effect=[False, True, True]), \
                 patch.object(launch.socket, "socket"), patch.object(launch.sp, "Popen") as popen:
             popen.return_value.pid = 42
@@ -97,6 +98,47 @@ class Lab(unittest.TestCase):
             with patch.object(t3, "is_wsl", return_value=True), self.assertRaises(RuntimeError):
                 launch.server_environment()
             self.assertFalse((self.home/"powershell.exe").exists())
+
+    def test_lab_browser_access_is_seeded_once_and_editable_in_t3(self):
+        data = self.home/"data"
+        config = data/"userdata/settings.json"
+        key = "enableAgentBrowserAccess"
+        with patch.object(launch, "LAB", self.home), patch.object(launch, "DATA", data), \
+                patch.object(launch, "ATTACH", config.parent/"attachments"), \
+                patch.object(launch, "wrappers"), patch.object(routing, "reload_routes"), \
+                patch.object(routing, "DB", self.home/"missing"):
+            launch.setup(running=False)
+            fresh = json.loads(config.read_text())
+            self.assertIs(fresh.get(key), False)
+            self.assertNotIn(key, t3.settings("Container"))
+            self.assertFalse(any(key in value for value in fresh["projectSettingsOverrides"].values()))
+            for saved in (True, False, None):
+                # An omitted key in an existing file can mean reset to T3's upstream default.
+                settings = {"projectSettingsOverrides":{"one":{key:True}, "two":{key:False}}}
+                if saved is not None:
+                    settings[key] = saved
+                config.write_text(json.dumps(settings))
+                launch.setup(running=False)
+                result = json.loads(config.read_text())
+                self.assertIs(result.get(key), saved)
+                self.assertIs(result["projectSettingsOverrides"]["one"][key], True)
+                self.assertIs(result["projectSettingsOverrides"]["two"][key], False)
+
+    def test_lab_prepare_seeds_only_fresh_data_without_starting_the_server(self):
+        data = self.home/"data"
+        config = data/"userdata/settings.json"
+        with patch.object(launch, "LAB", self.home), patch.object(launch, "DATA", data), \
+                patch.object(launch, "ATTACH", config.parent/"attachments"), \
+                patch.object(launch, "wrappers"), patch.object(routing, "reload_routes"), \
+                patch.object(routing, "DB", self.home/"missing"), \
+                patch.object(launch, "private_runtime"), patch.object(launch, "start") as start:
+            launch.prepare()
+            self.assertIs(json.loads(config.read_text())["enableAgentBrowserAccess"], False)
+            choice = '{"enableAgentBrowserAccess":true}'
+            config.write_text(choice)
+            launch.prepare()
+            self.assertEqual(config.read_text(), choice)
+            start.assert_not_called()
 
     def test_browser_install_and_update_keep_owner_choices(self):
         file = self.home / "desktop.json"
@@ -249,6 +291,28 @@ class Lab(unittest.TestCase):
                         projects.regular_container(root)
             stop.assert_not_called()
             inspect.assert_not_called()
+
+    def test_embedded_terminal_matches_boxa_attach_only_for_interactive_tabs(self):
+        cwd = self.home/"project subdir"
+        with patch.object(launch, "ROOTS", {"test":self.home}), \
+                patch.object(Path, "cwd", return_value=cwd), \
+                patch.object(launch, "container", return_value="verified") as container, \
+                patch.dict(os.environ, {"TERM":"xterm-256color"}, clear=True), \
+                patch.object(os, "execvp") as execute:
+            for tty, args, expected in [(True, [], "zsh"), (False, [], "/bin/bash"),
+                                        (True, ["-c", "true"], "/bin/bash"),
+                                        (False, ["-lc", "pwd"], "/bin/bash")]:
+                with self.subTest(tty=tty, args=args), patch.object(os, "isatty", return_value=tty):
+                    launch.agent("auto", "terminal", args)
+                    container.assert_called_with(self.home)
+                    execute.assert_called_once_with("docker", [
+                        "docker", "exec", "-i", "-u", "node", "-w", str(cwd),
+                        *(["-t"] if tty else []), "-e", "TERM", "verified", expected, *args])
+                    execute.reset_mock()
+            with patch.object(launch, "container", side_effect=RuntimeError("stopped")), \
+                    self.assertRaises(RuntimeError):
+                launch.agent("auto", "terminal", [])
+            execute.assert_not_called()
 
     def test_agent_cannot_fall_back_to_host(self):
         with patch.object(launch,"ROOTS",{"test":self.home}), \

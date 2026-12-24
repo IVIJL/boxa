@@ -6,6 +6,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHAT = "assets/ChatView-CJEK4jYa.js"
+TERMINAL_MODULE = "assets/collapsible-W_gtMjcM.js"
+TERMINAL_SHA = "32ad8f899ad580816c51f36170f56b9e15e42688851e10cb34fa83eb0c115526"
 CHAT_SHA = "b1c8a85b0adf424f0bd97b51c267435889fa8730a349e4e29760538581856e77"
 HEAD = b'<script type="module" crossorigin src="/assets/index-BbFFFHUq.js"></script>'
 PROVIDERS = "Vs=q4((zs===void 0?void 0:G.get(zs))??qF,Bs)"
@@ -26,6 +28,12 @@ TONE = 'i===null?null:i>=90?`error`:i>=80?`warning`:null'
 TOOLTIP = '{used:i}),T;t[4]===w?'
 BAR = 'i===`warning`?`bg-warning`:g?`bg-muted-foreground`'
 VALUE = 'i===`warning`?`text-warning-foreground`:r===null?`text-muted-foreground`'
+
+# Pinned ChatView right beside its native editor shortcut. ad is the background
+# flag, x is terminal:operate and S the client draft ID. The drawer launch
+# occurs only after T3 has checked permissions and found no reusable shell.
+TERMINAL_VIEW = "y2({enabled:md&&!ad,environmentId:ud,keybindings:id,availableEditors:dd,openInCwd:Bs});"
+TERMINAL_NEW = "N.launchTerminal({place:e=>O(c,e,{open:!0})})?.result,km(c)"
 
 # T3 v0.1.16 useComposerSend. nt is its own send-in-flight ref. Et is the
 # chosen model, f the resolved Project, c the thread (also for drafts), n
@@ -71,6 +79,8 @@ def build(client, html, preferences=None):
     data = (client / CHAT).read_bytes()
     if hashlib.sha256(data).hexdigest() != CHAT_SHA or html.count(HEAD) != 1:
         raise RuntimeError("Unknown T3 Lab frontend. Review the send hook before upgrading.")
+    if hashlib.sha256((client / TERMINAL_MODULE).read_bytes()).hexdigest() != TERMINAL_SHA:
+        raise RuntimeError("Unknown T3 Lab terminal API. Review the terminal hook before upgrading.")
     text = data.decode()
     if (text.count(MODE) != 1 or text.count(SELECTED) != 1
             or text.index(MODE) >= text.index(SELECTED)
@@ -117,6 +127,27 @@ def build(client, html, preferences=None):
         NOTICE: 'p=n?.boxaSleeping?(0,$.jsx)("div",{role:"status",style:{margin:"6px auto",'
                 'padding:"5px 12px",fontSize:"12px",borderRadius:"8px",background:"#193e36",'
                 'color:"#c8f4e3"},children:n.message}):' + NOTICE[2:],
+        TERMINAL_VIEW: TERMINAL_VIEW + 'let boxaRefresh=Zr(H.refreshProviders,{reportFailure:!1});'
+                       'globalThis.boxaLab?.useTerminal(Z,!g&&!ad&&x&&pd.mode==="local-exec"&&i===ud,'
+                       'ud,Io?.id,Xr,S,boxaRefresh);',
+        # The pinned rc export is T3's terminal environment.
+        'zy as xg}from"./collapsible-W_gtMjcM.js";':
+            'zy as xg,rc as boxaTerminal}from"./collapsible-W_gtMjcM.js";',
+        # Hx uses the same script runner for Project scripts and chat arrows.
+        # Keep T3's writer and its permissions. Only delay the chat action.
+        'if(!C()||!s||!l||!o)return;t?.rememberAsLastInvoked':
+            'if(!C()||!s||!l||!o)return;'
+            'let boxaView=e.id==="chat-code-block"&&globalThis.boxaLab?.commandView(c,l.id);'
+            'if(boxaView&&(!await globalThis.boxaLab.prepareCommand(boxaView)||!C()'
+            '||globalThis.boxaLab.commandView(c,l.id)!==boxaView))return;'
+            't?.rememberAsLastInvoked',
+        'let w=await N.writeToTerminal(b,':
+            'if(boxaView&&(!await globalThis.boxaLab.waitForPrompt(boxaView,S.value,Ei,boxaTerminal.observe)'
+            '||!C()||globalThis.boxaLab.commandView(c,l.id)!==boxaView)){'
+            'y(s,"Terminál není připravený nebo se změnil. Příkaz se neodeslal.");return}'
+            'let w=await N.writeToTerminal(b,',
+        TERMINAL_NEW: 'if(!globalThis.boxaLab?.embeddedTerminal(c,()=>{' + TERMINAL_NEW
+                      + '})){' + TERMINAL_NEW + '}',
         SEND: GATE,
     }
     for old, new in patches.items():

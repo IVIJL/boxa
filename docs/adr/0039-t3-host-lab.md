@@ -101,19 +101,60 @@ Default profile. On Linux install an XDG launcher and offer an optional
 Desktop entry. Use the checked T3 release for both icons.
 
 Use T3's own work detection and sleep preference. On WSL, the server resolves
-`powershell.exe` through a private directory containing only the sleep adapter.
-Accept exactly the pinned T3 invocation. Execute fixed code with Windows
+`powershell.exe` through a private directory shared with the Lab's Windows
+editor adapters. Only the pinned sleep request may reach PowerShell.
+Execute fixed code with Windows
 PowerShell at a fixed path and acknowledge only a successful sleep request.
 Closing stdin ends the hold. Do not pass through arbitrary scripts or add
 Windows directories to the trusted path. Provider launchers rebuild their
 normal environment. The terminal Keep-awake daemon and its tray stay
 independent. Review the adapter when the pinned T3 release changes.
 
+Use the stock local T3 editor menu. On WSL expose only the detected
+Explorer, VS Code and Zed launchers in the private server directory.
+Validate the resolved target against the registered Project roots at
+click time. Pass paths as arguments to fixed Windows programs. For T3's
+encoded Reveal request, extract the path only from the pinned template
+and ask Explorer to select it. Never forward the script or launch a file
+through its default association. These actions run outside the Container.
+Review editor arguments and the Reveal template on T3 upgrades.
+
+Offer WezTerm as a separate user action in the authenticated picker on
+local WSL. The picker takes a catalog ID. The thread shortcut instead sends
+environment and Project IDs and, for persisted threads, the thread ID.
+Match these against the local Lab and its Project routes. Check persisted
+thread membership in the projection. Bind drafts to the committed ChatView
+and discard pending opens on navigation. A fresh embedded terminal uses
+the same check. Offer to start a stopped Boxa with the usual Compose
+preference only on explicit confirmation. Require a registered
+Project and a running, verified Container. Start a fixed pane helper in
+the distribution's WezTerm domain with the catalog ID and full Container
+ID. Recheck both before attaching an interactive zsh as node. Never
+accept a command, working directory or executable from the web request.
+The pane must not fall back to a host shell or start a stopped Container.
+
+After a confirmed terminal start, request a fresh catalog for the running
+Project's Boxa instances through the browser's existing T3 provider action.
+Limit this to the routes reported by the local picker. Never refresh HOST
+instances from this path. Show a temporary status during discovery, then
+restore T3's own result even on failure. Keep the send preflight independent.
+
+For the chat code block arrow, the outer PTY opening does not imply the
+inner shell accepts input. Wait for ZLE to enable bracketed paste using the
+local T3 terminal snapshot or its read-only observation stream. Check the
+thread, terminal process and session generation. Cancel on timeout, a
+changed view or a closed terminal. Leave the actual write to T3, once.
+Do not relay commands or terminal output through the picker. Review both
+pinned web modules on upgrade.
+
 Pass the one-use picker ticket to Windows through stdin. On either platform,
 Chrome app mode uses a private local redirect and its own profile. Keep the
 ticket out of the browser command line. Never enable remote debugging on the
 user's app window. The separate profile does not provide the OS isolation of
-ADR 0010. It neither grants nor restricts T3's own agent preview capability.
+ADR 0010. Seed `enableAgentBrowserAccess` to false only when creating
+the Lab's first settings file. Leave later global and Project choices to the
+T3 GUI, including resets to upstream defaults. Never reapply this seed to an
+existing settings file. This choice is independent of Boxa's Agent-browser.
 Native policies can impose stricter limits. The web default cannot police
 other authenticated clients, the host terminal or direct API access.
 Save any prior global fallback selection outside the active T3 settings.

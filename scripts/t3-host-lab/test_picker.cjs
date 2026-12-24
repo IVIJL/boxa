@@ -50,9 +50,9 @@ async function test() {
           {main:true,branch:"main",state:"clean"},
           {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
         ],more:0}:url==="/projects"?{docker:true,projects:[
-          {name:"signage",path:"/test/signage",id:"a",running:true,added:true,compose:"compose.yaml",stack:"on"},
+          {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
-        ],unmanaged:0}:url==="/control" && !body.confirm && !["start","up"].includes(body.action)?
+        ],unmanaged:0}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
         {confirm:"ticket",items:[{name:"signage",path:"/test/signage",working:true}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
@@ -78,6 +78,9 @@ async function test() {
   rows.children[0].children[1].onclick();
   assert.ok(button("Restartovat") && button("Zastavit Boxu"));
   assert.equal(calls.some(c=>c.url==="/worktrees"),false);
+  await button("WezTerm").onclick();
+  assert.deepEqual(calls.at(-2),{url:"/control",body:{action:"wezterm",id:"a"}});
+  assert.equal(message,undefined,"opening a terminal must leave the thread in place");
   await button("Zobrazit").onclick();
   assert.deepEqual(calls.at(-1),{url:"/worktrees",body:{id:"a"}});
   const texts = ()=>tree(rows).map(x=>x.textContent);
@@ -109,6 +112,7 @@ async function test() {
   assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket"});
   rows.children[1].children[1].onclick();
   assert.ok(!button("Zobrazit") && !button("Obnovit") && !texts().includes("feat/<test>"));
+  assert.ok(!button("WezTerm"));
   await button("Spustit Boxu").onclick();
   assert.deepEqual(calls.at(-2).body,{action:"start",id:"b"});
   assert.equal(message,undefined,"controls must not switch threads");

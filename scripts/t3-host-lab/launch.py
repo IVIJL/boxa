@@ -58,13 +58,19 @@ def agent(target, kind, args):
     if workspace != target:
         cwd = root
     argv = ["docker", "exec", "-i", "-u", "node", "-w", str(cwd)]
-    if kind == "terminal" and os.isatty(0):
+    terminal_tty = kind == "terminal" and os.isatty(0)
+    if terminal_tty:
         argv.append("-t")
     # Keep provider origin labels when explicitly supplied by stock T3.
     for key in ("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CLAUDE_CODE_ENTRYPOINT", "TERM", "COLORTERM"):
         if key in os.environ:
             argv += ["-e", key]
-    binary = "/bin/bash" if kind == "terminal" else "/home/node/.local/bin/" + kind
+    if kind == "terminal":
+        # Match the ordinary Boxa attach and load node's .zshrc. Keep the
+        # Bash contract for explicit commands and non-interactive input.
+        binary = "zsh" if terminal_tty and not args else "/bin/bash"
+    else:
+        binary = "/home/node/.local/bin/" + kind
     if (kind == "codex" and args[:1] == ["exec"] and "--output-schema" in args
             and any(s.startswith("/tmp/t3code-codex-") for s in args)):
         import codex_text
@@ -111,7 +117,12 @@ def setup(*, running):
     ATTACH.mkdir(parents=True, exist_ok=True)
     wrappers()
     config = DATA / "userdata/settings.json"
-    settings = json.loads(config.read_text()) if config.exists() else t3.settings("Boxa Lab · WSL")
+    if config.exists():
+        settings = json.loads(config.read_text())
+    else:
+        # Seed once. T3 can omit a key when the owner restores its own default.
+        settings = t3.settings("Boxa Lab · WSL")
+        settings["enableAgentBrowserAccess"] = False
     # Global fallback can silently cross project or HOST boundaries. Retain the
     # last user choice separately so it is recoverable without enabling it.
     if settings.get("fallbackModelSelection") is not None:
@@ -143,6 +154,13 @@ def private_runtime():
     return dest / "t3"
 
 
+def prepare():
+    """Initialize a fresh Lab without rewriting live settings on reinstall or repair."""
+    private_runtime()
+    if not DATA.exists():
+        setup(running=False)
+
+
 def check_install():
     import web_hooks
     routing.node()
@@ -158,21 +176,22 @@ def check_install():
 def server_environment():
     env = routing.trusted_environment()
     if t3.is_wsl():
-        # T3 resolves powershell.exe by name for its WSL sleep inhibitor. Give
-        # only the server a single-purpose adapter. Provider launchers rebuild
+        # Only the server sees these private adapters. Provider launchers rebuild
         # their own PATH. Never add Windows directories to trusted_bins().
+        import wsl_open
         folder = LAB / "wsl-sleep"
         if folder.resolve() != folder or os.pathsep in str(folder):
-            raise RuntimeError("Refusing redirected Lab sleep adapter directory")
+            raise RuntimeError("Refusing redirected Lab WSL adapter directory")
         folder.mkdir(mode=0o700, exist_ok=True)
         helper = folder / "powershell.exe"
-        if any(item != helper for item in folder.iterdir()):
-            raise RuntimeError("Unexpected files in Lab sleep adapter directory")
+        if any(item != helper and item.name not in wsl_open.NAMES for item in folder.iterdir()):
+            raise RuntimeError("Unexpected files in Lab WSL adapter directory")
         with tempfile.NamedTemporaryFile(dir=LAB, delete=False) as out:
             out.write((HERE / "wsl_keep_awake.py").read_bytes())
         tmp = Path(out.name)
         tmp.chmod(0o700)
         tmp.replace(helper)
+        wsl_open.install(folder)
         env["PATH"] = str(folder) + os.pathsep + env["PATH"]
     return env
 
@@ -336,7 +355,7 @@ def main():
                     preferences.select_browser("windowsBrowser", args.browser, windows_chrome)
                 else:
                     preferences.select_browser("linuxBrowser", args.browser, linux_chrome)
-            private_runtime()
+            prepare()
             return
         import picker
         start(private_runtime())

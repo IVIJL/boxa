@@ -123,8 +123,9 @@
         port1.close();
         frame.remove();
         bridge = null;
-        reject(Error("Vypršel čas čekání na Boxu. Zkontroluj Projekty a zkus zprávu odeslat znovu."));
-      },data.action === "wake" ? 180000 : 15000);
+        reject(Error(data.action==="terminal" ? "Terminál neodpovídá. Zkontroluj stav v Projektech." :
+               "Vypršel čas čekání na Boxu. Zkontroluj Projekty a zkus zprávu odeslat znovu."));
+      },data.action === "wake" || data.step === "start" ? 180000 : 15000);
       port1.onmessage = event => {
         port1.close();
         clearTimeout(timer);
@@ -172,16 +173,56 @@
     return () => listeners.delete(fn);
   }
   const read = () => snapshot;
+  // A terminal start does not send a model turn. Ask the same client action
+  // as the provider banner for a fresh probe of this Project's Boxa CLIs.
+  // Never wait for those probes before handing the user their terminal.
+  const starting = new Set();
+  function indicateStart(view,on) {
+    if (on) starting.add(view);
+    else starting.delete(view);
+    snapshot={...snapshot};
+    for (const fn of listeners) fn();
+  }
+  async function refreshAfterStart(view) {
+    const {environment,project,refreshProviders}=view;
+    let timer;
+    try {
+      // A simultaneous Projects poll can briefly occupy the read queue.
+      const readStatus=()=>request({action:"sleep",preheat:false});
+      const current=await readStatus().catch(async()=>{
+        await new Promise(resolve=>setTimeout(resolve,350));
+        return readStatus();
+      });
+      if (current.environment!==environment || !Array.isArray(current.projects)) return;
+      const row=current.projects.find(p=>p.id===project);
+      if (!row || row.sleeping!==false || !Array.isArray(row.instances)) return;
+      epoch++;
+      update(current);
+      const ids=new Set(row.instances.filter(id=>typeof id==="string" && localInstance.test(id)));
+      const probes=[...ids].map(instanceId=>refreshProviders({
+        environmentId:environment,input:{instanceId,fresh:true,refreshModels:true}
+      }));
+      await Promise.race([Promise.allSettled(probes),new Promise(resolve=>{timer=setTimeout(resolve,25000);})]);
+    } catch {
+      // The native banner and send preflight remain available on failure.
+    } finally {
+      clearTimeout(timer);
+      indicateStart(view,false);
+      void refresh();
+    }
+  }
   function useProviders(React,env,project,providers) {
     const data = React.useSyncExternalStore(subscribe,read);
     return React.useMemo(()=>{
-      const asleep = data.environment === env && data.projects.find(p=>p.id===project && p.sleeping);
+      const waking = [...starting].some(v=>v.environment===env && v.project===project);
+      const asleep = data.environment === env && data.projects.find(p=>p.id===project && (p.sleeping || waking));
       if (!asleep && !providers.some(p=>hostInstance.test(p.instanceId))) return providers;
       return providers.map(p=>{
         if (hostInstance.test(p.instanceId))
           return {...p,supportedRuntimeModes:hostModes(p.supportedRuntimeModes)};
-        return asleep && asleep.instances.includes(p.instanceId) && p.enabled
-          ? {...p, status:"warning", message:notice, modelsRetained:p.models.length>0, boxaSleeping:true}
+        return asleep && asleep.instances.includes(p.instanceId) && p.enabled && (!waking || p.status!=="ready")
+          ? {...p, status:"warning", message:waking?"Ověřuji agenty v Boxě…":notice,
+             modelsRetained:p.models.length>0, boxaSleeping:true}
           : p;
       });
     },[data,env,project,providers]);
@@ -194,6 +235,146 @@
     document.body.append(progress);
     return progress;
   }
+  // Bind shortcuts only to a committed, visible ChatView. Another view can
+  // stay mounted behind it, and a draft can change Projects without navigation.
+  const terminalViews = new Set();
+  function useTerminal(React,enabled,environment,project,thread,draft,refreshProviders) {
+    React.useLayoutEffect(()=>{
+      if (!enabled || !environment || !project || !thread ||
+          thread.environmentId !== environment || thread.projectId !== project || !thread.id) return;
+      const view = Object.freeze({environment,project,thread:thread.id,draft,refreshProviders});
+      terminalViews.add(view);
+      return ()=>{ terminalViews.delete(view); };
+    },[enabled,environment,project,thread?.id,thread?.environmentId,thread?.projectId,draft]);
+  }
+  function visibleTerminal() {
+    // Identity only: minimizing must not cancel an already confirmed launch.
+    let route;
+    try { route = location.pathname.split("/").slice(1).map(decodeURIComponent); }
+    catch { return; }
+    if (route.length !== 2) return;
+    const matches = [...terminalViews].filter(v=>v.draft
+      ? route[0]==="draft" && route[1]===v.draft
+      : route[0]===v.environment && route[1]===v.thread);
+    if (matches.length===1) return matches[0];
+  }
+  function terminalNotice(text) {
+    // Do not let the notice expire before the user returns.
+    if (document.hidden) {
+      document.addEventListener("visibilitychange",()=>terminalNotice(text),{once:true});
+      return;
+    }
+    const node=showWakeProgress();
+    node.textContent=text;
+    setTimeout(()=>node.remove(),5500);
+  }
+  let pendingTerminal;
+  async function prepareTerminal(view,external,open) {
+    if (!view || visibleTerminal()!==view || pendingTerminal===view) return;
+    pendingTerminal=view;
+    const current=()=>visibleTerminal()===view && pendingTerminal===view;
+    const command={action:"terminal",environment:view.environment,project:view.project,
+      thread:view.draft ? null : view.thread,external};
+    let progress;
+    const timer=setTimeout(()=>{
+      if (!current()) return;
+      progress=showWakeProgress();
+      progress.textContent="Ověřuji Boxu pro terminál…";
+    },550);
+    try {
+      let result=await request({...command,step:"check"});
+      if (!current()) return;
+      if (result.sleeping===true) {
+        if (!window.confirm("Spustit Boxu „"+result.name+"“ pro terminál?"+
+            (result.compose ? "\nSpustí se i nastavený Docker Compose." : "")) || !current()) return;
+        clearTimeout(timer);
+        progress ??= showWakeProgress();
+        progress.textContent="Spouštím Boxu pro terminál…";
+        indicateStart(view,true);
+        try {
+          result=await request({...command,step:"start"});
+          if (!result.ready) throw Error(offline);
+        } catch (e) {
+          indicateStart(view,false);
+          throw e;
+        }
+        void refreshAfterStart(view);
+        if (!current()) return;
+      }
+      if (!result.ready) throw Error(offline);
+      if (external) {
+        const tab=await request({...command,step:"open"});
+        if (!tab.ready) throw Error(offline);
+      } else open?.();
+      return true;
+    } catch (e) {
+      if (current()) terminalNotice(e.message || offline);
+    } finally {
+      clearTimeout(timer);
+      progress?.remove();
+      if (pendingTerminal===view) pendingTerminal=undefined;
+    }
+  }
+  function commandView(ref,project) {
+    const view=visibleTerminal();
+    if (view && project===view.project && ref?.environmentId===view.environment &&
+        ref.threadId===view.thread) return view;
+  }
+  // terminal.open acknowledges the outer PTY before docker exec and .zshrc.
+  // ZLE enables bracketed paste when the interactive editor accepts input.
+  // Observe only this session via T3. No command or output crosses the bridge.
+  function waitForPrompt(view,term,registry,observe) {
+    if (!view || visibleTerminal()!==view || term?.threadId!==view.thread ||
+        !term.terminalId || !term.pid || term.status!=="running") return false;
+    // T3 may replay an old prompt followed by a combined terminal-mode reset.
+    function ready(text) {
+      let enabled=false;
+      for (const match of text.matchAll(/\x1b\[\?([0-9;]+)([hl])/g)) {
+        if (match[1].split(";").includes("2004")) enabled=match[2]==="h";
+      }
+      return enabled;
+    }
+    if (ready(term.history)) return true;
+    return new Promise(resolve=>{
+      let unsubscribe;
+      const done=ok=>{
+        clearTimeout(timer);
+        unsubscribe?.();
+        resolve(ok && visibleTerminal()===view);
+      };
+      const timer=setTimeout(()=>done(false),15000);
+      function check(result) {
+        if (result._tag==="Failure" || visibleTerminal()!==view) return done(false);
+        if (result._tag!=="Success" || !result.value.version) return;
+        const state=result.value;
+        if (state.pid!==term.pid || state.sessionGeneration!==term.sessionGeneration ||
+            state.status!=="running") return done(false);
+        if (ready(state.output.chunks.map(c=>c.data).join(""))) done(true);
+      }
+      try {
+        const atom=observe({environmentId:view.environment,
+          input:{threadId:view.thread,terminalId:term.terminalId}});
+        unsubscribe=registry.subscribe(atom,check);
+        check(registry.get(atom));
+      } catch { done(false); }
+    });
+  }
+  function embeddedTerminal(ref,open) {
+    const view=visibleTerminal();
+    if (!view || ref.environmentId!==view.environment || ref.threadId!==view.thread) return false;
+    void prepareTerminal(view,false,open);
+    return true;
+  }
+  window.addEventListener("keydown",event=>{
+    if (!event.isTrusted || !event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey ||
+        document.hidden || event.code!=="KeyJ" || event.isComposing || event.defaultPrevented ||
+        event.getModifierState?.("AltGraph") || document.querySelector('dialog[open],[aria-modal="true"]')) return;
+    const view=visibleTerminal();
+    if (!view) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void prepareTerminal(view,true);
+  },true);
   // T3 treats an absent or empty provider list as supporting all modes.
   // Never drop a provider's own restriction or offer Full access on HOST.
   function hostModes(supported) {
@@ -314,6 +495,7 @@
   document.addEventListener("visibilitychange",refresh);
   setInterval(refresh,10000);
   Object.defineProperty(globalThis,"boxaLab",{value:Object.freeze({
-    beforeSend,checkHostDefault,useProviders,useHostChoice,refresh,mode,unsafeMode,displayContext,CacheStatus
+    useTerminal,embeddedTerminal,commandView,prepareCommand:view=>prepareTerminal(view,false),
+    waitForPrompt,beforeSend,checkHostDefault,useProviders,useHostChoice,refresh,mode,unsafeMode,displayContext,CacheStatus
   })});
 })();

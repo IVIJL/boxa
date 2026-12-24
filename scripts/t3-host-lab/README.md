@@ -48,7 +48,14 @@ Project. The server verifies every eligible send even when the notice is hidden.
 Providers stay enabled to preserve the selected instance and its models. The stock server
 can still record probe errors for sleeping providers in logs and settings.
 Single-model web sends are covered. Use **Boxa → Spustit Boxu** for
-automations, multi-model sends, the CLI, terminals and other entry points.
+automations, multi-model sends, the CLI and other entry points.
+In a local thread, **Ctrl+J** toggles the embedded terminal and
+**Ctrl+Alt+J** opens a WezTerm tab on Windows. When either shortcut
+creates a shell in a stopped Boxa, confirm the Project and its saved
+Compose preference before startup. The same check applies to **Run in terminal**
+on local chat code blocks. The arrow waits for zsh's line editor before
+writing. A terminal start refreshes just the Project's Boxa providers
+through T3's native refresh action without delaying the shell.
 The WebSocket protocol and model requests are unchanged.
 
 ## Boxa and Docker Compose
@@ -127,6 +134,12 @@ instance and model in a new thread when switching trust level. When the
 picker needs to create an empty thread, it starts with Boxa Codex. Lab leaves
 the project's chat model unset so T3 can carry the active model into new
 threads. Reopening the Project keeps your choice or reset.
+
+New Labs start with **Agent browser access** off. Enable it for all Projects
+or a specific Project in [Settings → Browser → Agent access](../../docs/t3.md#agent-access).
+Reinstalling or restarting preserves the choice. Boxa's isolated
+`agent-browser` is independent of this setting.
+
 The single-model web composer uses
 Full access for a verified Boxa provider. HOST starts Supervised unless
 the owner opts into Auto for single-agent web sends in local Lab Projects.
@@ -141,7 +154,9 @@ The web composer blocks Full access and Auto-accept edits on HOST.
 Multi-model sends, server defaults and stored imports remain Supervised. See
 [Lab preferences](../../docs/t3.md#lab-preferences) for host settings and
 the built-in Thread details panel. The integrated terminal follows the project into
-Docker even when the agent is native. Git and T3 server features use WSL.
+Docker even when the agent is native. New interactive tabs use the same
+`zsh` profile as a regular Boxa attach. Explicit commands and non-TTY input
+to the terminal wrapper still use Bash. Git and T3 server features use WSL.
 
 **Use trusted projects only. An agent in a Boxa can run code on the host
 through Git**. Examples include filters, textconv, SSH commands, credential
@@ -175,7 +190,11 @@ An offline Boxa never falls back to running the agent on WSL.
 - The WSL server gets one private `powershell.exe` adapter for T3's
   [sleep inhibitor](../../docs/t3.md#keep-awake-during-work). On a T3 upgrade,
   check the exact WSL arguments in `background/KeepAwake.ts`, the success
-  acknowledgement and release on stdin EOF. An unknown invocation exits 64.
+  acknowledgement and release on stdin EOF. Only the sleep request uses
+  PowerShell. The pinned **Reveal** payload is parsed as data for Explorer.
+  An unknown invocation exits 64. Verify the WSL folder and file arguments
+  in `process/externalLauncher.ts` on upgrade. The same private directory
+  holds adapters for [Windows editors](../../docs/t3.md#opening-a-project-on-windows).
   No Windows directory joins the trusted executable search path.
 - T3's internal MCP endpoint runs on WSL loopback. The Boxa launcher
   omits the reserved `t3-code` and `t3-code-direct` entries from Codex

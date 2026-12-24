@@ -7,14 +7,16 @@
         event.ports.length !== 1) return;
     const port = event.ports[0];
     const {action, environment, project, instance, model} = event.data || {};
-    if (action !== "sleep" && action !== "wake") return;
+    if (!["sleep","wake","terminal"].includes(action)) return;
+    const terminal = action === "terminal";
     try {
       let session;
       try { session = localStorage.getItem("boxa.lab.session"); } catch {}
-      const response = await fetch(action === "sleep" ? "/sleep" : "/wake", {
+      const response = await fetch(terminal ? "/control" : action === "sleep" ? "/sleep" : "/wake", {
         method:"POST", headers:{"Content-Type":"application/json","X-Boxa":session || "t3-browser"},
         credentials:"same-origin", cache:"no-store", redirect:"error",
-        body: JSON.stringify(action === "sleep" ? (event.data.preheat === true ? {preheat:true} : {}) :
+        body: JSON.stringify(terminal ? {action, environment, project, thread:event.data.thread,
+          external:event.data.external, step:event.data.step} : action === "sleep" ? (event.data.preheat === true ? {preheat:true} : {}) :
           {environment,project,instance,model})
       });
       if (response.status === 401) {

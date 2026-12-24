@@ -17,6 +17,14 @@ HOLD = "$ErrorActionPreference = 'Stop'; " + PREFIX + "if (" + REQUEST + " -eq 0
 
 
 def main(args):
+    # T3 checks for PowerShell before offering Reveal in File Explorer. Treat
+    # its payload as data for the sibling launcher. No script reaches Windows.
+    if len(args) == 6 and args[:5] == [
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]:
+        explorer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explorer.exe")
+        if os.path.isfile(explorer):
+            os.execv(explorer, [explorer, "--reveal", args[5]])
+        return 64
     if args != ["-NoProfile", "-NonInteractive", "-Command", T3_COMMAND]:
         return 64
     # No caller-supplied script, arguments, working directory or WSLENV imports.

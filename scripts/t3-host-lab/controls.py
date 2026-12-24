@@ -13,6 +13,7 @@ import stacks
 from stacks import ControlError
 import t3
 import t3_web
+import wsl_terminal
 import wake
 
 
@@ -100,6 +101,48 @@ def stop_box(root, expected, *, strict=False):
             print("Boxa stopped with a cleanup warning", name, flush=True)
 
 
+def thread_terminal(body, auto):
+    """Check a local T3 thread before a fresh drawer or an external tab."""
+    import launch
+    import wake
+    if set(body) != {"action","environment","project","thread","step","external"}:
+        raise ValueError()
+    step, external, thread = body["step"], body["external"], body["thread"]
+    if (step not in ("check","start","open") or type(external) is not bool
+            or (step == "open" and not external)
+            or any(not isinstance(value,str) or not 1 <= len(value) <= 180
+                   for value in [body["environment"],body["project"]] + ([] if thread is None else [thread]))):
+        raise ValueError()
+    if body["environment"] != launch.environment_id() or not launch.ready():
+        raise ControlError("Terminál vyžaduje místní T3 Lab.")
+    if external and not wsl_terminal.desktop():
+        raise ControlError("WezTerm se ve Windows nepodařilo najít.")
+    project = body["project"]
+    # Drafts are client-local. They get the same registered Project check as
+    # a picker click. A persisted thread must still belong to that Project.
+    if thread is not None:
+        with r.open_db() as db:
+            if not db.execute("""SELECT 1 FROM orchestration_v2_projection_threads
+                WHERE thread_id=? AND project_id=? AND deleted_at IS NULL""",
+                    (thread,project)).fetchone():
+                raise ControlError("Vlákno se změnilo. Otevři ho znovu.")
+    route = wake.routes().get(project)
+    if not route:
+        raise ControlError("Projekt není připojený k Boxě. Otevři Projekty.")
+    root, _, _ = route
+    if step == "open":
+        key = next((k for k,p in projects.paths().items() if p == root), None)
+        wsl_terminal.open_tab(key)
+    elif step == "start":
+        # Only the explicit browser confirmation requests the usual cold start.
+        projects.regular_container(root, wake=True, on_start=auto)
+    else:
+        info = t3.inspect_container(t3.project_names(str(root))[0])
+        if not info or not info[1]:
+            return {"sleeping":True, "name":root.name, "compose":bool(stacks.preferences().get(str(root)))}
+    return {"ready":True}
+
+
 class Manager:
     def __init__(self, secret):
         self.secret = secret
@@ -123,6 +166,7 @@ class Manager:
         saved = set(r.registered()).intersection(map(str, r.roots().values()))
         auto = stacks.preferences()
         active = active_projects()
+        wezterm = wsl_terminal.desktop() is not None
         def row(item):
             key, root = item
             file = stacks.detect(root)
@@ -130,6 +174,7 @@ class Manager:
             state = self.stacks.status(live[root][1], root, file) if root in live and file else None
             return {"id": key, "name": root.name, "path": str(root), "added": str(root) in saved,
                     "protected":r.protected(root),
+                    "wezterm": wezterm and root in live and str(root) in saved,
                     "running": root in live, "working": root in active if active is not None else None,
                     "compose": file, "auto": bool(wanted), "changed": bool(wanted and file != wanted),
                     "stack": state}
@@ -147,6 +192,10 @@ class Manager:
             projects.check_root(root)
             stacks.save(root, body["enabled"])
             return {}
+        if path == "/control" and body.get("action") == "terminal":
+            return thread_terminal(body, self.open_started)
+        if path == "/control" and body.get("action") == "wezterm" and set(body) == {"action", "id"}:
+            return wsl_terminal.open_tab(body["id"])
         action = body.get("action")
         if path != "/control" or action not in ("start", "up", "stop", "restart", "stackStop", "stopAll"):
             raise ValueError()
