@@ -10,6 +10,11 @@ set -euo pipefail
 # verifies the whole view against the mount table. Any failure exits non-zero
 # with the reason, and the entrypoint stops the Container.
 #
+# `boxa-git-protection protect` is the same step for the MCP broker's own mount
+# namespace (issue 16): mcp-broker-namespace mounts the Project there again,
+# which covers the launcher's mounts, so this first makes the missing ones from
+# the same plan.
+#
 # Python runs isolated (-I), like scripts/review.sh. The in-image share dir is
 # preferred, the repo checkout is the fallback (same shape as
 # scripts/review-submit.sh).
@@ -17,6 +22,11 @@ set -euo pipefail
 
 _REVIEW_SHARE_DIR="/usr/local/share/boxa"
 
+action="${1:-pin}"
+if [ "$action" != pin ] && [ "$action" != protect ]; then
+    echo "usage: boxa-git-protection [pin|protect]" >&2
+    exit 2
+fi
 if [ "$(id -u)" != 0 ]; then
     echo "boxa: Git protection: the pin needs the Container root phase." >&2
     exit 1
@@ -38,4 +48,4 @@ if [ ! -d "$REVIEW_PY_DIR/review" ]; then
 fi
 
 exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.gitlayout import main; sys.exit(main(sys.argv[2:]))' \
-    "$REVIEW_PY_DIR" pin "$project"
+    "$REVIEW_PY_DIR" "$action" "$project"

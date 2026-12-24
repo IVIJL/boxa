@@ -2,7 +2,7 @@
 
 > **Status: proposed, opt-in for a voluntary test Project.** This implements
 > layout L3 of [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md)
-> (issues 04, 12 and 13). Nothing is on by default. The launcher protects a
+> (issues 04, 12, 13 and 16). Nothing is on by default. The launcher protects a
 > Project only when the host review policy names it with a `git-store`
 > target, see [Turning it on for a Project](#turning-it-on-for-a-project).
 > No real Project is converted. A real boxa Container started this way has
@@ -56,7 +56,26 @@ command checks the whole view against the mount table and fails with the
 missing pieces, and with the content errors of the host check (an include or
 a refused key in a stored configuration, a protected file or link with a
 second name).
-`gitlayout verify PROJECT` repeats that check as any user.
+`gitlayout verify PROJECT` repeats that check as any user. A mount that a
+later mount on a parent directory covers does not count, although the mount
+table still lists it.
+
+**The MCP broker's view** gets the same protection. The broker and the
+service-isolated MCP servers run as `boxa-mcp` in their own mount namespace,
+where the Project is mounted a second time with an idmap
+([ADR 0014](adr/0014-container-mcp-broker-and-secret-isolation.md)). That
+mount covers the read-only store. Without further mounts a server could write
+the configuration, hooks, helpers and submodule pointers (measured, issue 16).
+So `mcp-broker-namespace` runs `boxa-git-protection protect` after the idmapped
+mount and before the broker starts: it makes the mounts of the table again
+from the same plan, pins the links and verifies the view. A server's write
+then fails with the same error as the agent's, and the work tree stays
+writable. When a mount, a pin or the verification fails, the broker does not
+start, no MCP server is available, and `docker logs` of the Container shows
+the reason. The agent's Container keeps running with its own protection.
+Where the filesystem has no idmap support, the broker keeps the view its
+namespace was copied with. That view has the launcher's mounts and pins, and
+it is verified the same way. A Project without the opt-in gets none of this.
 
 Plain host Git follows the links for reads and writes. `git config`,
 `git remote add`, `git push -u` and DWIM tracking on the host write into the
@@ -225,7 +244,9 @@ included) does this:
    (`review.launch.protection_mounts` decides them).
 3. The entrypoint root phase runs `boxa-git-protection`, before the MCP
    broker starts and before the drop to `node`. A failed pin or verification
-   stops the Container; the launcher shows the reason from its log.
+   stops the Container; the launcher shows the reason from its log. The MCP
+   broker's namespace then repeats the step for its own view; a failure there
+   stops only the broker.
 4. After the start the launcher runs the rebase check: on a terminal it
    prints the `!!! DANGER` block, without one (T3) it sends the danger
    notification. It never blocks the start. Then it runs
@@ -449,11 +470,10 @@ ran nothing with 2.47.3 and are not repeated.
   reads Project files on its own. The review shows the hook; the scan is a
   heuristic.
 - **Container root and other views** defeat any layout (issue 01: A29, A30).
-- **MCP servers.** The entrypoint starts the MCP broker in its own mount
-  namespace and binds the Project there again, without recursion and with an
-  idmap for `boxa-mcp`. By how bind mounts work, that view has none of the
-  layout mounts, so a server could write the Protected store. Found by
-  reading the entrypoint, not measured; open for the owner.
+- **MCP servers in a real Container.** The broker's protected view is tested
+  with the real scripts in an inner container (a checkout on tmpfs, a
+  stand-in broker program), not yet with the real broker, a real server and
+  ext4 on the host (`.scratch/tmp/handoffs/host-test-16.md`).
 - **The launcher on the host.** The launcher functions run in the tests with
   a recording `docker` and the real plan; the root-phase script, the image
   layout and a Job run in a real inner container of this Container's

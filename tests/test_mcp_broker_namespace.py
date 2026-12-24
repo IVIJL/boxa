@@ -196,6 +196,45 @@ class FallbackDecisionTests(unittest.TestCase):
         self.assertIn("WARNING", out.stderr)
         self.assertNotIn("REMOUNT_CALLED", out.stderr)
 
+    def _protected_run(self, marker: str, remount: int, protect: int):
+        body = (
+            self._EXEC_STUB
+            + "\n"
+            + f"remount_workspace_idmapped() {{ echo REMOUNT; return {remount}; }}\n"
+            + f"protect_workspace_git() {{ echo PROTECT; return {protect}; }}\n"
+            + "set -e\nmain"
+        )
+        return _run_harness(
+            body,
+            env={
+                "BOXA_PROJECT_HOST_PATH": self.workspace,
+                "BOXA_GIT_PROTECTION": marker,
+            },
+        )
+
+    def test_git_protection_only_on_the_launchers_marker(self):
+        # ADR 0040 issue 16: a Project without the opt-in runs nothing new.
+        for marker in ("", "0"):
+            out = self._protected_run(marker, remount=0, protect=1)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn("PROTECT", out.stdout)
+            self.assertIn("boxa-mcp-broker", out.stdout)
+
+    def test_git_protection_follows_the_remount_on_both_paths(self):
+        # After the remount, which would cover it, and before the launch.
+        for remount in (0, 1):
+            out = self._protected_run("1", remount=remount, protect=0)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            steps = [line.split()[0] for line in out.stdout.splitlines()]
+            self.assertEqual(steps, ["REMOUNT", "PROTECT", self._LAUNCH_SENTINEL])
+
+    def test_failed_git_protection_never_launches_the_broker(self):
+        for remount in (0, 1):
+            out = self._protected_run("1", remount=remount, protect=1)
+            self.assertEqual(out.returncode, 1)
+            self.assertNotIn("boxa-mcp-broker", out.stdout)
+            self.assertIn("the MCP broker does not start", out.stderr)
+
     def test_broker_env_matches_credential_drop(self):
         # The launch must carry the issue-15 clean boxa-mcp env: own HOME, npm
         # cache, gated profile mount and private secrets dir. Raw Docker daemon

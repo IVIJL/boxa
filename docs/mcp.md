@@ -73,9 +73,10 @@ starts the agent with no MCP servers and a warning rather than blocking it.
 ## Execution identity
 
 `service-isolated` is the default. The server runs as `boxa-mcp`, can read and
-write the Project, but cannot read the `node` user's private files or raw
-rootless Docker socket. Service-isolated servers currently share one UID and
-one credential trust domain.
+write the Project (except the Git inputs of a Project with the
+[Git protection](protected-git.md)), but cannot read the `node` user's private
+files or raw rootless Docker socket. Service-isolated servers currently share
+one UID and one credential trust domain.
 
 `agent-trusted` runs as the concrete Container user `node` after explicit host
 authorization for the stable catalog identity. It can use the agent user's

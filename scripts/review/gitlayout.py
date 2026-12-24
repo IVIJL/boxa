@@ -34,6 +34,10 @@ Container side:
     ``open_tree(OPEN_TREE_CLONE | AT_SYMLINK_NOFOLLOW)`` and ``move_mount``.
     Unlink and rename of a pinned link fail with ``EBUSY``. It then runs
     :func:`verify_view` and fails when anything is missing.
+  * :func:`protect` (root, in the MCP broker's own mount namespace) first
+    makes the mounts of the plan that the view lacks, then does the same.
+    The broker mounts the Project a second time with an idmap, which covers
+    every mount below it (issue 16).
   * :func:`verify_view` checks this process's mount table. A view without
     the mounts (a standalone Dev Container, another Container, a host-engine
     ``docker run``) is reported as unprotected; no protection is claimed
@@ -71,6 +75,7 @@ __all__ = [
     "check",
     "mount_plan",
     "pin",
+    "protect",
     "verify_view",
     "environment",
     "ENVIRONMENTS",
@@ -1054,14 +1059,26 @@ def docker_args(plan: dict) -> list:
 
 _SYS_OPEN_TREE = 428
 _SYS_MOVE_MOUNT = 429
+_SYS_MOUNT_SETATTR = 442
 _AT_FDCWD = -100
 _OPEN_TREE_CLONE = 0x1
 _OPEN_TREE_CLOEXEC = 0x80000
 _AT_SYMLINK_NOFOLLOW = 0x100
+_AT_EMPTY_PATH = 0x1000
 _MOVE_MOUNT_F_EMPTY_PATH = 0x4
+_MOUNT_ATTR_RDONLY = 0x1
 
 
-def _pin_link(path: str) -> None:
+class _MountAttr(ctypes.Structure):
+    _fields_ = [("attr_set", ctypes.c_uint64), ("attr_clr", ctypes.c_uint64),
+                ("propagation", ctypes.c_uint64), ("userns_fd", ctypes.c_uint64)]
+
+
+def _mount_onto_itself(path: str, readonly: bool = False) -> None:
+    """Make ``path`` a mount of its own, without the mounts below it. A link
+    is mounted itself, not its target. The new mount keeps the idmap and the
+    flags of the one it is cloned from, and is read-only before it is
+    attached."""
     libc = ctypes.CDLL(None, use_errno=True)
     raw = path.encode()
     fd = libc.syscall(_SYS_OPEN_TREE, _AT_FDCWD, raw,
@@ -1069,6 +1086,12 @@ def _pin_link(path: str) -> None:
     if fd < 0:
         raise OSError(ctypes.get_errno(), f"open_tree {path}: {os.strerror(ctypes.get_errno())}")
     try:
+        if readonly:
+            attr = _MountAttr(attr_set=_MOUNT_ATTR_RDONLY)
+            if libc.syscall(_SYS_MOUNT_SETATTR, fd, b"", _AT_EMPTY_PATH, ctypes.byref(attr),
+                            ctypes.sizeof(attr)) < 0:
+                raise OSError(ctypes.get_errno(),
+                              f"mount_setattr {path}: {os.strerror(ctypes.get_errno())}")
         if libc.syscall(_SYS_MOVE_MOUNT, fd, b"", _AT_FDCWD, raw, _MOVE_MOUNT_F_EMPTY_PATH) < 0:
             raise OSError(ctypes.get_errno(),
                           f"move_mount {path}: {os.strerror(ctypes.get_errno())}")
@@ -1089,14 +1112,30 @@ def _unescape_mountinfo(field: str) -> str:
 
 
 def _mounts(mountinfo: str = "/proc/self/mountinfo") -> dict:
-    """mount point -> read-only? (the last mount on a path wins)"""
-    out = {}
+    """mount point -> read-only?, for the mounts a path lookup reaches.
+
+    The table also lists mounts that a later mount on a parent directory
+    covers; a write does not meet them (issue 16). So each path is walked
+    from the root through the parent ids, as the kernel does."""
+    table, below = {}, {}
     with open(mountinfo, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             parts = line.split()
             if len(parts) < 6:
                 continue
-            out[_unescape_mountinfo(parts[4])] = "ro" in parts[5].split(",")
+            table[parts[0]] = (parts[1], _unescape_mountinfo(parts[4]),
+                               "ro" in parts[5].split(","))
+    for mid, (parent, point, _) in table.items():
+        below[(parent if parent in table and parent != mid else None, point)] = mid
+    out = {}
+    for point in {row[1] for row in table.values()}:
+        cur, prefix = None, "/"
+        for part in [""] + [p for p in point.split("/") if p]:
+            prefix = os.path.join(prefix, part)
+            while (cur, prefix) in below:
+                cur = below[(cur, prefix)]
+        if cur is not None and table[cur][1] == point:
+            out[point] = table[cur][2]
     return out
 
 
@@ -1152,8 +1191,21 @@ def pin(project: str, mountinfo: str = "/proc/self/mountinfo") -> list:
             continue
         if not os.path.islink(link):
             raise LayoutError(f"{link} is not a link; refusing to pin", code="broken")
-        _pin_link(link)
+        _mount_onto_itself(link)
     return verify_view(project, mountinfo)
+
+
+def protect(project: str) -> list:
+    """MCP broker's namespace, as root: mount what the plan names and this
+    view lacks, then pin and verify like the root phase. A view that already
+    has the mounts gets no new one."""
+    for b in mount_plan(project)["binds"]:
+        if b["path"] in _mounts():
+            continue
+        if os.path.islink(b["path"]):
+            raise LayoutError(f"{b['path']} is a link; refusing to mount it", code="broken")
+        _mount_onto_itself(b["path"], b["readonly"])
+    return pin(project)
 
 
 # --- environments -----------------------------------------------------------------------------
@@ -1226,14 +1278,16 @@ def describe(project: str, env_name: str) -> dict:
 # --- Container root-phase entry ---------------------------------------------------------------
 
 def main(argv: Optional[list] = None) -> int:
-    """``pin PROJECT`` (Container root phase) or ``verify PROJECT``."""
+    """``pin PROJECT`` (Container root phase), ``protect PROJECT`` (the MCP
+    broker's namespace) or ``verify PROJECT``."""
+    actions = {"pin": pin, "protect": protect, "verify": verify_view}
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 2 or argv[0] not in ("pin", "verify"):
-        print("usage: gitlayout (pin|verify) PROJECT", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in actions:
+        print("usage: gitlayout (pin|protect|verify) PROJECT", file=sys.stderr)
         return 2
     project = os.path.normpath(argv[1])
     try:
-        problems = pin(project) if argv[0] == "pin" else verify_view(project)
+        problems = actions[argv[0]](project)
     except (LayoutError, OSError) as exc:
         print(f"boxa: Git protection: {exc}", file=sys.stderr)
         return 1

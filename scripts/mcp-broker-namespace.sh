@@ -110,6 +110,16 @@ remount_workspace_idmapped() {
     "${cmd[@]}" 2>/dev/null
 }
 
+# Give this namespace's view of a protected Project the Git protection (ADR
+# 0040, issue 16). The idmapped remount above is a new mount on top of the
+# Project, so it covers the launcher's read-only Protected store and the pinned
+# links of the root phase. The same code makes them again here, from the same
+# plan, and verifies the view. In the fallback view, which still has the
+# inherited mounts, it adds nothing and only verifies.
+protect_workspace_git() {
+    /usr/local/bin/boxa-git-protection protect >/dev/null
+}
+
 main() {
     if [ -z "$WORKSPACE" ]; then
         # No project workspace (non-project invocation). Nothing to remap; the
@@ -131,6 +141,18 @@ main() {
         # world-readable 0644, so reads work; writes hit the host-UID boundary).
         # We do NOT chmod/chgrp the host as an alternative (host stays untouched).
         echo "boxa: NOTICE: workspace idmapped remount unavailable (non-idmap filesystem, e.g. a Windows-mounted project); MCP servers get READ-ONLY workspace access. Move the project to the WSL2-native (ext4) filesystem for read/write." >&2
+    fi
+
+    # Only the launcher's marker turns this on (the entrypoint's root phase uses
+    # the same one). Without it no mount and no process is added here. A
+    # failure ends this script, so no server ever gets an unprotected view of a
+    # protected Project. The agent's Container keeps running without a broker.
+    if [ "${BOXA_GIT_PROTECTION:-}" = 1 ]; then
+        if ! protect_workspace_git; then
+            echo "boxa: ERROR: The Git protection could not be set up in the MCP broker's view of this Project, so the MCP broker does not start and no MCP server is available." >&2
+            echo "boxa: On the host: boxa review git-layout check ${WORKSPACE:-<project>}" >&2
+            exit 1
+        fi
     fi
 
     # Drop to boxa-mcp and launch the always-on broker, INSIDE this mount

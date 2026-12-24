@@ -526,6 +526,33 @@ class Environments(unittest.TestCase):
         self.assertTrue(any("not pinned" in p for p in problems), problems)
         self.assertTrue(any("writable here" in p for p in problems), problems)
 
+    def test_a_covered_mount_does_not_count(self):
+        # Issue 16: the MCP broker mounts the Project again. The covered
+        # mounts stay in the table with the same paths.
+        fx = gs.GitFixture(submodule=False)
+        self.addCleanup(fx.cleanup)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_NOSYSTEM": "1"}):
+            gitlayout.convert(fx.project)
+            plan = gitlayout.mount_plan(fx.project)
+        rows = ["1 0 8:1 / / rw - ext4 /dev/sda rw", f"2 1 8:1 / {fx.project} rw - ext4 /dev/sda rw",
+                f"3 2 8:1 / {fx.gitdir} rw - ext4 /dev/sda rw",
+                f"4 3 8:1 / {fx.store} ro - ext4 /dev/sda rw"]
+        rows += [f"{i} 3 8:1 / {p} rw - ext4 /dev/sda rw" for i, p in enumerate(plan["pins"], 5)]
+        mountinfo = os.path.join(fx.tmp, "mountinfo")
+
+        def view(*more: str) -> dict:
+            with open(mountinfo, "w") as fh:
+                fh.write("\n".join(rows + list(more)) + "\n")
+            return gitlayout._mounts(mountinfo)
+
+        self.assertEqual(view(), {"/": False, fx.project: False, fx.gitdir: False, fx.store: True,
+                                  **{p: False for p in plan["pins"]}})
+        cover = f"90 2 8:1 / {fx.project} rw - ext4 /dev/sda rw"
+        self.assertEqual(view(cover), {"/": False, fx.project: False})
+        # A mount on top of a mount: the upper one decides.
+        self.assertFalse(view(f"90 4 8:1 / {fx.store} rw - ext4 /dev/sda rw")[fx.store])
+
+
 
 class RebaseState(Base):
     """Issue 12: the layout cannot protect rebase state, so the check names it.
