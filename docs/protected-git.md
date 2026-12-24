@@ -2,7 +2,7 @@
 
 > **Status: proposed, opt-in for a voluntary test Project.** This implements
 > layout L3 of [ADR 0040](adr/0040-protected-changes-in-a-shared-checkout.md)
-> (issues 04, 12, 13 and 16). Nothing is on by default. The launcher protects a
+> (issues 04, 12, 13, 16 and 17). Nothing is on by default. The launcher protects a
 > Project only when the host review policy names it with a `git-store`
 > target, see [Turning it on for a Project](#turning-it-on-for-a-project).
 > No real Project is converted. A real boxa Container started this way has
@@ -433,9 +433,14 @@ A signing request (R14) is not reported. It runs only the host's own
 signer, and `commit.gpgSign` writes it into every rebase, so a warning
 would fire on every rebase of a user who signs.
 
-What stays with you: before `git rebase --continue` or `--skip`, or
-`git cherry-pick --continue` or `--skip`, on the host, run the check or
-read the to-do (`git rebase --edit-todo`) and the strategy yourself.
+- With [the Git guard](#the-git-guard) installed, plain `git rebase` and
+  `git cherry-pick --continue` or `--skip` pause the Containers, show what
+  would run and ask first. The block, the notification and the start warning
+  say whether it is installed.
+
+What stays with you without the guard: before `git rebase --continue` or
+`--skip`, or `git cherry-pick --continue` or `--skip`, on the host, run the
+check or read the to-do (`git rebase --edit-todo`) and the strategy yourself.
 `git status` shows only the next two commands and no strategy.
 
 The notification can come too late or not at all. The server polls. A line
@@ -451,6 +456,155 @@ this was measured; Git passes the names after `--`, as to `git log`), and
 R8–R10 and R14 with host Git 2.43.0 (host test 15). R11–R13 and R15–R17
 ran nothing with 2.47.3 and are not repeated.
 
+## The Git guard
+
+`boxa review git-guard install` puts a small wrapper in front of the host's
+Git (issue 17). You keep typing plain `git`. It is a host measure against
+R1-R4 and R8-R10; the kernel protection above does not depend on it.
+
+```
+boxa review git-guard install    show what is installed, ask, one sudo
+boxa review git-guard status     installed, current, first in PATH?
+boxa review git-guard remove     ask, one sudo
+```
+
+It is the elective provisioning step `git-guard`
+([ADR 0017](adr/0017-shared-host-provisioning-registry-and-doctor.md)):
+`boxa doctor` reports it as missing while the policy protects a Project,
+`boxa doctor --fix git-guard` runs the same installation, and nothing changes
+without your "y". `boxa update` says when the installed copy is older than
+Boxa. After installing or removing it, run `hash -r` in open shells and
+restart editors: both remember where Git was.
+
+**What it does.** Every command but a few becomes `/usr/bin/git` in the same
+process. In a Project with a `git-store` target:
+
+| Command | What happens |
+| --- | --- |
+| `rebase` or `cherry-pick` with `--continue` or `--skip` | The Containers are paused, then the state is read. When it runs nothing, Git runs without a question. Otherwise every line and strategy is printed in full and you type `yes` on the terminal. Any other answer, no terminal, or a state that cannot be shown in full: nothing runs, exit code 1. |
+| Any other `git rebase` that starts one, `git pull` with an interactive rebase | The Containers are paused while Git runs, see [the table below](#a-rebase-that-is-still-running). No question. |
+| `git rebase --abort`, `--quit`, `--edit-todo`, and everything else | The real Git. |
+
+It resolves the spellings Git accepts: `-C`, `-c`, `--git-dir`, `GIT_DIR`,
+subdirectories, linked worktrees (also outside the Project), submodules,
+shortened options (`--cont`), aliases, also of aliases, `submodule foreach`
+and `help.autocorrect`. A shell alias (`!...`) that mentions `rebase`,
+`cherry-pick` or an alias that reaches one is treated as `--continue`,
+because its text cannot be decided.
+
+**The pause.** `docker pause` freezes every running Container that has a
+writable bind mount of the Project, of a part of it or of a directory above
+it: the agent, its Jobs, MCP servers and Inner containers. It happens before
+the state is read and lasts until Git ends, so nothing they write in between
+reaches Git. While you think about the question, or edit a commit message,
+they stand still:
+
+- A Job neither fails nor moves on. The clock does go on, so a timeout inside
+  the Container can expire on resume and a network peer can drop a connection.
+- `docker exec`, a shell and an editor attached to that Container hang or are
+  refused. If your commit message editor is a VS Code window attached to the
+  same Container, it cannot answer. Use one on the host.
+- A Container you paused yourself stays paused.
+- Ctrl-Z stops Git and leaves the Containers paused until `fg`.
+
+**Unpausing.** A separate process (the keeper) pauses and unpauses. It covers
+success, a conflict, "no", Ctrl-C, SIGTERM, SIGHUP and a crash or `SIGKILL`
+of the wrapper. When the wrapper is killed while its Git still runs, the
+keeper waits for that Git first. If both are killed at once (`wsl --shutdown`,
+the out-of-memory killer), nothing is left to unpause: the Container stays
+paused. The record in `~/.local/state/boxa/git-guard/` then lets the next
+guarded command take over and unpause it, `boxa doctor` names it, and
+`docker unpause <container>` works at any time.
+
+**When Docker does not answer** nothing can be paused and it is unknown
+whether a Container runs. The guard says so and asks; without a terminal it
+refuses. A pause that fails for a Container that does run always refuses.
+
+**What it trusts.** The wrapper, its Python modules and its configuration
+(path of the real Git, Docker command and endpoint, your home, the policy
+path) are root-owned files in `/usr/local/bin/git` and
+`/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` and
+`/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
+of the user. `PATH`, `HOME`, `DOCKER_HOST` and `BOXA_REVIEW_*` of the caller
+do not influence it; they reach the real Git only. Two inputs are yours and
+not root's: the review policy, and Docker's own configuration in `~/.docker`.
+No Container can write them: the launcher's writable host mounts are the
+Project, `~/.claude`, `~/.codex`, `~/.clipboard-images`, the Project's review
+outbox, its SSH agent socket directory and `/var/log/boxa/allow-for` (a test
+compares this list with `docker-run.sh`). The one exception is a Project that
+contains your `~/.config`; the guard refuses such a policy and `boxa doctor`
+reports it. The same holds for the sources: the installation refuses to run
+from a Boxa checkout that a Container can write, and root writes exactly the
+bytes that were read before the question.
+
+Which aliases exist is only known to Git, and it reads them from its
+configuration, which is protected in the Shared checkout.
+
+**Cost** (Git 2.47.3, this Container, `git status` in a small repository):
+1000 calls took 2.2-2.9 s with the real Git and 3.4-4.6 s through the wrapper,
+so 1.2-1.8 ms per call and no additional process. One spelling cannot be
+decided without a process: an alias or an external command (`git lfs`) inside
+a protected Project costs one `git config`, about 4 ms. `rebase`,
+`cherry-pick` and `pull` there start Python, about 70 ms. Outside a
+protected Project none of this happens.
+
+**What stays outside:**
+
+- A caller that runs the real Git by its full path (`/usr/bin/git`), and a
+  script or tool with its own Git. Programs that Git itself starts see Git's
+  own directory first in `PATH`.
+- A shell or editor whose `PATH` does not have `/usr/local/bin` before the
+  real Git, or an editor configured with another Git. `boxa doctor` checks
+  the `PATH` it was started with, nothing else.
+- A process or a loader setting (`LD_PRELOAD`) of an agent that runs on the
+  host itself. It has your rights, and only root is out of its reach.
+- Another user, and a policy opened to others: only your policy counts.
+- A Container that is started or unpaused by hand while Git runs, and one
+  that reaches the Project through a named volume instead of a bind mount.
+- Native Linux and macOS: no evidence, and the installation refuses there.
+- With `LC_ALL` set to a locale that is not installed, bash prints one
+  warning per call.
+
+### A rebase that is still running
+
+Git writes the to-do when a rebase starts and mostly works from memory. It
+reads the file again after the to-do editor, after a commit whose message
+was edited and after an `exec` line. `tests/running-rebase.sh` lets another
+process append an `exec` line while Git waits at such a point, or during a
+pick, or without a break for 60 picks. The rows are the same for Git 2.47.3
+and 2.39.5; host Git 2.43.0 is not measured yet.
+
+| Command | Write | When it is written |
+| --- | --- | --- |
+| `rebase` | ignored | during a pick |
+| `rebase --autostash` | ignored | during a pick |
+| `rebase --apply` | no-state | there is no to-do |
+| `rebase --rebase-merges` | ignored | during a pick |
+| `rebase -i, while the list is open` | picked-up | in the to-do editor, which then saves nothing |
+| `rebase -i, the editor saves its own list` | ignored | in the to-do editor, which then overwrites it |
+| `rebase -i, picks only, during a pick` | ignored | during a pick |
+| `rebase -i, reword` | picked-up | in the message editor |
+| `rebase -i, squash` | picked-up | in the message editor |
+| `rebase -i --autosquash, fixup` | ignored | during a pick |
+| `rebase -i --rebase-merges, merge -c` | picked-up | in the message editor |
+| `rebase --exec` | picked-up | while the command runs |
+| `rebase --exec --autostash` | picked-up | while the command runs |
+| `pull --rebase` | ignored | during a pick |
+| `pull --rebase --autostash` | ignored | during a pick |
+| `pull with pull.rebase=true` | ignored | during a pick |
+| `pull --rebase=interactive` | picked-up | in the to-do editor |
+| `cherry-pick A B` | ignored | during a pick |
+| `cherry-pick -e A B` | ignored | in the message editor |
+| `rebase, spinning` | ignored | without a break |
+| `rebase --autostash, spinning` | ignored | without a break |
+| `pull --rebase --autostash, spinning` | ignored | without a break |
+
+A strategy written into the state of a running command was never used. The
+guard therefore holds the Containers for every `git rebase` that starts one
+(telling the harmless forms apart would need Git's own option parsing) and for
+`git pull` with an interactive rebase, but not for a plain `git pull --rebase`.
+When such a pull stops on a conflict, `git rebase --continue` is guarded.
+
 ## Not covered, and no host evidence
 
 - **One host run, WSL2 only.** On 2026-12-22 the suite passed on the host
@@ -462,8 +616,14 @@ ran nothing with 2.47.3 and are not repeated.
 - **Linked worktrees and new submodules** stay unprotected until a host step
   pins them (issue 11). New nested repositories and gitlinks are not
   protected by the filesystem (issue 01: A19, S02).
-- **Rebase state.** Reported, not blocked. See
-  [Rebase state](#rebase-state-reported-not-blocked).
+- **Rebase state.** Reported, not blocked by the layout. See
+  [Rebase state](#rebase-state-reported-not-blocked). On the host, the
+  optional [Git guard](#the-git-guard) asks before a program runs.
+- **The Git guard on a host.** Tested in containers only. This Container's
+  engine has no cgroup freezer, so the tests stop the container's processes
+  with `SIGSTOP` instead of `docker pause`. A real `docker pause`, a real
+  `sudo`, Docker Desktop's own form of the mounts, host Git 2.43.0 and VS Code
+  are left to `.scratch/tmp/handoffs/host-test-17.md`.
 - **Content, not execution.** `objects/info/alternates`, `.gitmodules` URLs
   and every tracked file (issue 01: A23).
 - **Dependencies the scan cannot see.** A hook may call a host program that

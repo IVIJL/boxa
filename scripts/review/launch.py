@@ -33,7 +33,7 @@ import os
 import sys
 from typing import Optional
 
-from . import gitlayout, lifecycle
+from . import gitlayout, guardhost, lifecycle
 from .cli import _loud, _print_danger
 from .paths import LocationError, Paths, check_locations, default_paths
 from .platform import Platform, RealPlatform
@@ -157,6 +157,10 @@ def rebase_warning(project: str, platform: Platform, terminal: bool) -> int:
     print(f"boxa: DANGER: the {scope} state of {key} would run a program on this "
           f"machine. Do not continue the {scope} before: boxa review git-layout check {key}",
           file=sys.stderr)
+    print("boxa: The Git guard is installed: plain git shows them and asks first."
+          if guardhost.guarded() else
+          f"boxa: The Git guard is NOT installed, so plain git would run it without a question. "
+          f"Install it: {guardhost.REMEDY}", file=sys.stderr)
     if delivered is False:
         print("boxa: the danger notification was not delivered: no working desktop "
               "notification backend", file=sys.stderr)

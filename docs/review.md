@@ -30,6 +30,8 @@ boxa review channel PROJECT_PATH             create and print a Project's outbox
 boxa review check                            validate the policy and state location
 boxa review git-layout ACTION PROJECT_PATH   convert, check, revert or print the mounts
                                              of a Shared checkout's Git layout
+boxa review git-guard install|remove|status  the root-owned wrapper that asks before
+                                             `git rebase --continue` runs a program
 ```
 
 Inside a Container:
@@ -173,7 +175,9 @@ contains lines that run a program, or its rebase or cherry-pick state names
 a merge strategy that runs a program, because the Container can write that
 state and host Git runs them on `git rebase --continue` or
 `git cherry-pick --continue`. See
-[Rebase state](protected-git.md#rebase-state-reported-not-blocked).
+[Rebase state](protected-git.md#rebase-state-reported-not-blocked). The text
+also says whether plain `git` is guarded on this host, see
+[The Git guard](protected-git.md#the-git-guard).
 
 If no backend can deliver a notification, the server logs that and points to
 `boxa review list`.

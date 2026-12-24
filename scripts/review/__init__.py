@@ -28,4 +28,7 @@ Modules:
                    check, Container mounts, the root-phase pin, view check.
   * ``gitcheck`` — what an Approved version of a Git input may contain.
   * ``gitops``   — the named safe Git operation applied without review.
+  * ``guard``    — the slow path of the host's Git guard: pause, read the
+                   rebase state, ask, run Git (issue 17).
+  * ``guardhost`` — install, remove and check that guard.
 """

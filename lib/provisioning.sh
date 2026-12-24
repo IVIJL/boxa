@@ -62,6 +62,7 @@ BOXA_PROVISIONING_STEPS=(
     "keep-awake|scripts/ensure-keep-awake.sh|B"
     "agent-identity|scripts/ensure-agent-identity.sh|B"
     "ssh-gate|scripts/ensure-ssh-gate.sh|B"
+    "git-guard|scripts/ensure-git-guard.sh|B"
     "mcp-onboarding|scripts/ensure-mcp-onboarding.sh|B"
     "claude-token|-|B"
     "https|-|B"
@@ -199,6 +200,16 @@ boxa::provisioning_probe() {
                 "$ssh_gate_script" probe
             fi
             ;;
+        git-guard)
+            # Declined while the review policy protects no Project (ADR 0040):
+            # a bare fix must not install something nothing asks for.
+            local git_guard_script="$BOXA_DIR/scripts/ensure-git-guard.sh"
+            if [ ! -x "$git_guard_script" ]; then
+                printf 'missing'
+            else
+                "$git_guard_script" probe
+            fi
+            ;;
         *)
             printf 'missing'; return 2 ;;
     esac
@@ -259,6 +270,10 @@ boxa::repair_elective() {
             ;;
         ssh-gate)
             "$BOXA_DIR/scripts/ensure-ssh-gate.sh" enable
+            ;;
+        git-guard)
+            # Shows what it installs and asks before the one sudo.
+            "$BOXA_DIR/scripts/ensure-git-guard.sh" enable
             ;;
         claude-token)
             "$BOXA_DIR/docker-run.sh" claude-token

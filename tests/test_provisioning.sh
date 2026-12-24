@@ -95,6 +95,23 @@ case "${1:-}" in
 esac
 EOF
 chmod +x "$tmp/scripts/ensure-agent-identity.sh"
+cat > "$tmp/scripts/ensure-git-guard.sh" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    probe)
+        if [ -f "$BOXA_DIR/_git_guard_state" ]; then
+            cat "$BOXA_DIR/_git_guard_state"
+        else
+            printf 'declined\n'
+        fi
+        ;;
+    enable)
+        [ -f "$BOXA_DIR/_git_guard_refused" ] && exit 1
+        printf 'ok\n' > "$BOXA_DIR/_git_guard_state"
+        ;;
+esac
+EOF
+chmod +x "$tmp/scripts/ensure-git-guard.sh"
 
 # shellcheck source=../lib/provisioning.sh disable=SC1091
 source "$REPO_DIR/lib/provisioning.sh"
@@ -105,8 +122,8 @@ check "field id"       "allow-for-host-state" "$(boxa::provisioning_field "$entr
 check "field script"   "scripts/ensure-allow-for-host-state.sh" "$(boxa::provisioning_field "$entry" script)"
 check "field category" "A" "$(boxa::provisioning_field "$entry" category)"
 
-# --- Registry: 9 category-A + 7 category-B + 6 category-C steps ---------------
-check "registry size" "23" "${#BOXA_PROVISIONING_STEPS[@]}"
+# --- Registry: 9 category-A + 8 category-B + 6 category-C steps ---------------
+check "registry size" "24" "${#BOXA_PROVISIONING_STEPS[@]}"
 check "lab requires opt-in" "declined" "$(HOME="$tmp" boxa::provisioning_probe t3-lab)"
 check "web requires opt-in" "declined" "$(HOME="$tmp" XDG_STATE_HOME="$tmp/state" boxa::provisioning_probe t3-web)"
 mkdir -p "$tmp/state/boxa/t3"
@@ -203,6 +220,17 @@ check "fix agent-identity reuses enable" "agent-identity" \
     "${BOXA_PROVISIONING_REPAIRED[*]}"
 check "fix agent-identity reaches ok" "ok" \
     "$(boxa::provisioning_probe agent-identity)"
+check "git-guard is declined while nothing asks for it" "declined" \
+    "$(boxa::provisioning_probe git-guard)"
+printf 'missing\n' > "$tmp/_git_guard_state"
+touch "$tmp/_git_guard_refused"
+boxa::run_provisioning fix git-guard >/dev/null
+check "git-guard without consent is reported, not faked" "git-guard" \
+    "${BOXA_PROVISIONING_FAILED[*]}"
+rm "$tmp/_git_guard_refused"
+boxa::run_provisioning fix git-guard >/dev/null
+check "fix git-guard reuses enable" "git-guard" "${BOXA_PROVISIONING_REPAIRED[*]}"
+rm "$tmp/_git_guard_state"
 check "probe keep-awake missing" "missing" "$(boxa::provisioning_probe keep-awake)"
 printf 'declined\n' > "$tmp/_keep_awake_state"
 check "probe keep-awake declined" "declined" "$(boxa::provisioning_probe keep-awake)"
@@ -232,12 +260,21 @@ boxa::prereq_remedy() { :; }
 EOF
 mkdir -p "$tmp/doctor-home/.config/boxa/shared"
 unexpected_shared_name="unexpected.conf"
+mkdir -p "$doctor_cli_dir/scripts"
+cat > "$doctor_cli_dir/scripts/ensure-git-guard.sh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = doctor ] && echo "WARNING: plain git is not guarded"
+EOF
+chmod +x "$doctor_cli_dir/scripts/ensure-git-guard.sh"
 touch "$tmp/doctor-home/.config/boxa/shared/$unexpected_shared_name"
 doctor_output="$(HOME="$tmp/doctor-home" \
     bash "$doctor_cli_dir/docker-run.sh" doctor --fix ssh-gate 2>&1)"
 check "doctor repaired ssh-gate includes disable hint" \
     "yes" \
     "$([[ "$doctor_output" == *'  - ssh-gate    (disable: boxa ssh off --global)'* ]] \
+        && printf yes || printf no)"
+check "doctor shows what the Git guard reports" "yes" \
+    "$([[ "$doctor_output" == *'WARNING: plain git is not guarded'* ]] \
         && printf yes || printf no)"
 check "doctor warns about a file outside the shared-config manifest" \
     "yes" \
@@ -306,7 +343,7 @@ printf 'declined\n' > "$tmp/_ssh_gate_state"
 touch "$tmp/_mcp_done"
 boxa::run_provisioning fix >/dev/null
 check "bare fix preserves declined ssh-gate" "declined" "$(boxa::provisioning_probe ssh-gate)"
-check "bare fix preserves declined ssh-gate and opt-in T3 modes" "ssh-gate t3-lab t3-web" "${BOXA_PROVISIONING_DECLINED[*]}"
+check "bare fix preserves declined ssh-gate and opt-in steps" "ssh-gate git-guard t3-lab t3-web" "${BOXA_PROVISIONING_DECLINED[*]}"
 
 # A never-decided elective is still repaired by bare fix.
 rm "$tmp/_ssh_gate_state"

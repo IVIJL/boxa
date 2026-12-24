@@ -769,9 +769,11 @@ def _printable(text: str) -> str:
 def _program_lines(data: bytes) -> list:
     """To-do lines whose command makes Git run a shell line (``exec``, ``x``).
 
-    Git skips leading blanks and takes the first word as the command."""
+    Git skips leading blanks and takes the first word as the command. Only a
+    newline ends a line for Git: ``str.splitlines`` also splits at a form
+    feed or U+0085, which would hide the rest of the line Git runs."""
     found = []
-    for raw in data.decode("utf-8", "replace").splitlines():
+    for raw in data.decode("utf-8", "replace").split("\n"):
         words = raw.strip(" \t").split(None, 1)
         if words and words[0].lower() in ("exec", "x"):
             found.append(raw.strip())
@@ -800,16 +802,17 @@ def _strategy_finding(where: str, op: str, name: str) -> Optional[dict]:
     if len(name) > _SHOWN_CHARS:
         message = (f"{where}: {CONTINUE_COMMANDS[op]} would run a merge program whose name "
                    "is too long to show here; read the file yourself")
+        return {"where": where, "op": op, "lines": [name], "complete": False, "message": message}
     else:
         origin = ("a path below the top of the work tree, which the Container can write"
                   if "/" in name else "looked up in PATH")
         message = (f"{where}: {CONTINUE_COMMANDS[op]} would run the merge program "
                    f"{_printable('git-merge-' + name)} ({origin})")
-    return {"where": where, "op": op, "lines": [name], "message": message}
+    return {"where": where, "op": op, "lines": [name], "complete": True, "message": message}
 
 
 def _unknown(where: str, op: str, what: str) -> dict:
-    return {"where": where, "op": op, "lines": [], "message":
+    return {"where": where, "op": op, "lines": [], "complete": False, "message":
             f"{where} is not a plain file below a plain directory or is too large to read, "
             f"so {what} unknown"}
 
@@ -824,12 +827,19 @@ def rebase_findings(project: str) -> list:
     (issues 12 and 15): ``exec`` lines in ``rebase-merge/git-rebase-todo``,
     and a merge strategy in ``rebase-merge/strategy`` or ``sequencer/opts``
     that Git does not carry out itself. Each finding is ``{"where", "op",
-    "lines", "message"}``: ``op`` is the operation not to continue
-    (``rebase`` or ``cherry-pick``), ``lines`` holds the raw to-do lines or
-    strategy names, the message shows every one of them in full, one per
-    row, with control characters replaced."""
+    "lines", "complete", "message"}``: ``op`` is the operation not to
+    continue (``rebase`` or ``cherry-pick``), ``lines`` holds the raw to-do
+    lines or strategy names, the message shows every one of them in full,
+    one per row, with control characters replaced. ``complete`` is False
+    when the message does not show everything Git would run: a file that
+    cannot be read, or text past the bounds of the report."""
+    return gitdir_findings(_rebase_gitdirs(_gitdir(os.path.normpath(project))))
+
+
+def gitdir_findings(gitdirs: list) -> list:
+    """:func:`rebase_findings` for given ``(shown name, path)`` gitdirs."""
     findings = []
-    for shown, gitdir in _rebase_gitdirs(_gitdir(os.path.normpath(project))):
+    for shown, gitdir in gitdirs:
         where = f"{shown}/{REBASE_TODO}"
         try:
             data = fsops.read_regular(os.path.join(gitdir, REBASE_TODO), _TODO_LIMIT)
@@ -840,10 +850,11 @@ def rebase_findings(project: str) -> list:
         if lines:
             rows = [f"{where}: {len(lines)} program line(s):"]
             rows += [f"    {_printable(line)[:_SHOWN_CHARS]}" for line in lines[:_SHOWN_LINES]]
-            if len(lines) > _SHOWN_LINES or any(len(line) > _SHOWN_CHARS for line in lines):
+            cut = len(lines) > _SHOWN_LINES or any(len(line) > _SHOWN_CHARS for line in lines)
+            if cut:
                 rows.append(f"    {_INCOMPLETE}")
             findings.append({"where": where, "op": "rebase", "lines": lines,
-                             "message": "\n".join(rows)})
+                             "complete": not cut, "message": "\n".join(rows)})
         where = f"{shown}/{REBASE_STRATEGY}"
         try:
             data = fsops.read_regular(os.path.join(gitdir, REBASE_STRATEGY), _SHOWN_CHARS)
@@ -868,7 +879,8 @@ def rebase_findings(project: str) -> list:
             except (OSError, subprocess.SubprocessError):
                 entries = None
             if entries is None:
-                findings.append({"where": where, "op": "cherry-pick", "lines": [], "message":
+                findings.append({"where": where, "op": "cherry-pick", "lines": [],
+                                 "complete": False, "message":
                                  f"{where} cannot be read as Git configuration, so the merge "
                                  "program it names is unknown"})
             for key, value in entries or []:

@@ -36,6 +36,12 @@ The part of a **Shared checkout**'s Git directory that holds the host's
 Git inputs. A **Container** reads it and cannot change, rename or
 replace it or any directory above it.
 
+**Git guard**:
+The optional root-owned wrapper in front of the host's Git. In a protected
+**Project** it pauses the **Containers** and asks before rebase or
+cherry-pick state may run a program on the host.
+_Avoid_: Git protection (that is the **Protected store** and its mounts)
+
 **Shared skill**:
 A user skill or command available across the user's **Containers**.
 Its host version may differ until the user accepts a change.

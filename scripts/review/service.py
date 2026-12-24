@@ -17,7 +17,7 @@ import sys
 import time
 from typing import Callable, Optional
 
-from . import fsops, gitlayout, gitops
+from . import fsops, gitlayout, gitops, guardhost
 from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
 from .gitcheck import MemberError, check_member, member_mode, parse_member
@@ -69,9 +69,11 @@ def rebase_alert(key: str, findings: list) -> tuple:
     body = (f"Project {os.path.basename(key)}: the {scope} in progress has {count} line(s) "
             "or setting(s) that run a program on this machine. The Container can write them "
             "and Boxa cannot block it.\n"
-            f"Do not run {commands}. In a terminal on this machine "
-            f"run: boxa review git-layout check {key} - it lists them and how to "
-            f"remove them or abort the {scope}.")
+            + (f"The Git guard is installed: plain {commands} in a terminal shows them and asks "
+               "first. " if guardhost.guarded() else
+               f"Do not run {commands}: the Git guard is not installed. ")
+            + f"In a terminal on this machine run: boxa review git-layout check {key} - it lists "
+            f"them and how to remove them or abort the {scope}.")
     title = REBASE_ALERT_TITLE if scope == "rebase" else f"DANGER: do NOT continue the {scope} yet"
     return title, body
 

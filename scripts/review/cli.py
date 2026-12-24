@@ -18,6 +18,9 @@ Commands (all host-only; nothing here runs inside a Container):
   git-layout ACTION PROJECT_PATH   Protected store layout of a Shared checkout's
                                    Git directory (issue 04): convert, check,
                                    revert, or print the Container mounts.
+  git-guard ACTION                 The root-owned wrapper in front of this
+                                   machine's Git (issue 17): install, remove,
+                                   status.
 
 Nothing is created until one of these runs. State lives only under the
 review state directory and the inbox root (see :mod:`review.paths`).
@@ -35,7 +38,7 @@ import threading
 import time
 from typing import Optional
 
-from . import gitlayout, lifecycle
+from . import gitlayout, guardhost, lifecycle
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -248,6 +251,13 @@ def _print_danger(items: list) -> None:
     print("  A rebase you did not start:               git rebase --abort")
     print("  A cherry-pick you did not start:          git cherry-pick --abort")
     print("  `git rebase --abort` and `git cherry-pick --abort` run none of these programs.")
+    if guardhost.guarded():
+        print("The Git guard is installed: plain `git rebase --continue` or `--skip` (and the same "
+              "for\ncherry-pick) pauses the Container, shows the lines and asks before anything "
+              "runs.")
+    else:
+        print("The Git guard is NOT installed: plain `git rebase --continue` would run them without "
+              f"a question.\n  Install it:  {guardhost.REMEDY}")
     print(_loud(bar) + "\n")
 
 
@@ -330,8 +340,13 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
                                              "layout of a Shared checkout")
     p_gl.add_argument("action", choices=["convert", "check", "revert", "mounts"])
     p_gl.add_argument("project_path")
+    p_guard = sub.add_parser("git-guard", help="install, remove or check the root-owned wrapper "
+                                               "that guards `git rebase --continue`")
+    p_guard.add_argument("action", choices=["install", "remove", "status"])
     args = parser.parse_args(argv)
 
+    if args.cmd == "git-guard":
+        return guardhost.main([args.action])
     svc = ReviewService(default_paths(env))
     platform = platform or _default_platform()
     try:

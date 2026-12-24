@@ -5068,6 +5068,9 @@ if [ "$MODE" = "update" ]; then
     if [ "$(boxa::provisioning_probe t3-web)" = missing ]; then
         echo "Boxa T3 web needs a refresh. Run boxa doctor --fix t3-web."
     fi
+    if [ "$(boxa::provisioning_probe git-guard)" = missing ]; then
+        echo "The Git guard of protected Projects needs an install or refresh. Run boxa doctor --fix git-guard."
+    fi
     if [ "${#BOXA_PROVISIONING_FAILED[@]}" -gt 0 ]; then
         printf '\033[1;33m==> Some provisioning steps need attention: %s. Run "boxa doctor" for details.\033[0m\n' \
             "${BOXA_PROVISIONING_FAILED[*]}"
@@ -5367,6 +5370,11 @@ if [ "$MODE" = "doctor" ]; then
         elif printf '%s\n' "${BOXA_PROVISIONING_MISSING[@]}" | grep -qx keep-awake; then
             "$BOXA_DIR/scripts/ensure-keep-awake.sh" doctor 2>/dev/null || true
         fi
+        # What keeps plain `git` from being guarded (ADR 0040, issue 17);
+        # silent while no Project is protected and nothing is installed.
+        if [ -x "$BOXA_DIR/scripts/ensure-git-guard.sh" ]; then
+            "$BOXA_DIR/scripts/ensure-git-guard.sh" doctor || true
+        fi
     }
 
     if $DOCTOR_FIX; then
@@ -5489,6 +5497,10 @@ if [ "$MODE" = "uninstall" ]; then
     if [ -x "$BOXA_DIR/scripts/ensure-keep-awake.sh" ]; then
         "$BOXA_DIR/scripts/ensure-keep-awake.sh" teardown \
             --keep-connection --remove-state || true
+    fi
+    # The Git guard is a root-owned file outside Docker (ADR 0040, issue 17).
+    if [ -x "$BOXA_DIR/scripts/ensure-git-guard.sh" ]; then
+        "$BOXA_DIR/scripts/ensure-git-guard.sh" remove --if-installed || true
     fi
     sweep_host_connections
     exec "$BOXA_DIR/build.sh" --uninstall "$@"

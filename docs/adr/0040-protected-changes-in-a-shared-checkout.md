@@ -190,6 +190,11 @@ Owner decisions, 2026-12-22:
 - Rebase state gets its own issue before protection becomes the default.
   The agent can write `.git/rebase-merge/git-rebase-todo`, and a host
   `git rebase --continue` runs its `exec` lines. L3 does not cover it.
+- The host does not work from its own clone and the Shared checkout stays.
+  A root-owned wrapper in front of the host's Git (the **Git guard**, issue
+  17, elective, one consent) pauses the Containers and asks before
+  `--continue` or `--skip` of a rebase or cherry-pick runs a program. It is
+  not a boundary against an agent that runs on the host.
 
 Recommended, not decided:
 
