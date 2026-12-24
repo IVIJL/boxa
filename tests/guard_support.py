@@ -45,6 +45,12 @@ def real(*a, **kw):
 if os.path.exists(STATE + "/down"):
     print("Cannot connect to the Docker daemon at unix:///x. Is it running?", file=sys.stderr)
     sys.exit(1)
+if args[0] == "ps":
+    with open(STATE + "/env", "w") as fh:
+        json.dump({k: v for k, v in os.environ.items() if k.startswith("DOCKER") or k == "HOME"}, fh)
+if args[0] == "pause" and os.path.exists(STATE + "/raced"):
+    os.unlink(STATE + "/raced")  # someone else is faster than this pause
+    subprocess.run([sys.argv[0], *args], check=True)
 if args[0] in ("pause", "unpause"):
     shown = json.loads(real("inspect", args[1], capture_output=True).stdout)[0]
     cid, name, flag = shown["Id"], shown["Name"].lstrip("/"), STATE + "/paused-" + shown["Id"]
@@ -57,7 +63,7 @@ if args[0] in ("pause", "unpause"):
     if PASS:
         sys.exit(real(*args).returncode)
     if (args[0] == "pause") == os.path.exists(flag):
-        print("Error response from daemon: already in that state", file=sys.stderr)
+        print("Error response from daemon: Container " + cid + " is already in that state", file=sys.stderr)
         sys.exit(1)
     space = os.readlink("/proc/%d/ns/pid" % shown["State"]["Pid"])
     def members():
@@ -127,7 +133,7 @@ class GuardFixture(gs.GitFixture):
         self.state = os.path.join(self.home, ".local", "state", "boxa", "git-guard")
         self.install()
 
-    def install(self, real_git: str = REAL_GIT) -> None:
+    def install(self, real_git: str = REAL_GIT, docker_config: str = "") -> None:
         files = guardhost._sources()
         lib = guardhost.LAYOUT.lib.encode()
         assert files["git"].count(b"=" + lib) == 1
@@ -135,7 +141,7 @@ class GuardFixture(gs.GitFixture):
         files["config"] = "".join(f"{k}={v}\n" for k, v in (
             ("real_git", real_git), ("policy", self.paths.policy_path), ("home", self.home),
             ("uid", os.getuid()), ("docker", self.docker), ("docker_host", ""),
-            ("docker_context", ""), ("docker_config", ""), ("state_dir", self.state))).encode()
+            ("docker_context", ""), ("docker_config", docker_config), ("state_dir", self.state))).encode()
         doc = {"bin": self.layout.bin, "lib": self.layout.lib, "marker": guardhost.MARKER.decode(),
                "files": {k: base64.b64encode(v).decode() for k, v in files.items()}}
         subprocess.run([sys.executable, "-I", "-c", guardhost._ROOT_INSTALL],
@@ -159,6 +165,20 @@ class GuardFixture(gs.GitFixture):
     def terminal(self, *args: str, cwd: Optional[str] = None,
                  env: Optional[dict] = None) -> "Terminal":
         return Terminal([self.layout.bin, *args], cwd or self.project, env or self.env())
+
+    def second_project(self, name: str = "other") -> str:
+        """Another protected Shared checkout in the policy."""
+        path = os.path.join(self.tmp, name)
+        self.git("init", "-q", path, cwd=self.tmp)
+        self.git("commit", "-q", "--allow-empty", "-m", "other", cwd=path)
+        with open(self.paths.policy_path) as fh:
+            policy = json.load(fh)
+        target = dict(policy["projects"][0]["targets"][0],
+                      path=os.path.join(path, ".git", "boxa-protected"))
+        policy["projects"].append({"key": path, "targets": [target]})
+        with open(self.paths.policy_path, "w") as fh:
+            json.dump(policy, fh)
+        return path
 
     # --- state the agent plants ------------------------------------------------
 

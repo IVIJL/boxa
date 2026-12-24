@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import guard
-from .paths import default_paths, is_within
+from .paths import default_paths
 
 __all__ = ["Layout", "LAYOUT", "REMEDY", "container_roots", "guarded", "install", "main",
            "path_problems", "problems", "remove"]
@@ -69,6 +69,15 @@ def _sources() -> dict:
     return files
 
 
+def _docker_values(env: dict) -> dict:
+    """The caller's choice of engine. Recorded at installation; the guard
+    never reads these variables of the shell it is called from."""
+    folder = env.get("DOCKER_CONFIG", "")
+    return {"docker_host": env.get("DOCKER_HOST", ""),
+            "docker_context": env.get("DOCKER_CONTEXT", ""),
+            "docker_config": os.path.abspath(folder) if folder else ""}
+
+
 def _config_text(env: dict) -> bytes:
     paths = default_paths(env)
     values = {
@@ -76,9 +85,7 @@ def _config_text(env: dict) -> bytes:
         "uid": str(os.getuid()),
         # As found, not resolved: Docker Desktop repoints this link itself.
         "docker": shutil.which("docker", path="/usr/bin:/usr/local/bin:/bin") or "",
-        "docker_host": env.get("DOCKER_HOST", ""),
-        "docker_context": env.get("DOCKER_CONTEXT", ""),
-        "docker_config": env.get("DOCKER_CONFIG", ""),
+        **_docker_values(env),
         "state_dir": os.path.join(os.path.dirname(paths.state_dir), "git-guard"),
     }
     for key, value in values.items():
@@ -175,6 +182,11 @@ def problems(layout: Optional[Layout] = None, env: Optional[dict] = None) -> Sta
     if cfg.policy != paths.policy_path:
         status.outdated.append(f"the guard reads the policy {cfg.policy}, "
                                f"but yours is {paths.policy_path}")
+    for key, value in _docker_values(env).items():
+        if getattr(cfg, key) != value:
+            status.outdated.append(f"the guard pauses with {key.upper()}="
+                                   f"{getattr(cfg, key) or '(unset)'}, but this shell has "
+                                   f"{value or '(unset)'}")
     return status
 
 
@@ -187,28 +199,14 @@ def guarded(layout: Optional[Layout] = None) -> bool:
     return status.installed and not status.broken
 
 
-# Host directories below $HOME that docker-run.sh mounts writable into every
-# Container (`-v` without `:ro`); a test compares this with the script.
-WRITABLE_HOME_MOUNTS = (".claude", ".codex", ".clipboard-images", ".config/boxa/ssh-agents")
-WRITABLE_MOUNTS = ("/var/log/boxa/allow-for",)
-
-
 def container_roots(env: Optional[dict] = None, cfg: Optional[guard.Config] = None) -> list:
     """Host paths a Container can write: the launcher's own mounts, every
     known Project, and what the running Containers really have."""
     env = dict(os.environ if env is None else env)
     paths = default_paths(env)
-    roots = [os.path.join(paths.home, d) for d in WRITABLE_HOME_MOUNTS]
-    roots += list(WRITABLE_MOUNTS) + [paths.inbox_root]
     config_home = env.get("XDG_CONFIG_HOME") or os.path.join(paths.home, ".config")
-    for path, pick in ((os.path.join(config_home, "boxa", "projects.json"),
-                        lambda d: list(d["projects"])),
-                       (paths.policy_path, lambda d: [p["key"] for p in d["projects"]])):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                roots += [p for p in pick(json.load(fh)) if isinstance(p, str)]
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+    roots = guard.known_roots(paths.home, paths.policy_path, paths.inbox_root,
+                              os.path.join(config_home, "boxa", "projects.json"))
     if cfg is not None:
         try:
             for info in guard.running_containers(cfg):
@@ -216,15 +214,6 @@ def container_roots(env: Optional[dict] = None, cfg: Optional[guard.Config] = No
         except guard.GuardError:
             pass
     return sorted({r for r in roots if r and r != "/"})
-
-
-def _reachable(path: str, roots: list) -> str:
-    """The Container-writable root that ``path`` lies in; "" when none."""
-    for root in roots:
-        lexical = os.path.normpath(path)
-        if is_within(path, root) or lexical == root or lexical.startswith(root + "/"):
-            return root
-    return ""
 
 
 def path_problems(layout: Layout, search: str, roots: list) -> list:
@@ -239,7 +228,7 @@ def path_problems(layout: Layout, search: str, roots: list) -> list:
             out.append(f"PATH has the relative entry {shown} before {layout.bin}: any directory "
                        "you enter can bring its own git")
             continue
-        root = _reachable(entry, roots)
+        root = guard.reachable(entry, roots)
         if root:
             out.append(f"PATH has {entry} before {layout.bin}, and a Container can write it "
                        f"(through {root}): it could put its own git there")
@@ -391,8 +380,8 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
     roots = container_roots(env, cfg)
     for what, path in (("the Boxa source", _SCRIPTS_DIR), ("the review policy", cfg.policy),
                        ("the guard's state directory", cfg.state_dir),
-                       ("the docker command", cfg.docker)):
-        root = _reachable(path, roots)
+                       ("the docker command", cfg.docker), *guard.docker_inputs(cfg)):
+        root = guard.reachable(path, roots)
         if root:
             blockers.append(f"{what} {path} lies in {root}, which a Container can write")
     if blockers:
@@ -491,10 +480,10 @@ def report(layout: Optional[Layout] = None, env: Optional[dict] = None) -> list:
     if status.installed:
         out += path_problems(layout, env.get("PATH", ""), roots)
     if cfg is not None:
-        root = _reachable(cfg.policy, roots)
-        if root:
-            out.append(f"the review policy {cfg.policy} lies in {root}, which a Container can "
-                       "write")
+        for what, path in [("the review policy", cfg.policy), *guard.docker_inputs(cfg)]:
+            root = guard.reachable(path, roots)
+            if root:
+                out.append(f"{what} {path} lies in {root}, which a Container can write")
         out += [f"{name} is still paused by a guarded Git command that was killed. Unpause it: "
                 f"docker unpause {name}" for name in guard.orphans(cfg)]
     return out

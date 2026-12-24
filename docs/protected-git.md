@@ -490,7 +490,13 @@ subdirectories, linked worktrees (also outside the Project), submodules,
 shortened options (`--cont`), aliases, also of aliases, `submodule foreach`
 and `help.autocorrect`. A shell alias (`!...`) that mentions `rebase`,
 `cherry-pick` or an alias that reaches one is treated as `--continue`,
-because its text cannot be decided.
+because its text cannot be decided. It can also go to another directory, so
+in a protected Project such an alias, and `submodule foreach`, pauses the
+Containers of **every** protected Project and reads the state of all of them.
+
+For `git pull` the last `--rebase` or `--no-rebase` on the command line
+decides, then the configuration. An interactive `branch.<name>.rebase` counts
+for every branch, because the Container can change `HEAD`.
 
 **The pause.** `docker pause` freezes every running Container that has a
 writable bind mount of the Project, of a part of it or of a directory above
@@ -504,7 +510,9 @@ they stand still:
 - `docker exec`, a shell and an editor attached to that Container hang or are
   refused. If your commit message editor is a VS Code window attached to the
   same Container, it cannot answer. Use one on the host.
-- A Container you paused yourself stays paused.
+- A Container you paused yourself stays paused, also when you do it in the
+  same moment: when the engine refuses the guard's own pause, the pause is not
+  the guard's. The guard says which Containers stay paused.
 - Ctrl-Z stops Git and leaves the Containers paused until `fg`.
 
 **Unpausing.** A separate process (the keeper) pauses and unpauses. It covers
@@ -514,7 +522,11 @@ keeper waits for that Git first. If both are killed at once (`wsl --shutdown`,
 the out-of-memory killer), nothing is left to unpause: the Container stays
 paused. The record in `~/.local/state/boxa/git-guard/` then lets the next
 guarded command take over and unpause it, `boxa doctor` names it, and
-`docker unpause <container>` works at any time.
+`docker unpause <container>` works at any time. The record is written just
+before the pause, so a kill in between cannot leave a paused Container without
+one. The price: a pause of your own, made after both were killed and before
+`boxa doctor` or a guarded command dropped the record (doctor does so after a
+minute), is taken for the guard's and released.
 
 **When Docker does not answer** nothing can be paused and it is unknown
 whether a Container runs. The guard says so and asks; without a terminal it
@@ -525,15 +537,19 @@ refuses. A pause that fails for a Container that does run always refuses.
 path) are root-owned files in `/usr/local/bin/git` and
 `/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` and
 `/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
-of the user. `PATH`, `HOME`, `DOCKER_HOST` and `BOXA_REVIEW_*` of the caller
-do not influence it; they reach the real Git only. Two inputs are yours and
-not root's: the review policy, and Docker's own configuration in `~/.docker`.
+of the user. `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and
+`BOXA_REVIEW_*` of the caller do not influence it; they reach the real Git
+only. The three Docker variables are recorded when you install, and
+`boxa doctor` says when your shell has others. Two inputs are yours and
+not root's: the review policy, and Docker's own configuration in `~/.docker`
+or the recorded `DOCKER_CONFIG`.
 No Container can write them: the launcher's writable host mounts are the
 Project, `~/.claude`, `~/.codex`, `~/.clipboard-images`, the Project's review
 outbox, its SSH agent socket directory and `/var/log/boxa/allow-for` (a test
-compares this list with `docker-run.sh`). The one exception is a Project that
-contains your `~/.config`; the guard refuses such a policy and `boxa doctor`
-reports it. The same holds for the sources: the installation refuses to run
+compares this list with `docker-run.sh`). The exception is a Project that
+contains one of them, or a link on the way to one, or the socket of the
+Docker engine. The installation and every guarded command refuse then, and
+`boxa doctor` reports it. The same holds for the sources: the installation refuses to run
 from a Boxa checkout that a Container can write, and root writes exactly the
 bytes that were read before the question.
 
@@ -556,6 +572,15 @@ protected Project none of this happens.
 - A shell or editor whose `PATH` does not have `/usr/local/bin` before the
   real Git, or an editor configured with another Git. `boxa doctor` checks
   the `PATH` it was started with, nothing else.
+- A shell alias or `submodule foreach` that you start **outside** every
+  protected Project and that goes into one (`!cd ~/app && git rebase
+  --continue`). To see it, the guard would have to ask Git for its aliases in
+  every directory on this host. Git runs the `git` in such a text through its
+  own directory, so the guard does not see that either.
+- Inside a protected Project, a shell alias that reaches a rebase through a
+  script or through an alias that only the other repository defines, and one
+  that goes into a repository nested in a Project: the Containers are paused,
+  but that repository's state is not read.
 - A process or a loader setting (`LD_PRELOAD`) of an agent that runs on the
   host itself. It has your rights, and only root is out of its reach.
 - Another user, and a policy opened to others: only your policy counts.

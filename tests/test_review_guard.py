@@ -261,6 +261,35 @@ class Spellings(Base):
                 self.assertTrue(self.fx.fired("planted"), "this spelling tests nothing")
                 self.fx.clear_markers()
 
+    def test_a_shell_command_that_goes_to_another_protected_project_is_refused(self):
+        fx, other = self.fx, self.fx.second_project()
+        env = fx.env(OTHER=other)
+        for args in (("-c", "alias.z=!git -C ../other rebase --continue", "z"),
+                     ("-c", "alias.z=!cd ../other && git rebase --continue", "z"),
+                     ("-c", 'alias.z=!git -C "$OTHER" rebase --skip', "z"),
+                     ("-c", 'alias.z=!git -C "$OTHER"', "z", "rebase", "--continue"),
+                     ("submodule", "foreach", 'git -C "$OTHER" rebase --continue')):
+            with self.subTest(args):
+                fx.plant(os.path.join(other, ".git"))
+                proc = fx.guard(*args, env=env)
+                self.assertFalse(fx.fired("planted"), "the line ran")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f"{other}/.git/rebase-merge/git-rebase-todo: 1 program line",
+                              proc.stderr)
+                subprocess.run([gd.REAL_GIT, *args], cwd=fx.project, env=env, timeout=60,
+                               stdin=subprocess.DEVNULL, capture_output=True)
+                self.assertTrue(fx.fired("planted"), "this spelling tests nothing")
+                fx.clear_markers()
+        # Any other command stays with its own Project, and one that is gone
+        # does not stop a shell alias.
+        fx.plant(os.path.join(other, ".git"))
+        fx.plant(line="noop\n")
+        self.assertNotIn("REFUSED", fx.guard("rebase", "--continue").stderr)
+        os.rename(other, other + ".gone")
+        fx.plant(line="noop\n")
+        proc = fx.guard("sh")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_a_command_git_corrects_by_itself_is_refused(self):
         # Git corrects only on a terminal, and only a clear winner.
         args = ("-c", "help.autocorrect=-1", "rebasee", "--continue")
@@ -327,6 +356,32 @@ class Classify(unittest.TestCase):
         for key in ("pull.rebase", "branch.main.rebase"):
             self.assertEqual(self.kind("pull", set_a=(key, "interactive")), "hold")
             self.assertEqual(self.kind("pull", set_a=(key, "true")), "pass")
+
+    def test_the_last_rebase_option_of_pull_decides(self):
+        """Every row was measured with Git 2.47.3."""
+        i = {"set_a": ("pull.rebase", "interactive")}
+        for text in ("pull --no-rebase", "pull --no-reb", "pull --rebase", "pull -r",
+                     "pull --rebase=false", "pull --rebase=merges", "pull origin main --no-rebase",
+                     "pull --rebase=interactive --no-rebase", "pull -ri --no-rebase",
+                     "pull --rebase=i --log --no-rebase",
+                     "pull --rebase=i --recurse-submodules --no-rebase"):
+            self.assertEqual(self.kind(text, **i), "pass", text)
+        for text in ("pull", "pull --no-rebase --rebase=interactive", "pull --no-rebase -vri",
+                     "pull --no-rebase origin main --reb=i", "pull --rebase=i -s --no-rebase",
+                     "pull --rebase=i -X --no-rebase", "pull --rebase=i -o --no-rebase",
+                     "pull --rebase=i --strategy-opt --no-rebase", "pull --rebase=i -XnoRr",
+                     "pull --rebase=i -- --no-rebase", "pull -vX --no-rebase"):
+            self.assertEqual(self.kind(text, **i), "hold", text)
+        off = ("pull.rebase", "false")
+        self.assertEqual(self.kind("pull", set_a=i["set_a"], set_b=off), "pass")
+        self.assertEqual(self.kind("pull", set_a=off, set_b=i["set_a"]), "hold")
+        self.assertEqual(self.kind("pull", set_a=off, set_b=("branch.x.rebase", "i")), "hold")
+
+    def test_a_shell_command_with_pull_counts_any_interactive_option(self):
+        for text in ("!git pull --rebase=i; git pull --no-rebase", "!git pull '--rebase=i'",
+                     "!git pull -ri", '!git pull --rebase="interactive"'):
+            self.assertEqual(self.kind("a", a=text), "continue", text)
+        self.assertEqual(self.kind("a", a="!git pull --no-rebase --prune"), "pass")
 
     def test_aliases(self):
         self.assertEqual(self.kind("a", a="b", b="a"), "pass")
@@ -463,6 +518,37 @@ class Question(Base):
         self.assertTrue(os.path.exists(os.path.join(self.fx.gitdir, "rebase-merge")))
         code, text = self.ask(answer="yes\n")
         self.assertEqual(code, 0, text)
+
+
+    def test_a_pull_that_merges_needs_no_docker(self):
+        self.fx.switch("down")
+        proc = self.fx.guard("-c", "pull.rebase=interactive", "pull", "--no-rebase", "origin",
+                             "main")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.fx.guard("pull", "--no-rebase", "--rebase=interactive", "origin", "main")
+        self.assertIn("Docker does not answer", proc.stderr)
+
+    def test_a_docker_configuration_a_container_can_write_refuses(self):
+        inside = os.path.join(self.fx.project, ".docker")
+        os.mkdir(inside)
+        self.fx.plant(line="noop\n")
+        self.fx.install(docker_config=inside)
+        proc = self.fx.guard("rebase", "--continue")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f"Docker's configuration {inside} lies in {self.fx.project}", proc.stderr)
+        self.fx.install()
+        os.symlink(inside, os.path.join(self.fx.home, ".docker"))
+        self.assertIn("Docker's configuration", self.fx.guard("rebase", "--continue").stderr)
+        self.assertEqual(self.fx.calls(), [])
+        self.assertTrue(os.path.exists(os.path.join(self.fx.gitdir, "rebase-merge")))
+
+    def test_the_callers_docker_variables_are_not_used(self):
+        self.fx.plant(line="noop\n")
+        proc = self.fx.guard("rebase", "--continue", env=self.fx.env(
+            DOCKER_CONFIG=self.fx.project, DOCKER_CONTEXT="evil", DOCKER_HOST="unix:///evil"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(self.fx.engine, "env")) as fh:
+            self.assertEqual(json.load(fh), {"HOME": self.fx.home})
 
 
 class RunningRebase(unittest.TestCase):
@@ -696,6 +782,47 @@ class Pause(Base):
         self.assertEqual(term.finish(), 0, term.text)
         self.assertTrue(self.fx.paused(self.name))
         self.assertEqual(self.fx.pauses(self.name), ["pause"])
+
+    def test_a_container_someone_pauses_at_the_same_moment_stays_paused(self):
+        self.fx.switch("raced")
+        self.fx.plant(line="noop\n")
+        proc = self.fx.guard("rebase", "--continue")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fx.engine, "raced")))
+        self.assertTrue(self.fx.paused(self.name))
+        self.assertNotIn("unpause", self.fx.pauses(self.name))
+        self.assertIn(f"stays paused: {self.name}", proc.stderr)
+        # Nor does the next command take it for one a dead guard left.
+        self.fx.plant(line="noop\n")
+        self.fx.guard("rebase", "--continue")
+        self.assertTrue(self.fx.paused(self.name))
+
+    def test_doctor_forgets_an_old_record_of_a_container_unpaused_by_hand(self):
+        cid = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", self.name], text=True,
+                             capture_output=True, check=True).stdout.strip()
+        os.makedirs(self.fx.state, mode=0o700)
+        record = os.path.join(self.fx.state, cid)
+        cfg = guard.read_config(os.path.join(self.fx.layout.lib, "config"))
+        for age, size in ((0, 4), (3600, 0)):
+            with open(record, "w") as fh:
+                fh.write("mark")
+            os.utime(record, (time.time() - age,) * 2)
+            self.assertEqual(guard.orphans(cfg), [])
+            self.assertEqual(os.path.getsize(record), size)
+
+    def test_a_shell_alias_pauses_the_containers_of_every_protected_project(self):
+        other = self.fx.second_project()
+        second = self.container(["-v", f"{other}:{other}"])
+        self.fx.plant(os.path.join(other, ".git"))
+        term = self.fx.terminal("-c", "alias.resume=!git -C ../other rebase --continue", "resume")
+        term.expect("runs nothing: ")
+        self.assertTrue(self.fx.paused(second.name))
+        self.assertTrue(self.fx.paused(self.name))
+        term.send("no\n")
+        term.finish()
+        self.assertFalse(self.fx.fired("planted"))
+        self.assert_released(second.name)
+        self.assert_released()
 
     def test_every_container_that_can_write_the_project_and_no_other(self):
         fx, p = self.fx, self.fx.project

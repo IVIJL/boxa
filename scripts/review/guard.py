@@ -34,6 +34,7 @@ from __future__ import annotations
 import difflib
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -117,7 +118,14 @@ _ONE_WORD = frozenset((
     "--no-literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"))
 _GUARDED = ("rebase", "cherry-pick", "pull")
 _WORD_RE = re.compile(r"[A-Za-z0-9_-]+")
-_PULL_INTERACTIVE_RE = re.compile(r"^(--reb[a-z]*=|-[a-zA-Z]*r=?)i")
+# `git pull` options whose value may be the next word; `--no-rebase` there is
+# that value. Git accepts long options shortened.
+_PULL_VALUES = ("--strategy", "--strategy-option", "--upload-pack", "--depth", "--deepen",
+                "--shallow-since", "--shallow-exclude", "--refmap", "--server-option",
+                "--negotiation-tip", "--cleanup")
+_INTERACTIVE = ("i", "interactive")
+# In the text of a shell command the order is not known, so any mention counts.
+_PULL_MENTION_RE = re.compile(r"""--reb[a-z]*=["']?i|(?<!\S)["']?-[a-zA-Z0-9]*r["']?i""")
 
 
 def split_globals(args: list) -> tuple:
@@ -143,6 +151,40 @@ def _resumes(args: list) -> bool:
                for a in args)
 
 
+def _pull_option(args: list) -> Optional[str]:
+    """The value of the last rebase option of ``git pull``, which overrides
+    every setting: ``false`` for ``--no-rebase``; None without such an option."""
+    value, i = None, 0
+    while i < len(args) and args[i] != "--":
+        arg = args[i]
+        i += 1
+        name, sep, given = arg.partition("=")
+        if arg.startswith("--"):
+            if len(name) >= 5 and "--rebase".startswith(name):
+                value = given if sep else "true"
+            elif len(name) >= 8 and "--no-rebase".startswith(name):
+                value = "false"
+            elif not sep and len(name) > 3 and any(o.startswith(name) for o in _PULL_VALUES):
+                i += 1
+        elif arg.startswith("-"):
+            for at, letter in enumerate(arg[1:], 2):
+                if letter == "r":
+                    value = arg[at:] or "true"
+                elif letter in "sXo" and at == len(arg):
+                    i += 1
+                if letter in "rsXojS":
+                    break  # the rest of the word is its value
+    return value
+
+
+def _pull_setting(settings: list) -> bool:
+    """May the configuration ask for an interactive rebase? A branch's own
+    setting counts for every branch: the Container can change HEAD."""
+    last = {key: value.strip().lower() for key, value in settings
+            if key == "pull.rebase" or (key.startswith("branch.") and key.endswith(".rebase"))}
+    return any(value in _INTERACTIVE for value in last.values())
+
+
 def _command_kind(cmd: str, args: list, settings: list) -> str:
     if cmd == "cherry-pick":
         return CONTINUE if _resumes(args) else PASS
@@ -152,9 +194,8 @@ def _command_kind(cmd: str, args: list, settings: list) -> str:
         ends = ("--abort", "--quit", "--edit-todo", "--show-current-patch", "-h", "--help")
         return PASS if any(a in ends for a in args) else HOLD
     # pull: only an interactive rebase reads the to-do again.
-    interactive = any(_PULL_INTERACTIVE_RE.match(a) for a in args) or any(
-        value.strip().lower() in ("i", "interactive") for key, value in settings
-        if key == "pull.rebase" or (key.startswith("branch.") and key.endswith(".rebase")))
+    option = _pull_option(args)
+    interactive = _pull_setting(settings) if option is None else option in _INTERACTIVE
     return HOLD if interactive else PASS
 
 
@@ -169,8 +210,9 @@ def _alias(settings: list, name: str) -> Optional[str]:
 
 def classify(args: list, settings) -> tuple:
     """``(kind, where)`` of a command line. ``where`` is ``repo`` when only
-    the repository Git would use counts, ``project`` when a shell alias (or
-    ``submodule foreach``) may change to another one of the Project.
+    the repository Git would use counts, ``any`` when a shell command (an
+    alias or ``submodule foreach``) may change to any other one: into another
+    protected Project too, so every one of them counts.
 
     ``settings``: a function returning ``[(key, value)]`` of the aliases and
     the few settings that matter, called at most once."""
@@ -189,12 +231,12 @@ def classify(args: list, settings) -> tuple:
         # the cost is a pause and, only when state exists, a question.
         for word in _WORD_RE.findall(text):
             if word in ("rebase", "cherry-pick"):
-                return CONTINUE, "project"
-            if word == "pull" and _command_kind("pull", text.split(), config()) != PASS:
-                return CONTINUE, "project"
+                return CONTINUE, "any"
+            if word == "pull" and (_PULL_MENTION_RE.search(text) or _pull_setting(config())):
+                return CONTINUE, "any"
             if word.lower() not in seen and _alias(config(), word) is not None:
                 if expand(word, [], seen)[0] != PASS:
-                    return CONTINUE, "project"
+                    return CONTINUE, "any"
         return PASS, "repo"
 
     def expand(cmd: str, rest: list, seen: frozenset) -> tuple:
@@ -279,6 +321,104 @@ def locate(cfg: Config, args: list, env: dict) -> Place:
         return Place(cwd, None, None,
                      proc.stderr.decode("utf-8", "replace").strip() or "unexpected path")
     return Place(cwd, os.path.realpath(lines[0]), os.path.realpath(lines[1]))
+
+
+# Host directories below $HOME that docker-run.sh mounts writable into every
+# Container (`-v` without `:ro`); a test compares this with the script.
+WRITABLE_HOME_MOUNTS = (".claude", ".codex", ".clipboard-images", ".config/boxa/ssh-agents")
+WRITABLE_MOUNTS = ("/var/log/boxa/allow-for",)
+
+
+def known_roots(home: str, policy: str, inbox_root: str, projects_file: str) -> list:
+    """Host paths a Container can write, as far as files tell: the launcher's
+    own mounts and every Project of Boxa or of the policy."""
+    roots = [os.path.join(home, d) for d in WRITABLE_HOME_MOUNTS]
+    roots += list(WRITABLE_MOUNTS) + [inbox_root]
+    for path, pick in ((projects_file, lambda d: list(d["projects"])),
+                       (policy, lambda d: [p["key"] for p in d["projects"]])):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                roots += [p for p in pick(json.load(fh)) if isinstance(p, str)]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return sorted({r for r in roots if r and r != "/"})
+
+
+def _hops(path: str) -> list:
+    """Every name that opening ``path`` goes through, links included."""
+    rest = [p for p in path.split("/") if p]
+    seen, at, links = [], "", 0
+    while rest:
+        part = rest.pop(0)
+        if part in (".", ".."):
+            at = os.path.dirname(at).rstrip("/") if part == ".." else at
+            continue
+        here = f"{at}/{part}"
+        seen.append(here)
+        try:
+            target = os.readlink(here) if links < 40 else ""
+        except OSError:
+            target = ""
+        if target:
+            links += 1
+            rest = [p for p in target.split("/") if p] + rest
+            at = "" if target.startswith("/") else at
+        else:
+            at = here
+    return seen
+
+
+def reachable(path: str, roots: list) -> str:
+    """The Container-writable root through which ``path`` leads; "" when none."""
+    hops = _hops(path)
+    for root in roots:
+        if any(_within(hop, r) for hop in hops for r in (root, os.path.realpath(root))):
+            return root
+    return ""
+
+
+def docker_inputs(cfg: Config) -> list:
+    """What decides which engine the guard asks: Docker's configuration
+    directory with its contexts, and the socket the engine answers on."""
+    base = cfg.docker_config or os.path.join(cfg.home, ".docker")
+    contexts = os.path.join(base, "contexts")
+    paths = [base]
+    try:
+        paths += [os.path.join(base, n) for n in os.listdir(base)]
+    except OSError:
+        pass
+    for top, dirs, names in os.walk(contexts):
+        paths += [os.path.join(top, n) for n in dirs + names]
+    endpoint = cfg.docker_host
+    try:  # the CLI's own order: DOCKER_HOST, DOCKER_CONTEXT, `docker context use`
+        name = cfg.docker_context
+        if not endpoint and not name:
+            with open(os.path.join(base, "config.json"), encoding="utf-8") as fh:
+                name = json.load(fh).get("currentContext") or ""
+        if not endpoint and name:
+            meta = os.path.join(contexts, "meta", hashlib.sha256(name.encode()).hexdigest(),
+                                "meta.json")
+            with open(meta, encoding="utf-8") as fh:
+                endpoint = json.load(fh)["Endpoints"]["docker"]["Host"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # without a usable context Docker itself fails, and nothing runs unasked
+    found = [("Docker's configuration", p) for p in paths]
+    if isinstance(endpoint, str) and endpoint.startswith("unix://"):
+        found.append(("the Docker socket", endpoint[len("unix://"):]))
+    return found
+
+
+def check_inputs(cfg: Config) -> None:
+    """Refuse when a Container can write what the guard decides by. The
+    installation checks the same; a Project may have been added since."""
+    paths = default_paths({"HOME": cfg.home})
+    roots = known_roots(cfg.home, cfg.policy, paths.inbox_root,
+                        os.path.join(cfg.home, ".config", "boxa", "projects.json"))
+    for what, path in [("the review policy", cfg.policy), *docker_inputs(cfg)]:
+        root = reachable(path, roots)
+        if root:
+            raise GuardError(f"{what} {path} lies in {root}, which a Container can write, so it "
+                             "cannot decide what is paused")
 
 
 def load_keys(cfg: Config) -> list:
@@ -446,6 +586,9 @@ def orphans(cfg: Config) -> list:
             info = json.loads(shown.stdout or "[]") if shown.returncode == 0 else []
             if info and _is_paused(info[0]):
                 left.append(_name(info[0]))
+            elif time.time() - os.fstat(record.fd).st_mtime > 2 * DOCKER_TIMEOUT:
+                # Unpaused by hand: a later pause by someone is not the guard's.
+                record.mark("")
         except GuardError:
             continue
         finally:
@@ -491,11 +634,20 @@ class _Holder:
                 if _is_paused(info):
                     continue
                 paused_by_others.pop(cid, None)
+                # Recorded first: a kill right after the pause must leave a
+                # record for the next guard.
                 self.records[cid].mark(json.dumps({"name": name, "keeper": os.getpid()}))
                 self.mine[cid] = name
                 done = _docker(self.cfg, "pause", cid)
                 if done.returncode != 0:
                     problem = f"docker pause {name}: {done.stderr.strip()[-300:]}"
+                    if "Error response from daemon" in done.stderr:
+                        # The engine refused, so this pause did nothing. When
+                        # the Container is paused now, someone else did it.
+                        # After any other error it may be ours and stays so.
+                        del self.mine[cid]
+                        self.records[cid].mark("")
+                        paused_by_others[cid] = name
             if not waiting and all(_is_paused(i) for i in infos):
                 return {"paused": sorted(self.mine.values()),
                         "already": sorted(paused_by_others.values())}
@@ -682,7 +834,7 @@ def ask(text: str, question: str) -> Optional[bool]:
         os.close(fd)
 
 
-def _confirm_state(cfg: Config, args: list, findings: list, paused: list) -> int:
+def _confirm_state(cfg: Config, args: list, findings: list, paused: list, where: str) -> int:
     """0 when the command may run."""
     shown = "git " + " ".join(gitlayout._printable(a) for a in args)
     listing = "\n".join("  " + line for f in findings for line in f["message"].split("\n"))
@@ -692,7 +844,8 @@ def _confirm_state(cfg: Config, args: list, findings: list, paused: list) -> int
         _ways_out()
         return 1
     held = ("Paused until you answer: " + ", ".join(paused) if paused
-            else "No running Container can write this Project.")
+            else "No running Container can write "
+            + ("this Project." if where == "repo" else "a protected Project."))
     text = (f"\nboxa: `{shown}` would RUN THESE PROGRAMS on this machine. They come from files "
             f"the Container can write:\n{listing}\n{held}")
     answer = ask(text, "Run them and go on? Type yes, anything else runs nothing: ")
@@ -716,14 +869,14 @@ def _ways_out() -> None:
 # --- one guarded command ---------------------------------------------------------------
 
 def _findings(where: str, place: Place, keys: list) -> list:
-    root = os.path.realpath(keys[0])
-    gitdirs = [(os.path.relpath(place.gitdir, root) if _within(place.gitdir, root)
-                else place.gitdir, place.gitdir)]
-    if where == "project":
-        for key in keys:
-            gitdirs += [g for g in gitlayout._rebase_gitdirs(os.path.join(os.path.realpath(key),
-                                                                          ".git"))
-                        if g[1] != place.gitdir]
+    home = [os.path.realpath(k) for k in protected_keys(keys, place)]
+    root = next((r for r in home if _within(place.gitdir, r)), "")
+    gitdirs = [(os.path.relpath(place.gitdir, root) if root else place.gitdir, place.gitdir)]
+    if where == "any":
+        for key in map(os.path.realpath, keys):
+            gitdirs += [(name if key in home else os.path.join(key, name), path)
+                        for name, path in gitlayout._rebase_gitdirs(os.path.join(key, ".git"))
+                        if path != place.gitdir]
     return gitlayout.gitdir_findings(gitdirs)
 
 
@@ -781,6 +934,8 @@ def _guarded(cfg: Config, args: list, env: dict, kind: str, where: str, place: P
         names = sorted(held["paused"] + held["already"])
         if held["paused"]:
             say("paused while Git runs: " + ", ".join(held["paused"]))
+        if held["already"]:
+            say("paused by someone else, stays paused: " + ", ".join(held["already"]))
         # Only now nothing can change any more: look again.
         again = locate(cfg, args, env)
         if again != place:
@@ -789,7 +944,7 @@ def _guarded(cfg: Config, args: list, env: dict, kind: str, where: str, place: P
         if kind == CONTINUE:
             found = _findings(where, place, keys)
             if found:
-                code = _confirm_state(cfg, args, found, names)
+                code = _confirm_state(cfg, args, found, names, where)
                 if code:
                     return code
         code = _run_git(cfg, args, env, keeper)
@@ -837,9 +992,13 @@ def main(lib: str, ctype_was_set: str, args: list) -> int:
         if kind == PASS:
             return real()
         place = locate(cfg, args, env)
-        keys = protected_keys(load_keys(cfg), place)
+        every = load_keys(cfg)
+        keys = protected_keys(every, place)
         if not keys:
             return real()
+        check_inputs(cfg)
+        if where == "any":
+            keys = every
         if place.gitdir is None:
             print(place.error, file=sys.stderr)
             return 128

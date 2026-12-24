@@ -95,8 +95,9 @@ class Installation(unittest.TestCase):
         proc = self.sh(script, **kw)
         return (proc.stdout + proc.stderr).strip()
 
-    def step(self, action, answer=None, code=0):
+    def step(self, action, answer=None, code=0, env=()):
         term = gd.Terminal(["/usr/bin/docker", "exec", "-it", "-u", "me", "-e", "HOME=/home/me",
+                            *(w for v in env for w in ("-e", v)),
                             "-w", "/home/me", self.name, "boxa/scripts/ensure-git-guard.sh",
                             action], "/", dict(os.environ))
         if answer is not None:
@@ -220,6 +221,48 @@ class Installation(unittest.TestCase):
         self.assertEqual((self.files(), self.calls()), ("", 0))
 
 
+    def test_a_docker_configuration_a_container_can_write_is_refused(self):
+        context = ("import hashlib, json, os; d = '/home/me/%s/contexts/meta/' + "
+                   "hashlib.sha256(b'%s').hexdigest(); os.makedirs(d); "
+                   "json.dump({'Endpoints': {'docker': {'Host': 'unix://%s'}}}, "
+                   "open(d + '/meta.json', 'w'))")
+        python = "python3 -c \"" + context + "\"; "
+        cases = (
+            ("DOCKER_CONFIG in a Project", ["DOCKER_CONFIG=/home/me/app/.docker"], "true"),
+            ("a relative one", ["DOCKER_CONFIG=app/.docker"], "true"),
+            ("the default directory is a link", [], "ln -s app/.docker .docker"),
+            ("its file is a link", [], "mkdir .docker; ln -s ../app/c.json .docker/config.json"),
+            ("a link through a Project", ["DOCKER_CONFIG=/home/me/via"],
+             "mkdir -p real; ln -s /home/me/real app/hop; ln -s app/hop via"),
+            ("a context is a link", [], "mkdir -p .docker/contexts/meta app/ctx; "
+             "ln -s /home/me/app/ctx .docker/contexts/meta/abc"),
+            ("the socket", ["DOCKER_HOST=unix:///home/me/app/d.sock"], "true"),
+            ("the socket of DOCKER_CONTEXT", ["DOCKER_CONTEXT=dev"],
+             python % (".docker", "dev", "/home/me/app/d.sock")),
+            ("the socket of the current context", [],
+             python % (".docker", "cur", "/home/me/app/d.sock")
+             + "echo '{\"currentContext\": \"cur\"}' > .docker/config.json"))
+        for name, env, prepare in cases:
+            with self.subTest(name):
+                self.sh("rm -rf .docker via real app/.docker app/hop app/ctx; "
+                        "mkdir -p app/.docker; " + prepare)
+                text = self.step("enable", code=1, env=env)
+                self.assertRegex(text, "(Docker's configuration|the Docker socket) .* lies in "
+                                 "/home/me/app, which a Container can write")
+                self.assertEqual((self.files(), self.calls()), ("", 0))
+        # A configuration of its own is fine. Doctor says when it stops being
+        # so, and when a shell uses another engine than the recorded one.
+        self.sh("rm -rf .docker; mkdir -p dock")
+        self.step("enable", "y\n", env=["DOCKER_CONFIG=dock"])
+        self.assertIn("docker_config=/home/me/dock",
+                      self.out("cat /usr/local/lib/boxa-git-guard/config"))
+        doctor = "boxa/scripts/ensure-git-guard.sh doctor"
+        self.assertEqual(self.out("DOCKER_CONFIG=/home/me/dock " + doctor), "")
+        self.assertIn("this shell has (unset)", self.out(doctor))
+        self.sh("ln -s ../app/c.json dock/config.json")
+        self.assertIn("Docker's configuration", self.out("DOCKER_CONFIG=/home/me/dock " + doctor))
+
+
 class Checks(unittest.TestCase):
     def test_every_writable_host_mount_of_the_launcher_is_known(self):
         """What a Container can write decides what the guard may trust."""
@@ -229,8 +272,8 @@ class Checks(unittest.TestCase):
         mounts = re.findall(r'-v "?([^\s")]+)', text)
         writable = {re.split(":(?=[/$])", m)[0] for m in mounts
                     if not m.endswith(":ro") and m[0] in "$/" and not m.startswith("${BOXA_VOL")}
-        known = {f"$HOME/{d}" for d in guardhost.WRITABLE_HOME_MOUNTS} | set(
-            guardhost.WRITABLE_MOUNTS)
+        known = {f"$HOME/{d}" for d in guard.WRITABLE_HOME_MOUNTS} | set(
+            guard.WRITABLE_MOUNTS)
         known.add("$PROJECT_PATH")        # every Project, from projects.json and the policy
         known.add("$CLIPBOARD_DIR")       # $HOME/.clipboard-images
         known.add("$BOXA_VOL_T3")         # a named volume
@@ -248,8 +291,8 @@ class Checks(unittest.TestCase):
         for path in (guardhost.LAYOUT.bin, guardhost.LAYOUT.lib, values["policy"],
                      values["state_dir"], values["docker"], values["real_git"],
                      guardhost.PYTHON, "/home/me/.docker/config.json"):
-            self.assertEqual(guardhost._reachable(path, roots), "", path)
-        self.assertNotEqual(guardhost._reachable("/home/me/.claude/x", roots), "")
+            self.assertEqual(guard.reachable(path, roots), "", path)
+        self.assertNotEqual(guard.reachable("/home/me/.claude/x", roots), "")
 
     def test_probe_is_declined_while_nothing_is_protected(self):
         with tempfile.TemporaryDirectory() as home:
