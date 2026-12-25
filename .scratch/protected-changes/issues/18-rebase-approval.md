@@ -92,3 +92,5 @@ Design decisions and deviations:
 **2026-12-25, Codex review of issue 18, round 3 (commit 1948a34):** one finding, reproduced with a failing test and fixed.
 
 - [P2] The timer that starts a crashed review server again began anew with every request, so a state that changes every few minutes put the start off for good. The timer now belongs to the waiting command.
+
+**2026-12-25, Codex review of issue 18, round 4 (43770e7..3eca8b5):** clean. Open: host tests 17 and 18.
