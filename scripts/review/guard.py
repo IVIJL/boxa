@@ -368,6 +368,7 @@ class Place:
     gitdir: Optional[str]
     commondir: Optional[str]
     error: str = ""
+    index: str = ""  # GIT_INDEX_FILE of the caller counts
 
 
 def locate(cfg: Config, args: list, env: dict) -> Place:
@@ -381,12 +382,12 @@ def locate(cfg: Config, args: list, env: dict) -> Place:
     cwd = os.path.realpath(cwd)
     proc = subprocess.run(
         [cfg.real_git, *prefix, "rev-parse", "--path-format=absolute", "--git-dir",
-         "--git-common-dir"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
+         "--git-common-dir", "--git-path", "index"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
     lines = proc.stdout.decode("utf-8", "surrogateescape").split("\n")
-    if proc.returncode != 0 or len(lines) != 3:
+    if proc.returncode != 0 or len(lines) != 4:
         return Place(cwd, None, None,
                      proc.stderr.decode("utf-8", "replace").strip() or "unexpected path")
-    return Place(cwd, os.path.realpath(lines[0]), os.path.realpath(lines[1]))
+    return Place(cwd, os.path.realpath(lines[0]), os.path.realpath(lines[1]), index=lines[2])
 
 
 # Host directories below $HOME that docker-run.sh mounts writable into every
@@ -1036,12 +1037,13 @@ MAX_CHANGES = 5  # new requests of one command after its state changed
 _QUERY = ("--no-pager", "-c", "core.fsmonitor=false")
 
 
-def _query(cfg: Config, gitdir: str, *args: str) -> tuple:
+def _query(cfg: Config, gitdir: str, *args: str, index: str = "") -> tuple:
     """``(exit code, output)`` of a Git that only reads, without the caller's
     environment and outside every work tree."""
+    env = dict(_query_env(cfg), **({"GIT_INDEX_FILE": index} if index else {}))
     try:
         proc = subprocess.run([cfg.real_git, *_QUERY, "--git-dir", gitdir, *args], cwd="/",
-                              stdin=subprocess.DEVNULL, env=_query_env(cfg), capture_output=True,
+                              stdin=subprocess.DEVNULL, env=env, capture_output=True,
                               timeout=60)
     except subprocess.TimeoutExpired:
         raise GuardError(f"git {args[0]} did not end") from None
@@ -1078,12 +1080,18 @@ def _tree(dfd: int, shown: str, rows: list, room: list, depth: int = 0) -> None:
                              f"{gitlayout._printable(path)}")
 
 
-def fingerprint(cfg: Config, gitdirs: list) -> str:
+# `ls-files --stage` lists a file that is only announced (`git add -N`) like a
+# staged empty one; `--debug` has the flag, among time stamps that do not count.
+_FLAGS_RE = re.compile(rb"\tflags: ([0-9a-f]+)$", re.M)
+_INTENT_TO_ADD = 1 << 29
+
+
+def fingerprint(cfg: Config, gitdirs: list, place: Optional[Place] = None) -> str:
     """One value for all state Git reads when it goes on with a rebase or
     cherry-pick: every file below the three state directories, the files of
     :data:`STATE_FILES`, the staged content, the commit of HEAD and
     ``refs/rewritten``. The index counts by content, because ``git status``
-    rewrites its time stamps."""
+    rewrites its time stamps. ``place`` names the index the command uses."""
     rows: list = []
     room = [_STATE_ENTRIES, _STATE_BYTES]
     for shown, gitdir in gitdirs:
@@ -1103,13 +1111,18 @@ def fingerprint(cfg: Config, gitdirs: list) -> str:
                     _tree(dfd, f"{shown}/{name}", rows, room)
                 finally:
                     os.close(dfd)
+        index = place.index if place is not None and gitdir == place.gitdir else ""
         for what, *query in (("staged", "ls-files", "--stage", "-v", "-z"),
+                             ("announced", "ls-files", "--debug", "-z"),
                              ("commit", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
                              ("refs", "for-each-ref", "--format=%(refname) %(objectname)",
                               "refs/rewritten")):
-            code, out = _query(cfg, gitdir, *query)
+            code, out = _query(cfg, gitdir, *query, index=index)
             if code != 0 and what != "commit":
                 raise GuardError(f"git {query[0]} failed in {shown}")
+            if what == "announced":
+                out = b"".join(b"1" if int(f, 16) & _INTENT_TO_ADD else b"0"
+                               for f in _FLAGS_RE.findall(out))
             rows.append([f"{shown} {what}", hashlib.sha256(out).hexdigest()])
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
@@ -1159,10 +1172,10 @@ def _snapshot(job: Job) -> dict:
     pause a Container may write in between, so the value is taken twice."""
     gitdirs = job.gitdirs()
     for _ in range(5):
-        before = fingerprint(job.cfg, gitdirs)
+        before = fingerprint(job.cfg, gitdirs, job.place)
         findings = gitlayout.gitdir_findings(gitdirs)
         commits, remark = _commits(job.cfg, job.place.gitdir)
-        if fingerprint(job.cfg, gitdirs) == before:
+        if fingerprint(job.cfg, gitdirs, job.place) == before:
             return {"fingerprint": before, "findings": findings, "commits": commits,
                     "remark": remark}
     raise GuardError("the state changes while it is read")
@@ -1259,7 +1272,8 @@ def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
         now = time.monotonic()
         if now >= look_at:
             try:
-                same = fingerprint(job.cfg, gitdirs) == request.doc["fingerprint"]
+                same = (fingerprint(job.cfg, gitdirs, job.place)
+                        == request.doc["fingerprint"])
             except (GuardError, fsops.FsError, OSError):
                 same = False  # it is read again under the pause, which says why
             if not same:

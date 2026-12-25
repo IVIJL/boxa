@@ -74,3 +74,9 @@ Design decisions and deviations:
 - Changed from 17: a command whose three standard streams are all no terminal does not ask on the controlling terminal any more. An editor started from a shell keeps that shell's terminal, and the question would appear where nobody looks.
 - Kept from 17: without Docker and without a terminal, a state that runs no program, and an interactive rebase, are refused. The contract files requests only for a state that runs a program.
 - The first line the command prints is true before and after the decision, because an editor's error dialog is expected to show that line. What VS Code really shows is in host test 18.
+
+**2026-12-25, Codex review of issue 18, round 1 (bbc869f..1e0cd0b):** two findings, both reproduced with a failing test and fixed.
+
+- [P2] An empty file that is only announced (`git add -N`) and the same file staged gave one fingerprint, because `ls-files --stage` lists them alike. The intent-to-add flag of every entry now counts.
+- [P2] With `GIT_INDEX_FILE` the fingerprint read the default index, not the one Git goes on with. The guard now asks Git for the index path in the call that already locates the repository, so there is no extra process, and compares that index.
+- Review suite 407 tests. In the full parallel run one test (`test_nothing_the_agent_writes_after_the_pause_reaches_git`) failed once because the `docker pause` stand-in did not answer within 30 s on a loaded machine; the guard asked, as designed. The test alone passed 4 of 4 and the whole class passed again.

@@ -591,7 +591,8 @@ every gitdir of the protected Projects):
   `MERGE_AUTOSTASH`, `SQUASH_MSG`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
   `REBASE_HEAD` and `AUTO_MERGE`;
 - the commit of `HEAD`, the refs below `refs/rewritten`, and the staged content
-  with its flags. The bytes of the index do not count, because `git status`
+  with its flags, from the index the command uses (`GIT_INDEX_FILE` counts).
+  The bytes of the index do not count, because `git status`
   rewrites its time stamps.
 
 It does **not** cover the programs themselves. A line `./build.sh` or a merge

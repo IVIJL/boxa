@@ -516,6 +516,13 @@ class Fingerprint(Base):
         self.fx.git("update-ref", "refs/heads/topic", "main")
         self.assertNotEqual(self.value(), first)
 
+    def test_an_empty_file_only_announced_differs_from_a_staged_one(self):
+        self.fx.write("empty", "")
+        self.fx.git("add", "-N", "empty")
+        first = self.value()
+        self.fx.git("add", "empty")
+        self.assertNotEqual(self.value(), first)
+
     def test_a_status_that_refreshes_the_index_is_no_change(self):
         first = self.value()
         index = os.path.join(self.fx.gitdir, "index")
@@ -551,6 +558,24 @@ class Changed(Base):
         self.click(third, "agree")
         self.assertIn("the state changed after it was shown", self.ends(proc, 0))
         self.assertTrue(self.fx.fired("planted"))
+
+    def test_the_index_the_caller_chose_is_the_one_compared(self):
+        """Git takes a relative one from the top of the work tree."""
+        sub = os.path.join(self.fx.project, "sub")
+        os.makedirs(sub, exist_ok=True)
+        alternate = os.path.join(self.fx.project, "other-index")
+        for name, value in (("relative", "other-index"), ("absolute", alternate)):
+            with self.subTest(name):
+                shutil.copy(os.path.join(self.fx.gitdir, "index"), alternate)
+                self.fx.plant()
+                proc = self.start(cwd=sub, env=self.fx.env(GIT_INDEX_FILE=value))
+                doc = self.fx.request()
+                subprocess.run([gd.REAL_GIT, "update-index", "--force-remove", "README.md"],
+                               cwd=self.fx.project, check=True,
+                               env=self.fx.env(GIT_INDEX_FILE=alternate))
+                second = self.fx.request(other_than=(doc["id"],))
+                self.click(second, "reject")
+                self.ends(proc, 1)
 
     def test_a_program_line_that_was_removed_still_needs_a_new_decision(self):
         todo = self.fx.plant()
