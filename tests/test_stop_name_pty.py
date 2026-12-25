@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import pty
+import re
 import select
 import signal
+import subprocess
 import tempfile
 import time
 import unittest
@@ -19,7 +21,7 @@ CLI = os.path.join(ROOT, "docker-run.sh")
 # $STOP_NAME_STATES changes that: NAME holds the state, NAME.ends-at a part of
 # the `docker exec` call during which the Container ends, NAME.inner what the
 # inner Docker check prints before it fails, and NAME.warning what the helper
-# prints when it succeeds.
+# prints when it succeeds. $STOP_NAME_ONLY replaces all the Containers.
 DOCKER = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$STOP_NAME_DOCKER_LOG"
 state_of() {
@@ -60,11 +62,11 @@ case "${1:-}" in
     ps) ;;
     *) exit 0 ;;
 esac
-names='boxa-alpha boxa-beta'
+names="${STOP_NAME_ONLY:-boxa-alpha boxa-beta}"
 filter=.
 for arg in "$@"; do
     case "$arg" in
-        -a) names+=' boxa-ended' ;;
+        -a) [ -n "${STOP_NAME_ONLY:-}" ] || names+=' boxa-ended' ;;
         name=*) filter="${arg#name=}" ;;
     esac
 done
@@ -74,6 +76,15 @@ done
 """
 
 DESTRUCTIVE = ("stop ", "rm ", "volume rm ", "kill ")
+
+# "q", an empty answer, Esc, Ctrl-C and the end of input.
+CANCELS = (b"q\n", b"\n", b"\x1b\n", b"\x03", b"\x04")
+CHOICES = ["a) * Stop all", "1) boxa-alpha", "2) boxa-beta", "3) boxa-ended"]
+NO_CONTAINER = "There is no Container boxa-nosuch. Nothing is stopped before you choose."
+CLEAN_WARNING = (
+    "--clean: the data of the Container you choose is deleted too\n"
+    "(* Stop all: the data of every Container)."
+)
 
 
 class StopNamePtyTest(unittest.TestCase):
@@ -109,81 +120,145 @@ class StopNamePtyTest(unittest.TestCase):
             STOP_NAME_STATES=self.states,
         )
 
-    def test_unknown_name_stops_nothing(self) -> None:
-        # "a" is "* Stop all": the wrong key, should a picker open.
-        code, output = self._boxa(["stop", "nosuch"], b"a\n")
-        self._assert_refused(code, output)
-        self.assertNotIn("boxa remove", output)
+    def test_picker_says_why_and_a_cancel_stops_nothing(self) -> None:
+        for args in (
+            ["stop"],
+            ["stop", "--clean"],
+            ["stop", "nosuch"],
+            ["stop", "nosuch", "--clean"],
+            ["stop", "--clean", "nosuch"],
+        ):
+            for answer in CANCELS:
+                with self.subTest(args=args, answer=answer):
+                    code, output = self._boxa(args, answer)
+                    self.assertEqual(code, 1, output)
+                    self.assertEqual(self._destructive_calls(), [])
+                    above = output.partition("  a) ")[0]
+                    self.assertEqual(
+                        re.findall(r"^  [a0-9]\) .*$", output, re.M),
+                        [f"  {choice}" for choice in CHOICES],
+                    )
+                    self.assertEqual(NO_CONTAINER in above, "nosuch" in args, output)
+                    self.assertEqual(CLEAN_WARNING in above, "--clean" in args, output)
 
-    def test_unknown_name_with_clean_points_to_remove(self) -> None:
-        for args in (["stop", "nosuch", "--clean"], ["stop", "--clean", "nosuch"]):
+    def test_only_the_chosen_container_is_stopped(self) -> None:
+        for args in (["stop"], ["stop", "nosuch"]):
             with self.subTest(args=args):
-                code, output = self._boxa(args, b"a\n")
-                self._assert_refused(code, output)
-                self.assertIn(
-                    "Remove the data of a Project without a Container: "
-                    "boxa remove nosuch",
-                    output,
+                code, output = self._boxa(args, b"2\n")
+                self._assert_clean(code, output, ["beta"])
+                self.assertFalse([c for c in self._calls() if c.startswith("volume rm")])
+        code, output = self._boxa(["stop", "nosuch"], b"a\n")
+        self._assert_clean(code, output, ["alpha", "beta", "ended"])
+
+    def test_clean_deletes_only_the_data_of_the_chosen_container(self) -> None:
+        for args in (["stop", "--clean"], ["stop", "nosuch", "--clean"]):
+            with self.subTest(args=args):
+                code, output = self._boxa(args, b"2\n")
+                self.assertEqual(code, 0, output)
+                self.assertIn("Stopped + data removed: boxa-beta", output)
+                calls = self._destructive_calls()
+                self.assertIn("volume rm boxa-beta-docker", calls)
+                self.assertFalse([c for c in calls if "boxa-beta" not in c], calls)
+
+    def test_single_container_is_still_a_question(self) -> None:
+        self.env["STOP_NAME_ONLY"] = "boxa-alpha"
+        for args in (["stop", "nosuch"], ["stop", "nosuch", "--clean"]):
+            with self.subTest(args=args):
+                code, output = self._boxa(args, b"q\n")
+                self.assertEqual(code, 1, output)
+                self.assertIn("  1) boxa-alpha", output)
+                self.assertEqual(self._destructive_calls(), [])
+        code, output = self._boxa(["stop", "nosuch"], b"1\n")
+        self._assert_clean(code, output, ["alpha"])
+
+    def test_without_a_terminal_an_unknown_name_is_an_error(self) -> None:
+        remove = (
+            "Remove the data of a Project without a Container: boxa remove nosuch"
+        )
+        for args in (["stop", "nosuch"], ["stop", "nosuch", "--clean"]):
+            with self.subTest(args=args, terminal="none"):
+                self._clear_calls()
+                result = subprocess.run(
+                    ["bash", CLI, *args],
+                    cwd=self.cwd,
+                    env=self.env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    text=True,
+                    timeout=60,
                 )
+                self._assert_refused(result.returncode, result.stdout)
+                self.assertEqual(remove in result.stdout, "--clean" in args)
+            # A terminal is there, but the input or the messages go elsewhere.
+            for redirect in ("</dev/null", "2>errors"):
+                with self.subTest(args=args, redirect=redirect):
+                    code, output = self._boxa(args, b"a\n", redirect)
+                    if redirect == "2>errors":
+                        with open(
+                            os.path.join(self.cwd, "errors"), encoding="utf-8"
+                        ) as fh:
+                            output += fh.read()
+                    self._assert_refused(code, output)
 
     def test_known_name_still_stops_that_container(self) -> None:
         code, output = self._boxa(["stop", "alpha"])
         self.assertEqual(code, 0, output)
         self.assertEqual(self._destructive_calls(), ["stop boxa-alpha", "rm boxa-alpha"])
 
-    def test_without_name_the_picker_opens(self) -> None:
-        for args in (["stop"], ["stop", "--clean"]):
-            with self.subTest(args=args):
-                code, output = self._boxa(args, b"q\n")
-                self.assertEqual(code, 1, output)
-                self.assertIn("a) * Stop all", output)
-                self.assertIn("3) boxa-ended", output)
-                self.assertEqual(self._destructive_calls(), [])
+    def test_allow_for_stop_closes_only_a_chosen_window(self) -> None:
+        for args, reason in (
+            (["allow-for", "--stop"], ""),
+            (["allow-for", "--stop", "nosuch"], "Container boxa-nosuch is not running."),
+            (["allow-for", "--stop", "ended"], "Container boxa-ended is not running."),
+        ):
+            for answer in CANCELS:
+                with self.subTest(args=args, answer=answer):
+                    code, output = self._boxa(args, answer)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn(reason, output)
+                    self.assertIn("  1) boxa-alpha\n  2) boxa-beta\n  q) Cancel", output)
+                    self.assertEqual(self._exec_calls(), [])
+            with self.subTest(args=args, answer="2"):
+                _, output = self._boxa(args, b"2\n")
+                calls = self._exec_calls()
+                self.assertTrue(calls, output)
+                self.assertFalse([c for c in calls if "boxa-beta" not in c], calls)
 
-        code, output = self._boxa(["stop", "--clean"], b"2\n")
-        self.assertEqual(code, 0, output)
-        self.assertIn("Stopped + data removed: boxa-beta", output)
-        calls = self._destructive_calls()
-        self.assertIn("volume rm boxa-beta-docker", calls)
-        self.assertFalse([call for call in calls if "alpha" in call], calls)
-
-    def test_allow_for_stop_with_a_name_closes_no_other_window(self) -> None:
-        code, output = self._boxa(["allow-for", "--stop", "nosuch"], b"1\n")
-        self._assert_refused(code, output)
-        code, output = self._boxa(["allow-for", "--stop", "ended"], b"1\n")
+    def test_allow_for_with_minutes_keeps_its_picker(self) -> None:
+        code, output = self._boxa(["allow-for", "5", "nosuch"], b"q\n")
         self.assertEqual(code, 1, output)
-        self.assertIn("Container boxa-ended is not running.", output)
-        self.assertNotIn("Cancel", output)
-        self.assertFalse([c for c in self._calls() if c.startswith("exec ")])
+        self.assertIn("Pick a container for allow-for:", output)
 
-    def test_allow_for_keeps_the_picker_otherwise(self) -> None:
-        for args in (["allow-for", "--stop"], ["allow-for", "5", "nosuch"]):
-            with self.subTest(args=args):
-                code, output = self._boxa(args, b"q\n")
-                self.assertEqual(code, 1, output)
-                self.assertIn("Pick a container for allow-for:", output)
-
-    def test_agent_browser_stop_with_a_name_offers_no_other_session(self) -> None:
+    def test_agent_browser_stop_ends_only_a_chosen_session(self) -> None:
         state = self._write_session("boxa-beta")
         for args in (["stop"], ["allow-for", "--stop"]):
-            with self.subTest(args=args):
-                code, output = self._boxa(["agent-browser", *args, "nosuch"], b"q\n")
-                self._assert_refused(code, output)
-                # A Container without a session stays a no-op.
-                code, output = self._boxa(["agent-browser", *args, "alpha"], b"q\n")
-                self.assertEqual(code, 0, output)
-                self.assertIn("No Agent-browser session for boxa-alpha", output)
-                self.assertNotIn("Cancel", output)
-        self.assertTrue(os.path.exists(state))
+            # Without a name, without such a Container, without a session.
+            for name in ([], ["nosuch"], ["alpha"]):
+                for answer in CANCELS:
+                    with self.subTest(args=args, name=name, answer=answer):
+                        _, output = self._boxa(["agent-browser", *args, *name], answer)
+                        token = name[0] if name else "nowhere"
+                        self.assertIn(
+                            f"no session for boxa-{token}. Pick another", output
+                        )
+                        self.assertIn("  1) boxa-beta\n  q) Cancel", output)
+                        self.assertTrue(os.path.exists(state), output)
+                        self.assertNotIn("for boxa-beta", output)
+        code, output = self._boxa(["agent-browser", "stop", "nosuch"], b"q\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("No Agent-browser session for boxa-nosuch", output)
 
-    def test_agent_browser_stop_without_a_name_keeps_the_picker(self) -> None:
-        self._write_session("boxa-beta")
-        for args in (["stop"], ["allow-for", "--stop"]):
-            with self.subTest(args=args):
-                code, output = self._boxa(["agent-browser", *args], b"q\n")
-                self.assertEqual(code, 0, output)
-                self.assertIn("1) boxa-beta", output)
-                self.assertIn("No Agent-browser session for boxa-nowhere", output)
+        code, output = self._boxa(
+            ["agent-browser", "allow-for", "--stop", "nosuch"], b"1\n"
+        )
+        self.assertIn("for boxa-beta", output)
+        other = self._write_session("boxa-alpha")
+        code, output = self._boxa(["agent-browser", "stop", "nosuch"], b"2\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(os.path.exists(state), output)
+        self.assertTrue(os.path.exists(other), output)
 
     def test_ended_container_is_removed_without_an_error(self) -> None:
         for state in ("exited", "created", "dead"):
@@ -294,6 +369,13 @@ class StopNamePtyTest(unittest.TestCase):
         with open(self.docker_log, encoding="utf-8") as fh:
             return fh.read().splitlines()
 
+    def _clear_calls(self) -> None:
+        with open(self.docker_log, "w", encoding="utf-8"):
+            pass
+
+    def _exec_calls(self) -> list[str]:
+        return [call for call in self._calls() if call.startswith("exec ")]
+
     def _destructive_calls(self) -> list[str]:
         return [call for call in self._calls() if call.startswith(DESTRUCTIVE)]
 
@@ -310,14 +392,16 @@ class StopNamePtyTest(unittest.TestCase):
             fh.write(body)
         os.chmod(path, 0o755)
 
-    def _boxa(self, args: list[str], answer: bytes | None = None) -> tuple[int, str]:
+    def _boxa(
+        self, args: list[str], answer: bytes | None = None, redirect: str = ""
+    ) -> tuple[int, str]:
         """Run boxa on its own terminal; answer the picker if one opens."""
-        with open(self.docker_log, "w", encoding="utf-8"):
-            pass
+        self._clear_calls()
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.cwd)
-            os.execvpe("bash", ["bash", CLI, *args], self.env)
+            command = f'exec bash "$0" "$@" {redirect}'
+            os.execvpe("bash", ["bash", "-c", command, CLI, *args], self.env)
         output = b""
         answered = False
         deadline = time.monotonic() + 60
@@ -334,6 +418,7 @@ class StopNamePtyTest(unittest.TestCase):
                 output += chunk
                 if answer and not answered and b"/q): " in output:
                     answered = True
+                    self.assertEqual(self._destructive_calls(), [])
                     os.write(fd, answer)
             else:
                 os.kill(pid, signal.SIGKILL)

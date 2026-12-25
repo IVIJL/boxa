@@ -428,8 +428,10 @@ Usage:
 
 Stop one boxa Container, or stop every boxa Container non-interactively with
 --all. The all-Container path preserves volumes, routes, and HTTPS artifacts.
-Without a project you pick the Container. A project without a Container is an
-error and stops nothing; `boxa remove` removes the data of such a Project.
+Without a project, or when it has no Container, you pick the Container; nothing
+is stopped before you choose. Without a terminal a project that has no Container
+is an error. --clean also deletes the data of the Container (volumes, routes,
+HTTPS artifacts); `boxa remove` does so for a Project without a Container.
 --reason tags that run and raises a Closeout notification when it completes.
 EOF
             ;;
@@ -3849,10 +3851,11 @@ reload_firewall_in_containers() {
 }
 
 # Thin wrapper around picker::one for boxa containers.
-# $1 = prompt text, $2 = optionally "with_all" to add "stop all" sentinel.
+# $1 = prompt text, $2 = optionally "with_all" to add "stop all" sentinel,
+# $3 = optional text above the choices.
 # Returns selected name on stdout, 1 on cancel/empty.
 pick_container() {
-    local prompt="$1" with_all="${2:-}"
+    local prompt="$1" with_all="${2:-}" header="${3:-}"
     local running
     running=$(docker ps -a --filter "name=^boxa-" --format '{{.Names}}' | filter_user_containers)
 
@@ -3863,14 +3866,8 @@ pick_container() {
 
     local args=(--prompt "$prompt")
     [ "$with_all" = "with_all" ] && args+=(--first-option "* Stop all")
+    [ -n "$header" ] && args+=(--header "$header")
     printf '%s\n' "$running" | picker::one "${args[@]}"
-}
-
-# Report a named Container that does not exist to a command that stops
-# something. Such a command never offers other Containers instead.
-report_no_such_container() {
-    echo "ERROR: There is no Container $1. Nothing was stopped." >&2
-    echo "List the Containers: boxa ls (running), docker ps -a --filter name=boxa- (all)" >&2
 }
 
 # Open an IDE attached to a boxa container ($1 = cursor|code, $2 = optional target).
@@ -6311,6 +6308,7 @@ if [ "$MODE" = "stop" ]; then
         exit 0
     fi
 
+    stop_header=""
     if [ -n "$PROJECT_FILTER" ]; then
         boxa::names_from_token "$PROJECT_FILTER"
         name="$BOXA_CONTAINER_NAME"
@@ -6318,15 +6316,26 @@ if [ "$MODE" = "stop" ]; then
             stop_single_container "$name" "$BOXA_PROJECT_NAME" ""
             exit $?
         fi
-        # Whoever names a box means that box, so no picker here.
-        report_no_such_container "$name"
-        if [ "$CLEAN_VOLUMES" = true ]; then
-            echo "Remove the data of a Project without a Container: boxa remove $BOXA_PROJECT_NAME" >&2
+        # Another box is stopped only when a person chooses it.
+        if ! { [ -t 0 ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null; }; then
+            echo "ERROR: There is no Container $name. Nothing was stopped." >&2
+            echo "List the Containers: boxa ls (running), docker ps -a --filter name=boxa- (all)" >&2
+            if [ "$CLEAN_VOLUMES" = true ]; then
+                echo "Remove the data of a Project without a Container: boxa remove $BOXA_PROJECT_NAME" >&2
+            fi
+            exit 1
         fi
-        exit 1
+        stop_header="There is no Container $name. Nothing is stopped before you choose."
     fi
-    # No argument → interactive selection
-    selected=$(pick_container "Stop container: " "with_all") || exit 1
+    # No argument or container not found → interactive selection
+    if [ "$CLEAN_VOLUMES" = true ]; then
+        stop_header+="${stop_header:+$'\n'}--clean: the data of the Container you choose is deleted too"
+        stop_header+=$'\n'"(* Stop all: the data of every Container)."
+    fi
+    # Ctrl-C is a cancel like the others and ends with 1.
+    trap 'exit 1' INT
+    selected=$(pick_container "Stop container: " "with_all" "$stop_header") || exit 1
+    trap - INT
     if [ "$selected" = "* Stop all" ]; then
         interactive_container_output=$(
             docker ps -a --filter "name=^boxa-" --format '{{.Names}}' \
@@ -6898,8 +6907,7 @@ if [ "$MODE" = "allow-for" ]; then
     # Resolve target container. Precedence: explicit token → CWD basename →
     # interactive picker. Token resolution can yield a name whose container
     # is not running (typo, stopped); fall back to the picker rather than
-    # erroring, mirroring how `cursor` / `code` recover. Only `--stop` with an
-    # explicit token is an error: it must not close another box's window.
+    # erroring, mirroring how `cursor` / `code` recover.
     if [ -n "$ALLOW_FOR_TARGET" ]; then
         boxa::names_from_token "$ALLOW_FOR_TARGET"
     else
@@ -6909,13 +6917,7 @@ if [ "$MODE" = "allow-for" ]; then
 
     if ! docker ps --filter "name=^${container}$" --format '{{.Names}}' | grep -q .; then
         if [ -n "$ALLOW_FOR_TARGET" ]; then
-            if [ "$ALLOW_FOR_STOP" = true ] \
-                && ! docker ps -a --filter "name=^${container}$" --format '{{.Names}}' | grep -q .; then
-                report_no_such_container "$container"
-                exit 1
-            fi
             echo "Container ${container} is not running." >&2
-            [ "$ALLOW_FOR_STOP" != true ] || exit 1
         fi
         # Pick from running containers only — the docker exec below would
         # fail on a stopped one, so offering it is just a confusing dead
@@ -7110,11 +7112,6 @@ if [ "$MODE" = "agent-browser" ]; then
     fi
     container="$BOXA_CONTAINER_NAME"
 
-    # The broker may offer other sessions to `stop` and `allow-for --stop`
-    # only when the user named no Project.
-    agent_stop_argv=("$container")
-    [ -n "$AGENT_BROWSER_TARGET" ] || agent_stop_argv=(--from-cwd "$container")
-
     # Picker fallback only on `start` — `stop` and `status` must work
     # against a container that has already been stopped or crashed, so the
     # host Chrome and state file can still be cleaned up. The broker
@@ -7138,7 +7135,7 @@ if [ "$MODE" = "agent-browser" ]; then
     # forward the captured token in the order it expects.
     if [ "$AGENT_BROWSER_SUB" = "allow-for" ]; then
         if [ "$AGENT_BROWSER_STOP" = true ]; then
-            exec "$BOXA_DIR/scripts/agent-browser-broker.sh" "$AGENT_BROWSER_SUB" --stop "${agent_stop_argv[@]}"
+            exec "$BOXA_DIR/scripts/agent-browser-broker.sh" "$AGENT_BROWSER_SUB" --stop "$container"
         fi
         if [ -z "$AGENT_BROWSER_MINUTES" ]; then
             echo "Usage: boxa agent-browser allow-for <minutes> [name]" >&2
@@ -7146,10 +7143,6 @@ if [ "$MODE" = "agent-browser" ]; then
             exit 2
         fi
         exec "$BOXA_DIR/scripts/agent-browser-broker.sh" "$AGENT_BROWSER_SUB" "$AGENT_BROWSER_MINUTES" "$container"
-    fi
-
-    if [ "$AGENT_BROWSER_SUB" = "stop" ]; then
-        exec "$BOXA_DIR/scripts/agent-browser-broker.sh" stop "${agent_stop_argv[@]}"
     fi
 
     if [ "$AGENT_BROWSER_SUB" = "open" ]; then

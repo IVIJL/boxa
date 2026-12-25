@@ -92,7 +92,8 @@ _picker::fzf() {
     if fzf --height='~40%' --version >/dev/null 2>&1; then
         height='~40%'
     fi
-    local args=(--prompt="$prompt" --height="$height" --min-height=10 --layout=reverse)
+    # --no-select-1: a user's FZF_DEFAULT_OPTS must not choose a lone item.
+    local args=(--prompt="$prompt" --height="$height" --min-height=10 --layout=reverse --no-select-1)
     if [ "$mode" = many ]; then
         [ -n "$header" ] && header+=$'\n'
         header+="Tab selects multiple"

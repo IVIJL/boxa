@@ -328,6 +328,7 @@ if [[ "$fzf_stdout" = $'alpha\nbeta' \
     && "$fzf_stderr" = *"FZF_ARGS:"*"--height=~40%"*"--min-height=10"*"--layout=reverse"* \
     && "$fzf_stderr" = *"--multi"* \
     && "$fzf_stderr" = *"--print-query"* \
+    && "$fzf_stderr" = *"--no-select-1"* \
     && "$fzf_stderr" = *"Choose items"*"Tab selects multiple"* \
     && "$fzf_stderr" = *'P: alpha, beta' ]]; then
     printf 'PASS  fzf many: renders inline and echoes the multi-selection\n'

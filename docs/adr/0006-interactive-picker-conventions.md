@@ -49,6 +49,8 @@ domain".
 **Unified fallback UX:** numbered list, `a` shortcut for first-option,
 `q` to cancel. `picker::many` accepts comma-separated indices (`1,3,5`,
 spaces tolerated). fzf, when present, gets `--multi` for `picker::many`.
+fzf always gets `--no-select-1`, so a user's `FZF_DEFAULT_OPTS` cannot choose a
+lone item without a question (added 2026-12-25).
 
 **`--header` for caller context.** fzf takes over the full screen and
 clears everything that was on it, so any error or status line the caller
