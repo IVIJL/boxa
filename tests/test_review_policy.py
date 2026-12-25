@@ -26,6 +26,7 @@ import os
 import stat
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -319,6 +320,26 @@ class FsOps(unittest.TestCase):
         os.symlink(f.target_dir, link)
         with self.assertRaises(fsops.FsError):
             fsops.open_dir_nofollow(link)
+
+    def test_an_interrupt_right_after_a_close_is_not_hidden(self):
+        """The guard's signal handler raises, and Python runs it right after
+        ``os.close`` returned. A second close of that number would fail with
+        EBADF, and the caller would take the interrupt for a file error."""
+        class Interrupt(Exception):
+            pass
+
+        real, closed = os.close, []
+
+        def close(fd):
+            real(fd)
+            closed.append(fd)
+            if len(closed) == 1:
+                raise Interrupt
+        before = len(os.listdir("/proc/self/fd"))
+        with mock.patch.object(fsops.os, "close", close), self.assertRaises(Interrupt):
+            fsops.open_dir_nofollow("/usr/lib")
+        self.assertEqual(len(closed), len(set(closed)), "one number was closed twice")
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before, "nothing is left open")
 
 
 if __name__ == "__main__":

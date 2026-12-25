@@ -56,8 +56,10 @@ def open_dir_nofollow(path: str) -> int:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise FsError("path component is not a plain directory") from exc
                 raise
-            os.close(fd)
-            fd = nxt
+            # Renamed before it is closed: an interrupt can arrive right after
+            # the close, and the handler below must not close it again.
+            above, fd = fd, nxt
+            os.close(above)
     except BaseException:
         os.close(fd)
         raise
