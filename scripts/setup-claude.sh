@@ -9,8 +9,46 @@ readonly DEFAULTS="${BOXA_CLAUDE_DEFAULTS:-/etc/claude-defaults}"
 readonly TARGET="${BOXA_CLAUDE_TARGET:-/home/node/.claude}"
 readonly PROJECT_NAME="${BOXA_PROJECT_NAME:-}"
 
+# A step failed and is tried again at the next start; every other step ran
+# (EX_TEMPFAIL). The launcher goes on with the start for this code only.
+readonly EXIT_STEP_FAILED=75
+# PID 1 copies this file to `docker logs` (boxa-entrypoint.sh): the output of a
+# `docker exec` does not get there. In memory, so that a full disk cannot stop it.
+readonly NOTICE="${BOXA_SETUP_NOTICE:-/dev/shm/boxa-setup-claude.notice}"
+
 WARNINGS=()
 seeded=0
+failed=0
+
+# Said at once and not only in the summary, which a later abort would skip.
+report_failure() {
+    failed=$((failed+1))
+    printf 'boxa: ERROR: %s\n' "$1" >&2
+    { printf '%s\n' "$1" >> "$NOTICE"; } 2>/dev/null || true
+}
+
+# report_file_failure <what failed> <file> <kept copy, or empty>
+report_file_failure() {
+    if [ -z "$3" ]; then
+        report_failure "$1 $2 is unchanged. The next start tries again."
+    else
+        report_failure "$1 $2 is not what it was before; its earlier content is in $3. Compare them before the next start."
+    fi
+}
+
+# Put $tmp in the place of the file $1. Only for the locked subshells below,
+# which set $tmp (the new content) and $source (a copy of the old one) and
+# remove both on exit. On failure it ends the subshell. A rename leaves the old
+# file whole, but mv copies when it cannot rename, and that can stop half way:
+# when the file is not what it was, $source stays and its path is printed.
+replace_shared_file() {
+    mv -fT -- "$tmp" "$1" && return 0
+    if ! cmp -s "$source" "$1"; then
+        printf '%s\n' "$source"
+        source=""
+    fi
+    exit 3
+}
 
 # First-start. Seed-if-missing — host wins (atomic-rename refresh from host
 # or any container is visible to all instances via the shared bind mount).
@@ -34,11 +72,15 @@ seed_defaults() {
 migrate_enable_all_project_mcp_servers() {
     local migration_dir="$TARGET/.boxa-migrations"
     local marker="$migration_dir/enable-all-project-mcp-servers"
-    local status=0
+    local what="The Claude settings migration failed: enableAllProjectMcpServers could not be removed."
+    local status=0 kept=""
     [ ! -e "$marker" ] || return 0
 
-    mkdir -p "$migration_dir"
-    (
+    if ! mkdir -p "$migration_dir"; then
+        report_file_failure "$what" "$TARGET/settings.json" ""
+        return 0
+    fi
+    kept=$( (
         flock 9 || exit 3
         [ ! -e "$marker" ] || exit 0
 
@@ -52,10 +94,8 @@ migrate_enable_all_project_mcp_servers() {
             source=$(mktemp "$TARGET/settings.json.source.XXXXXX") || exit 3
             trap '[ -z "${source:-}" ] || rm -f "$source"; [ -z "${tmp:-}" ] || rm -f "$tmp"' EXIT
             tmp=$(mktemp "$TARGET/settings.json.XXXXXX") || exit 3
-            if ! cp -- "$TARGET/settings.json" "$source" \
-               || ! jq -e . "$source" >/dev/null 2>&1; then
-                exit 2
-            fi
+            cp -- "$TARGET/settings.json" "$source" || exit 3
+            jq -e . "$source" >/dev/null 2>&1 || exit 2
 
             if ! jq -e \
                 'type == "object" and has("enableAllProjectMcpServers")' \
@@ -79,7 +119,7 @@ migrate_enable_all_project_mcp_servers() {
                 trap - EXIT
                 continue
             fi
-            mv "$tmp" "$TARGET/settings.json"
+            replace_shared_file "$TARGET/settings.json"
             rm -f "$source"
             source=""
             tmp=""
@@ -88,14 +128,14 @@ migrate_enable_all_project_mcp_servers() {
             exit 0
         done
         exit 4
-    ) 9>"$migration_dir/enable-all-project-mcp-servers.lock" || status=$?
+    ) 9>"$migration_dir/enable-all-project-mcp-servers.lock" ) || status=$?
 
     if [ "$status" -eq 2 ]; then
-        WARNINGS+=("Claude settings migration skipped — $TARGET/settings.json is unreadable or invalid JSON")
+        WARNINGS+=("Claude settings migration skipped — $TARGET/settings.json is invalid JSON")
     elif [ "$status" -eq 4 ]; then
         WARNINGS+=("Claude settings migration deferred — concurrent Claude settings update detected; it will retry on next start (the final revalidate/rename window cannot be locked against Claude)")
     elif [ "$status" -ne 0 ]; then
-        WARNINGS+=("Claude settings migration failed — could not retire enableAllProjectMcpServers")
+        report_file_failure "$what" "$TARGET/settings.json" "$kept"
     fi
 }
 
@@ -121,9 +161,13 @@ keep_awake_hook_is_boxa_owned() {
 # no-op once all three exact entries are present.
 migrate_agent_awake_hooks() {
     local migration_dir="$TARGET/.boxa-migrations"
-    local status=0
+    local what="The keep-awake hook migration failed: the hooks could not be added to the Claude settings."
+    local status=0 kept=""
 
-    mkdir -p "$TARGET/hooks" "$migration_dir"
+    if ! mkdir -p "$TARGET/hooks" "$migration_dir"; then
+        report_file_failure "$what" "$TARGET/settings.json" ""
+        return 0
+    fi
     if [ -f "$DEFAULTS/hooks/agent-awake.sh" ]; then
         # Seed a missing hook, and refresh an outdated one that is still
         # boxa's — an already-seeded copy would otherwise keep an old signal
@@ -146,16 +190,17 @@ migrate_agent_awake_hooks() {
             if staged="$(mktemp "$TARGET/hooks/agent-awake.sh.XXXXXX")" \
                 && cp "$DEFAULTS/hooks/agent-awake.sh" "$staged" \
                 && chmod 0755 "$staged" \
-                && mv -f "$staged" "$installed"; then
+                && mv -fT -- "$staged" "$installed"; then
                 seeded=$((seeded+1))
             else
                 rm -f "${staged:-}"
+                report_failure "The keep-awake hook $installed could not be updated to the version of this image. The next start tries again."
             fi
         fi
     fi
     [ -e "$TARGET/settings.json" ] || return 0
 
-    (
+    kept=$( (
         flock 9 || exit 3
 
         local attempts_left=3 source="" tmp=""
@@ -164,8 +209,8 @@ migrate_agent_awake_hooks() {
             source=$(mktemp "$TARGET/settings.json.source.XXXXXX") || exit 3
             trap '[ -z "${source:-}" ] || rm -f "$source"; [ -z "${tmp:-}" ] || rm -f "$tmp"' EXIT
             tmp=$(mktemp "$TARGET/settings.json.XXXXXX") || exit 3
-            if ! cp -- "$TARGET/settings.json" "$source" \
-               || ! jq -e '
+            cp -- "$TARGET/settings.json" "$source" || exit 3
+            if ! jq -e '
                     . as $settings
                     | type == "object"
                     and (.hooks == null or (.hooks | type == "object"))
@@ -242,7 +287,7 @@ migrate_agent_awake_hooks() {
                 trap - EXIT
                 continue
             fi
-            mv "$tmp" "$TARGET/settings.json"
+            replace_shared_file "$TARGET/settings.json"
             rm -f "$source"
             source=""
             tmp=""
@@ -250,14 +295,14 @@ migrate_agent_awake_hooks() {
             exit 0
         done
         exit 4
-    ) 9>"$migration_dir/agent-awake-hooks.lock" || status=$?
+    ) 9>"$migration_dir/agent-awake-hooks.lock" ) || status=$?
 
     if [ "$status" -eq 2 ]; then
         WARNINGS+=("Claude keep-awake hook migration skipped — $TARGET/settings.json has an unsupported shape or invalid JSON")
     elif [ "$status" -eq 4 ]; then
         WARNINGS+=("Claude keep-awake hook migration deferred — concurrent Claude settings update detected; it will retry on next start")
     elif [ "$status" -ne 0 ]; then
-        WARNINGS+=("Claude keep-awake hook migration failed")
+        report_file_failure "$what" "$TARGET/settings.json" "$kept"
     fi
 }
 
@@ -288,7 +333,8 @@ remove_shipped_hook() {
     [ -L "$f" ] && return 0
     [ -f "$f" ] || return 0
     hook_digest_matches "$f" "$@" || return 0
-    rm -f -- "$f"
+    rm -f -- "$f" \
+        || report_failure "The retired hook $f could not be deleted. The next start tries again."
 }
 
 # retire_seeded_hook <name> <event> <sha256>... — unwire the hook's exact
@@ -296,8 +342,9 @@ remove_shipped_hook() {
 # and delete the shipped file. A missing file with wiring still present is a
 # dangling entry from a manual delete — unwired the same way.
 retire_seeded_hook() {
-    local name="$1" event="$2" installed status=0
+    local name="$1" event="$2" installed status=0 kept=""
     local migration_dir="$TARGET/.boxa-migrations" delete_file=false
+    local what="The retirement of the hook $name failed: its entry could not be removed from the Claude settings."
     shift 2
     installed="$TARGET/hooks/$name"
 
@@ -317,9 +364,12 @@ retire_seeded_hook() {
         fi
         return 0
     fi
-    mkdir -p "$migration_dir"
+    if ! mkdir -p "$migration_dir"; then
+        report_file_failure "$what" "$TARGET/settings.json" ""
+        return 0
+    fi
 
-    (
+    kept=$( (
         flock 9 || exit 3
         local source="" tmp=""
         source=$(mktemp "$TARGET/settings.json.source.XXXXXX") || exit 3
@@ -372,10 +422,10 @@ retire_seeded_hook() {
                 exit 4
             fi
         fi
-        mv "$tmp" "$TARGET/settings.json"
+        replace_shared_file "$TARGET/settings.json"
         tmp=""
         exit 0
-    ) 9>"$migration_dir/retire-${name%.sh}.lock" || status=$?
+    ) 9>"$migration_dir/retire-${name%.sh}.lock" ) || status=$?
 
     if [ "$status" -eq 0 ]; then
         if [ "$delete_file" = true ]; then
@@ -391,7 +441,7 @@ retire_seeded_hook() {
     elif [ "$status" -eq 4 ]; then
         : # concurrent settings write — retried on next start, file kept until then
     else
-        WARNINGS+=("Hook retirement of $name failed")
+        report_file_failure "$what" "$TARGET/settings.json" "$kept"
     fi
 }
 
@@ -450,12 +500,13 @@ pretrust_workspace_paths() {
     [ -n "${BOXA_PROJECT_HOST_PATH:-}" ] && paths+=("$BOXA_PROJECT_HOST_PATH")
     paths+=("/workspace/$PROJECT_NAME")
 
-    (
-        flock 9
+    local status=0 kept=""
+    kept=$( (
+        flock 9 || exit 3
 
         if [ ! -s "$TARGET/.claude.json" ] \
            || ! jq -e . "$TARGET/.claude.json" >/dev/null 2>&1; then
-            echo '{}' > "$TARGET/.claude.json"
+            echo '{}' > "$TARGET/.claude.json" || exit 3
         fi
 
         local needs_update=0 ws
@@ -469,16 +520,23 @@ pretrust_workspace_paths() {
         done
         [ "$needs_update" -eq 1 ] || exit 0
 
-        local paths_json tmp
-        paths_json=$(printf '%s\n' "${paths[@]}" | jq -R . | jq -s .)
-        tmp=$(mktemp "$TARGET/.claude.json.XXXXXX")
-        trap 'rm -f "$tmp"' EXIT
+        local paths_json source="" tmp=""
+        paths_json=$(printf '%s\n' "${paths[@]}" | jq -R . | jq -s .) || exit 3
+        source=$(mktemp "$TARGET/.claude.json.source.XXXXXX") || exit 3
+        trap '[ -z "${source:-}" ] || rm -f "$source"; [ -z "${tmp:-}" ] || rm -f "$tmp"' EXIT
+        tmp=$(mktemp "$TARGET/.claude.json.XXXXXX") || exit 3
+        cp -- "$TARGET/.claude.json" "$source" || exit 3
         jq --argjson paths "$paths_json" \
             'reduce $paths[] as $ws (.; .projects[$ws].hasTrustDialogAccepted = true)' \
-            "$TARGET/.claude.json" > "$tmp"
-        mv "$tmp" "$TARGET/.claude.json"
-        trap - EXIT
-    ) 9>"$TARGET/.claude.json.lock"
+            "$source" > "$tmp" || exit 3
+        replace_shared_file "$TARGET/.claude.json"
+        tmp=""
+        exit 0
+    ) 9>"$TARGET/.claude.json.lock" ) || status=$?
+
+    [ "$status" -eq 0 ] || report_file_failure \
+        "The Project could not be marked as trusted for Claude, so Claude may ask." \
+        "$TARGET/.claude.json" "$kept"
 }
 
 # Every-start. zshrc PATH filter ($^path(N-/)) drops missing dirs, so this
@@ -649,7 +707,7 @@ CODEX_WRAPPER
 print_summary() {
     if [ "$seeded" -gt 0 ]; then
         echo "Claude Code config seeded ($seeded file(s))"
-    else
+    elif [ "$failed" -eq 0 ]; then
         echo "Claude Code config OK"
     fi
 
@@ -659,6 +717,10 @@ print_summary() {
         for w in "${WARNINGS[@]}"; do
             echo -e "    \033[1;33m• $w\033[0m"
         done
+    fi
+
+    if [ "$failed" -gt 0 ]; then
+        echo -e "\033[1;31m==> $failed step(s) of the Claude setup failed, see the lines with \"boxa: ERROR\" above.\033[0m" >&2
     fi
 }
 
@@ -676,6 +738,7 @@ main() {
     repair_claude_bin
     repair_codex_bin
     print_summary
+    [ "$failed" -eq 0 ] || return "$EXIT_STEP_FAILED"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

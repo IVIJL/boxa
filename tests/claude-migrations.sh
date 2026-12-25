@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Migrations of the seeded Claude config (scripts/setup-claude.sh): retirement
 # of hooks boxa used to seed but no longer ships. The agent-awake hook
-# migrations live in tests/keep-awake.sh with the rest of that feature.
+# migrations live in tests/keep-awake.sh with the rest of that feature. Below:
+# what a whole run of the script does when a move of a migration fails.
 
 BOXA_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMPROOT="$(mktemp -d)"
@@ -153,6 +154,166 @@ assert_eq "customized wiring of a shipped copy survives retirement" 1 \
         "$claude_target/settings.json")"
 assert_eq "its shipped file survives too" true \
     "$(file_exists "$claude_target/hooks/success_notify.sh")"
+
+# A whole start: main runs, only the steps that write outside the Claude config
+# are replaced. The mv in front of the PATH fails for the file $MV_FAIL; with
+# MV_HALF=1 it first takes the target away, like a copy that stopped half way.
+start_dir="$TMPROOT/start"
+start_target="$start_dir/claude"
+start_notice="$start_dir/notice"
+mkdir -p "$start_dir/bin" "$start_target"
+real_mv="$(command -v mv)"
+cat > "$start_dir/bin/mv" <<EOF
+#!/bin/bash
+if [ -n "\${MV_FAIL:-}" ] && [ "\${!#}" = "\$MV_FAIL" ]; then
+    [ "\${MV_HALF:-}" != 1 ] || rm -f -- "\$MV_FAIL"
+    echo "mv: cannot move: No space left on device" >&2
+    exit 1
+fi
+exec "$real_mv" "\$@"
+EOF
+chmod +x "$start_dir/bin/mv"
+
+# run_start [file whose replacement fails]: sets start_rc, start_steps; the
+# output is in $start_dir/out.
+run_start() {
+    start_rc=0
+    : > "$start_dir/steps"
+    # shellcheck disable=SC2016
+    PATH="$start_dir/bin:$PATH" MV_FAIL="${1:-}" STEPS="$start_dir/steps" \
+        BOXA_CLAUDE_DEFAULTS="$claude_defaults" BOXA_CLAUDE_TARGET="$start_target" \
+        BOXA_SETUP_NOTICE="$start_notice" \
+        BOXA_PROJECT_NAME=demo BOXA_PROJECT_HOST_PATH=/work/demo \
+        bash -c '
+            source "$1"
+            for step in make_workspace_symlink ensure_npm_global_path bootstrap_codex_cli \
+                    bootstrap_agent_browser_cli repair_claude_bin repair_codex_bin; do
+                eval "$step() { echo $step >> \"\$STEPS\"; }"
+            done
+            main' _ "$BOXA_DIR/scripts/setup-claude.sh" \
+        > "$start_dir/out" 2>&1 < /dev/null || start_rc=$?
+    start_steps="$(wc -l < "$start_dir/steps" | tr -d ' ')"
+}
+staging_files() {
+    find "$start_target" -name '*.json.*' ! -name '*.lock' -o -name 'agent-awake.sh.*'
+}
+tree_digest() {
+    (cd "$start_target" && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2)
+}
+
+run_start
+assert_eq "first start ends with 0" 0 "$start_rc"
+assert_eq "first start seeds" 1 "$(grep -c 'config seeded' "$start_dir/out")"
+assert_eq "first start runs every later step" 6 "$start_steps"
+first_digest="$(tree_digest)"
+run_start
+assert_eq "second start ends with 0" 0 "$start_rc"
+assert_eq "second start says only that the config is OK" "Claude Code config OK" \
+    "$(< "$start_dir/out")"
+assert_eq "second start changes nothing" "$first_digest" "$(tree_digest)"
+assert_eq "a good start leaves no notice" false "$(file_exists "$start_notice")"
+
+settings="$start_target/settings.json"
+edit_settings() {
+    jq "$@" "$settings" > "$start_dir/edited.json"
+    cat "$start_dir/edited.json" > "$settings"
+}
+wire_shipped() {    # <name> <event> <fixture>
+    cp "$BOXA_DIR/tests/fixtures/claude-hooks/$3" "$start_target/hooks/$1"
+    # shellcheck disable=SC2016
+    edit_settings --arg ev "$2" --arg cmd "/home/node/.claude/hooks/$1" \
+        '.hooks[$ev] = ((.hooks[$ev] // []) + [{hooks: [{type: "command", command: $cmd}]}])'
+}
+
+# assert_failed_move <label> <file> <check>: the prepared migration fails at
+# the move of <file>, keeps it, says so, and the next start completes it.
+assert_failed_move() {
+    local label="$1" file="$2" check="$3" before after
+    before="$(sha256sum < "$file")"
+    assert_eq "$label: is pending" false "$("$check")"
+    run_start "$file"
+    after="$(sha256sum < "$file")"
+    assert_eq "$label: failed move ends with 75" 75 "$start_rc"
+    assert_eq "$label: original is unchanged" "$before" "$after"
+    assert_eq "$label: says what failed and where the data is" 1 \
+        "$(grep 'boxa: ERROR: ' "$start_dir/out" | grep -F "$file" | grep -c 'The next start tries again')"
+    assert_eq "$label: notice for docker logs has the same line" \
+        "$(sed -n 's/^boxa: ERROR: //p' "$start_dir/out")" "$(cat "$start_notice" 2>/dev/null)"
+    assert_eq "$label: does not say OK" 0 "$(grep -c 'config OK' "$start_dir/out")"
+    assert_eq "$label: later steps still run" 6 "$start_steps"
+    assert_eq "$label: no staging file stays" "" "$(staging_files)"
+    rm -f "$start_notice"
+    run_start
+    assert_eq "$label: next start ends with 0" 0 "$start_rc"
+    assert_eq "$label: next start completes it" true "$("$check")"
+}
+
+# Checks are called by name from assert_failed_move.
+# shellcheck disable=SC2317,SC2329
+{
+approval_retired() { jq 'has("enableAllProjectMcpServers") | not' "$settings"; }
+awake_wired() { jq '[.hooks.PreToolUse[]?.hooks[]?.command] | any(endswith("agent-awake.sh busy"))' "$settings"; }
+awake_current() { cmp -s "$claude_defaults/hooks/agent-awake.sh" "$start_target/hooks/agent-awake.sh" && echo true || echo false; }
+project_trusted() { jq '.projects["/work/demo"].hasTrustDialogAccepted == true' "$start_target/.claude.json"; }
+retired() {
+    if [ -e "$start_target/hooks/$1" ] || grep -qF "$1" "$settings"; then echo false; else echo true; fi
+}
+interaction_retired() { retired interaction_notify.sh; }
+success_retired() { retired success_notify.sh; }
+question_retired() { retired question_notify.sh; }
+}
+
+edit_settings '.enableAllProjectMcpServers = true | .mine = "keep"'
+rm -f "$start_target/.boxa-migrations/enable-all-project-mcp-servers"
+assert_failed_move "project MCP approval" "$settings" approval_retired
+edit_settings 'del(.hooks.PreToolUse)'
+assert_failed_move "keep-awake wiring" "$settings" awake_wired
+printf '# older\n' >> "$start_target/hooks/agent-awake.sh"
+assert_failed_move "keep-awake hook file" "$start_target/hooks/agent-awake.sh" awake_current
+wire_shipped interaction_notify.sh UserPromptSubmit interaction_notify_shipped.sh
+assert_failed_move "interaction hook" "$settings" interaction_retired
+wire_shipped success_notify.sh Stop success_notify_ntfy_shipped.sh
+assert_failed_move "success hook" "$settings" success_retired
+wire_shipped question_notify.sh Notification question_notify_ntfy_shipped.sh
+assert_failed_move "question hook" "$settings" question_retired
+printf '{"projects": {"/other": {"mine": 1}}}\n' > "$start_target/.claude.json"
+assert_failed_move "Project trust" "$start_target/.claude.json" project_trusted
+assert_eq "user data outlives all failures" '["keep",1]' \
+    "$(jq -c --slurpfile c "$start_target/.claude.json" '[.mine, $c[0].projects["/other"].mine]' "$settings")"
+
+# The move took the old file away and did not finish: the copy stays, is named.
+edit_settings 'del(.hooks.PreToolUse)'
+before="$(< "$settings")"
+MV_HALF=1 run_start "$settings"
+kept="$(sed -n 's/^boxa: ERROR: .* its earlier content is in \(.*\)\. Compare.*/\1/p' "$start_dir/out" | head -n 1)"
+assert_eq "half-done move ends with 75" 75 "$start_rc"
+assert_eq "half-done move keeps the earlier content and names the file" "$before" \
+    "$(cat "${kept:-/nonexistent}" 2>/dev/null)"
+
+# The launcher: 75 does not stop the start, every other failure still does.
+mkdir -p "$start_dir/launch"
+launch_lines="$(sed -n "s/^ *'\(.*setup-claude\.sh.*\)'\$/\1/p" "$BOXA_DIR/docker-run.sh")"
+assert_eq "both launcher calls run the same setup" "2 1" \
+    "$(wc -l <<< "$launch_lines" | tr -d ' ') $(sort -u <<< "$launch_lines" | wc -l | tr -d ' ')"
+launch_line="$(head -n 1 <<< "$launch_lines")"
+for case in "0 0 0" "0 75 0" "0 1 1" "75 0 75"; do
+    read -r docker_rc claude_rc want <<< "$case"
+    printf '#!/bin/sh\nexit %s\n' "$docker_rc" > "$start_dir/launch/start-rootless-docker.sh"
+    printf '#!/bin/sh\nexit 0\n' > "$start_dir/launch/setup-chezmoi.sh"
+    printf '#!/bin/sh\nexit %s\n' "$claude_rc" > "$start_dir/launch/setup-claude.sh"
+    chmod +x "$start_dir/launch/"*.sh
+    rc=0
+    bash -c "${launch_line//\/usr\/local\/bin/$start_dir/launch}" || rc=$?
+    assert_eq "launcher with docker setup $docker_rc, Claude setup $claude_rc" "$want" "$rc"
+done
+
+# PID 1 copies the notice to its stderr, which is `docker logs`.
+relay="$(sed -n '/^relay_setup_notice() {$/,/^}$/p' "$BOXA_DIR/scripts/boxa-entrypoint.sh")"
+run_relay() { bash -c "set -euo pipefail; $relay"$'\nrelay_setup_notice "$1"; echo alive' _ "$start_notice" 2>&1; }
+printf 'first \033[31mred\nsecond' > "$start_notice"
+assert_eq "PID 1 logs each line, without control characters" \
+    $'boxa: ERROR: Claude setup: first [31mred\nboxa: ERROR: Claude setup: second\nalive' "$(run_relay)"
+assert_eq "PID 1 logs a notice once" alive "$(run_relay)"
 
 if [ "$fail_count" -gt 0 ]; then
     printf '\n%d test(s) failed.\n' "$fail_count"

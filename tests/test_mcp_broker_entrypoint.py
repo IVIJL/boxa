@@ -395,7 +395,8 @@ class DockerRunMountTests(unittest.TestCase):
     def test_pending_activations_rechecked_after_runtime_setup_on_every_start(self):
         setup = (
             "'/usr/local/bin/start-rootless-docker.sh && "
-            "/usr/local/bin/setup-chezmoi.sh && /usr/local/bin/setup-claude.sh'"
+            "/usr/local/bin/setup-chezmoi.sh && "
+            "{ /usr/local/bin/setup-claude.sh || [ \"$?\" -eq 75 ]; }'"
         )
         self.assertEqual(self.text.count("reevaluate_pending_mcp \""), 2)
         self.assertIn(

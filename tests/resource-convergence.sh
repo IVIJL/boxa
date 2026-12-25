@@ -233,7 +233,7 @@ else
     restart_exited_container boxa-app /work/app 2g 3g >/dev/null
     restart_calls="$(< "$calls")"
     assert_eq "stopped Container converges before docker start" \
-        $'write-dns\nconverge:boxa-app /work/app 2g 3g stopped\ndocker:start boxa-app\ndocker:exec -u node boxa-app bash -c /usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && /usr/local/bin/setup-claude.sh\npending:/work/app' \
+        $'write-dns\nconverge:boxa-app /work/app 2g 3g stopped\ndocker:start boxa-app\ndocker:exec -u node boxa-app bash -c /usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && { /usr/local/bin/setup-claude.sh || [ "$?" -eq 75 ]; }\npending:/work/app' \
         "$restart_calls"
 
     : > "$calls"

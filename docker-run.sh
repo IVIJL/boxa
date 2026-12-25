@@ -3517,9 +3517,10 @@ restart_exited_container() {
     _boxa::record_project "$mcp_project_path" "${name#boxa-}"
     # Root-context setup (firewall, gitconfig, host-home symlink) is handled by
     # the entrypoint on every container start. Here we only run the user-mode
-    # setup as node.
+    # setup as node. 75 from setup-claude.sh means that a step failed, was
+    # reported and is tried again at the next start: the start goes on.
     docker exec -u node "$name" bash -c \
-        '/usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && /usr/local/bin/setup-claude.sh'
+        '/usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && { /usr/local/bin/setup-claude.sh || [ "$?" -eq 75 ]; }'
     reevaluate_pending_mcp "$mcp_project_path"
     warn_if_dns_broken "$name"
     # Re-apply port routes
@@ -8204,8 +8205,9 @@ fi
 
 # Root-context setup (firewall, gitconfig, host-home symlink, IDE server
 # ownership) is handled by the entrypoint on every container start.
+# 75 from setup-claude.sh: see restart_exited_container.
 docker exec -u node "$CONTAINER_NAME" bash -c \
-    '/usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && /usr/local/bin/setup-claude.sh'
+    '/usr/local/bin/start-rootless-docker.sh && /usr/local/bin/setup-chezmoi.sh && { /usr/local/bin/setup-claude.sh || [ "$?" -eq 75 ]; }'
 reevaluate_pending_mcp "$PROJECT_PATH"
 
 warn_if_dns_broken "$CONTAINER_NAME"

@@ -344,8 +344,22 @@ shutdown_handler() {
 
 trap shutdown_handler SIGTERM SIGINT
 
+# Copy what setup-claude.sh could not do to `docker logs`; only PID 1 can write
+# there. Any process of node can write the file, so only a limited length of
+# plain ASCII gets through, and each line gets a prefix.
+relay_setup_notice() {
+    local notice="$1" line
+    [ -f "$notice" ] && mv -fT -- "$notice" "$notice.read" 2>/dev/null || return 0
+    head -c 8192 -- "$notice.read" | LC_ALL=C tr -cd '\012\040-\176' \
+        | while IFS= read -r line || [ -n "$line" ]; do
+            printf 'boxa: ERROR: Claude setup: %s\n' "$line" >&2
+        done || true
+    rm -f -- "$notice.read"
+}
+
 # bash ignores signals during foreground sleep; run sleep in background and wait.
 while true; do
+    relay_setup_notice /dev/shm/boxa-setup-claude.notice || true
     sleep 60 &
     wait $! || true
 done
