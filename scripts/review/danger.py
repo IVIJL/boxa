@@ -141,39 +141,49 @@ def _hint(state: State, page: bool = True) -> str:
 
 def _loss(cfg: guard.Config, state: State) -> dict:
     """Where Abort goes back to, and the commits no other branch or tag has
-    then. Both come from the state, so a planted one can name anything."""
+    then. Both come from the state, so a planted one can name anything. The
+    rest is for a view and may be cut; ``binds`` stands for all of it: where
+    the branch is and every commit that is lost."""
     def read(name: str) -> str:
         data = fsops.read_regular(os.path.join(state.gitdir, name), 1024)
-        return (data or b"").decode("utf-8", "replace").strip()
+        return os.fsdecode((data or b"").strip())
 
     def git(*args: str) -> tuple:
         code, out = guard._query(cfg, state.gitdir, *args)
-        return code, out.decode("utf-8", "replace").strip()
+        return code, os.fsdecode(out.strip())
+
+    def shown(text: str) -> str:
+        return os.fsencode(text).decode("utf-8", "replace")
 
     if state.op == "rebase":
         start, branch = read("rebase-merge/orig-head"), read("rebase-merge/head-name")
     else:
         start, branch = read("sequencer/head"), git("symbolic-ref", "--quiet", "HEAD")[1]
-    if not branch.startswith("refs/heads/") \
-            or git("rev-parse", "--verify", "--quiet", branch)[0] != 0:
-        branch = ""
+    code, tip = git("rev-parse", "--verify", "--quiet", branch) \
+        if branch.startswith("refs/heads/") else (1, "")
+    if code != 0:
+        branch = tip = ""
     code, target = 1, ""
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", start):
         code, target = git("log", "-1", "--no-show-signature", "--no-color", "--abbrev=12",
                            "--format=%h %s", start, "--")
     if code != 0:
-        return {"branch": branch, "target": "", "commits": "", "remark": ""}
+        return {"branch": shown(branch), "target": "", "commits": "", "remark": "",
+                "binds": _short_hash(tip)}
+    # One command for the view and for `binds`, from the commit that `binds`
+    # names: without a pause the branch can move in between.
     code, commits = git(
-        "log", "--no-show-signature", "--no-color", "--abbrev=12", "--format=%h %s",
-        f"--max-count={_LOST_SHOWN + 1}", "HEAD", *([branch] if branch else []), "--not", start,
+        "log", "--no-show-signature", "--no-color", "--abbrev=12", "--format=%H %h %s",
+        "HEAD", *([tip] if branch else []), "--not", start,
         *([f"--exclude={branch[len('refs/heads/'):]}"] if branch else []), "--branches",
         "--remotes", "--tags", "--")
     if code != 0:
         raise guard.GuardError("git log failed, so it is not known what Abort would lose")
-    rows = commits.split("\n") if commits else []
-    return {"branch": branch, "target": target, "commits": "\n".join(rows[:_LOST_SHOWN]),
+    rows = [row.partition(" ") for row in commits.split("\n")] if commits else []
+    return {"branch": shown(branch), "target": shown(target),
+            "commits": shown("\n".join(row for _, _, row in rows[:_LOST_SHOWN])),
             "remark": f"Only the last {_LOST_SHOWN} are listed." if len(rows) > _LOST_SHOWN
-            else ""}
+            else "", "binds": _short_hash(tip, *(commit for commit, _, _ in rows))}
 
 
 def loss_text(doc: dict) -> list:

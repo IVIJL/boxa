@@ -60,6 +60,7 @@ __all__ = ["main", "SWEEP_INTERVAL", "GC_INTERVAL"]
 
 SWEEP_INTERVAL = 1.0
 GC_INTERVAL = 3600.0
+SEND_WAIT = 40.0  # the end waits for a notification being sent; Windows gets 30 s for one
 _ROOT_RE = re.compile(r"^/r/[0-9a-f]{16}$")
 _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -86,6 +87,34 @@ def _server_alive(info: Optional[dict]) -> bool:
     return True
 
 
+class _Ending(Exception):
+    """The server ends, so nothing with a link may be sent any more."""
+
+
+class _Sender:
+    """The desktop of the sweep, which can be closed: a link leads nowhere
+    without the server. What is not sent is not recorded as sent, so the next
+    server announces it."""
+
+    def __init__(self, platform: Platform) -> None:
+        self._platform, self._sending, self._closed = platform, threading.Lock(), False
+
+    def notify(self, *args, **kw) -> bool:
+        with self._sending:
+            if self._closed:
+                raise _Ending
+            return self._platform.notify(*args, **kw)
+
+    def clear(self, tags: list) -> None:
+        self._platform.clear(tags)
+
+    def close(self, wait: float) -> None:
+        """Send nothing more, and wait for what is being sent."""
+        self._closed = True
+        if self._sending.acquire(timeout=wait):
+            self._sending.release()
+
+
 def cmd_serve(svc: ReviewService, args, platform: Platform,
               stop: Optional[threading.Event] = None, ready: Optional[threading.Event] = None,
               query: lifecycle.Query = lifecycle.protected_containers) -> int:
@@ -102,7 +131,7 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
     svc.store.write_server_info({"instance": server.instance, "port": server.port,
                                  "root": server.root, "pid": os.getpid(),
                                  "started_at": time.time()})
-    idle = None
+    idle, sender = None, _Sender(platform)
 
     def needed() -> Optional[list]:
         """A waiting Git command keeps the server like a Container does."""
@@ -119,10 +148,10 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
             try:
                 svc.sweep()
                 if not args.no_notify:
-                    svc.notify(platform, server.instance, server.base_url)
-                    svc.notify_requests(platform, server.instance, server.base_url,
+                    svc.notify(sender, server.instance, server.base_url)
+                    svc.notify_requests(sender, server.instance, server.base_url,
                                         server.has_session)
-                    svc.notify_rebase(platform, server.instance, server.base_url,
+                    svc.notify_rebase(sender, server.instance, server.base_url,
                                       server.has_session)
                 else:
                     svc.requests_due()  # still logged
@@ -131,6 +160,8 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 if time.time() - last_gc > GC_INTERVAL:
                     svc.store.gc()
                     last_gc = time.time()
+            except _Ending:
+                return
             except (PolicyError, LocationError) as exc:
                 print(f"boxa review: {exc}", file=sys.stderr, flush=True)
             except Exception as exc:  # noqa: BLE001 - keep serving; report the class only
@@ -157,8 +188,9 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 stop.set()
     finally:
         server.shutdown()
-        worker.join(timeout=5)
         svc.store.clear_server_info(server.instance)
+        sender.close(SEND_WAIT)  # before the farewell, which takes back what was sent
+        worker.join(timeout=5)
         try:
             if not args.no_notify:  # no link may outlive the server it leads to
                 svc.states.farewell(platform)

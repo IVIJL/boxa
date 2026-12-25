@@ -57,8 +57,9 @@ IDLE_INTERVAL = 5.0
 IDLE_FAILURES = 3
 # How long a launcher waits for the server it started to report ready.
 START_WAIT = 20.0
-# How long a launched server waits for the lock of a server that is ending.
-SERVER_LOCK_WAIT = 15.0
+# How long a launched server waits for the lock of a server that is ending,
+# which may wait for a notification that is being sent.
+SERVER_LOCK_WAIT = 60.0
 LIFECYCLE_WAIT = START_WAIT + 10.0
 MANUAL_START = "boxa review serve"
 

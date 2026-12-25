@@ -197,6 +197,70 @@ class Show(Base):
         self.fx.git("update-ref", "refs/heads/work", new)
         self.assertEqual(self.svc.states.decide(state, "abort", shown)["phase"], "changed")
 
+    def saved_branch(self, name, commit):
+        """A planted rebase of a detached HEAD that would reset ``name`` to
+        ``main``; returns what was shown and a way to move the branch."""
+        self.fx.git("checkout", "-q", "--detach")
+        ref = os.fsencode("refs/heads/") + name
+
+        def move(to):
+            subprocess.run(["git", "update-ref", ref, to], cwd=self.fx.project,
+                           env=self.fx.env(), check=True)
+        move(commit)
+        self.fx.plant()
+        for path, data in (("orig-head", os.fsencode(self.fx.out("rev-parse", "main"))),
+                           ("head-name", ref)):
+            with open(os.path.join(self.fx.gitdir, "rebase-merge", path), "wb") as fh:
+                fh.write(data + b"\n")
+        return self.svc.states.view(self.one()), move
+
+    def chain(self, start, *subjects, date="2020-01-01T00:00:00Z"):
+        made = [start]
+        for subject in subjects:
+            made.append(self.fx.out("commit-tree", "-p", made[-1], "-m", subject, "main^{tree}",
+                                    env=self.fx.env(GIT_COMMITTER_DATE=date)))
+        return made[1:]
+
+    def refused(self, state, shown, ref, now):
+        answer = self.svc.states.decide(state, "abort", shown["digest"])
+        self.assertEqual(answer["phase"], "changed", answer)
+        self.assertEqual(self.fx.out("for-each-ref", "--format=%(objectname)", ref), now)
+
+    def test_a_decision_binds_the_commits_that_are_not_listed(self):
+        """The listing ends after 50, and the branch is behind them."""
+        older, newer = self.chain("main", "private one", "private two")
+        self.fx.git("checkout", "-q", "--detach", self.chain(
+            "main", *map(str, range(60)), date="2030-01-01T00:00:00Z")[-1])
+        shown, move = self.saved_branch(b"work", newer)
+        self.assertNotIn("private", shown["loss"]["commits"])
+        self.assertEqual(shown["loss"]["remark"], "Only the last 50 are listed.")
+        move(older)
+        self.assertEqual(self.svc.states.view(self.one())["loss"]["commits"],
+                         shown["loss"]["commits"])
+        self.refused(self.one(), shown, "refs/heads/work", older)
+
+    def test_a_decision_binds_where_the_branch_stands(self):
+        """Another branch has its commits, so none is lost, but Abort moves it."""
+        older, newer = self.chain("main", "one", "two")
+        self.fx.git("branch", "other", newer)
+        shown, move = self.saved_branch(b"work", newer)
+        self.assertEqual(shown["loss"]["commits"], "")
+        move(older)
+        self.refused(self.one(), shown, "refs/heads/work", older)
+
+    def test_a_branch_whose_name_is_not_utf8_counts_too(self):
+        older, newer = self.chain("main", "private one", "private two")
+        for name in (b"caf\xe9", "nbsp\u00a0".encode()):
+            with self.subTest(name):
+                shown, move = self.saved_branch(name, older)
+                self.assertIn("private one", shown["loss"]["commits"])
+                self.assertIn(name.decode("utf-8", "replace"), shown["loss"]["branch"])
+                self.page(self.user())
+                move(newer)
+                self.refused(self.one(), shown, "refs/heads/" + name.decode(
+                    "utf-8", "replace").replace("\ufffd", "*"), newer)
+                move(self.fx.out("rev-parse", "main"))
+
     def test_every_gitdir_the_check_reports_has_its_own_state(self):
         self.fx.plant()
         self.fx.plant(os.path.join(self.fx.gitdir, "modules", "libs", "sub"))
@@ -941,7 +1005,8 @@ class Announce(Base):
 
     def serve(self, desktop, no_notify=False):
         """The real serve loop in a thread: ``stop()``."""
-        self.fx.stop_server()
+        if self.fx.server:
+            self.fx.stop_server()
         stop, ready = threading.Event(), threading.Event()
         svc = ReviewService(self.fx.paths, log=self.fx.log.append)
         args = argparse.Namespace(port=0, no_notify=no_notify)
@@ -969,6 +1034,68 @@ class Announce(Base):
         self.assertEqual([(w["quiet"], w["tag"]) for w in last], [(True, self.one().id)])
         self.assertIn("boxa review show", last[0]["body"])
         self.assertEqual(len(self.alerts(self.desktop)), 1)
+
+    def held_back(self):
+        """A server whose notification for a waiting Git command does not come
+        back, and a state that appears meanwhile: ``(desktop, end)``. The
+        desktop has everything in ``order``."""
+        class Slow(rs.Recorder):
+            def __init__(self):
+                super().__init__()
+                self.order, self.entered, self.go = [], threading.Event(), threading.Event()
+
+            def notify(self, title, body, url, *args, **kw):
+                self.entered.set()
+                self.go.wait(30)
+                self.order.append(title)
+                return super().notify(title, body, url, *args, **kw)
+
+            def clear(self, tags):
+                self.order.append(list(tags))
+                super().clear(tags)
+        desktop = Slow()
+        self.addCleanup(desktop.go.set)
+        request = approval.Request(self.svc.guard_dir, {
+            "command": "git rebase --continue", "op": "rebase", "projects": [self.fx.project],
+            "directory": self.fx.project, "programs": 1, "findings": ["x"], "commits": "",
+            "remark": "", "containers": [], "down": "", "fingerprint": ""}, 600)
+        self.addCleanup(request.close)
+        end = self.serve(desktop)
+        self.assertTrue(desktop.entered.wait(10))
+        self.fx.plant()
+        return desktop, end
+
+    def announced_by_the_next_server(self):
+        desktop = rs.Recorder()
+        end = self.serve(desktop)
+        gd.wait_for(lambda: len(desktop.notifications) == 2)
+        end()
+        self.assertEqual(sorted((n["title"], n["quiet"]) for n in desktop.notifications),
+                         [("DANGER: do NOT continue the rebase yet", False),
+                          ("Git waits for your decision", False)])
+
+    def test_no_link_is_sent_after_the_end_of_the_server(self):
+        desktop, end = self.held_back()
+        timer = threading.Timer(6, desktop.go.set)
+        timer.start()
+        self.addCleanup(timer.join)
+        end()
+        time.sleep(0.5)  # the sweep would go on
+        self.assertEqual(desktop.order, ["Git waits for your decision", []])
+        self.assertFalse(any("not delivered" in m for m in self.fx.log))
+        self.announced_by_the_next_server()
+
+    def test_a_notification_that_never_comes_back_does_not_hold_the_end(self):
+        desktop, end = self.held_back()
+        with mock.patch.object(cli, "SEND_WAIT", 0.2):
+            before = time.monotonic()
+            end()
+        self.assertLess(time.monotonic() - before, 10)
+        self.assertEqual(desktop.order, [[]])
+        desktop.go.set()
+        time.sleep(0.5)
+        self.assertEqual(desktop.order, [[], "Git waits for your decision"])  # no DANGER after it
+        self.announced_by_the_next_server()
 
     def test_a_server_without_notifications_only_logs(self):
         self.fx.plant()

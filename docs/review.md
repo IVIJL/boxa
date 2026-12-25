@@ -239,6 +239,10 @@ lead nowhere:
 - **macOS** with `terminal-notifier`: replaced and removed one by one, not all
   at the end of the server.
 
+A server that ends sends nothing more, and waits up to 40 seconds for a
+notification that is being sent before it takes them back. What was not sent,
+the next server announces.
+
 The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
 removes nothing. Until the next server starts, a click on such a toast ends in
 the browser's connection error. That is why the last line of a DANGER

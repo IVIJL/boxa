@@ -503,7 +503,8 @@ Continuing is not one of them: that is a Git command, and the guard asks then.
 - **What Abort loses** comes from the state, so a planted state can name any
   starting point. Read it before you abort. It lists the commits that would be
   in no branch and no tag (at most 50), and says that uncommitted changes in
-  tracked files are lost.
+  tracked files are lost. The decision binds all of them, also those that are
+  not listed, and where the branch stands.
 - **Where Abort is not offered.** Git reads its configuration and hooks where
   it runs. In a linked worktree, a submodule that is not converted, or a
   Project whose protection is not intact, a Container can write those or the
