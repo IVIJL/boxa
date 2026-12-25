@@ -865,6 +865,11 @@ Constraints:
 - **TTY-gated.** The picker only fires when both stdin and stderr are
   TTYs. Non-interactive callers (hooks, cron, scripted pipelines) see
   the original error or idempotent no-op, unchanged.
+- **A named box is never swapped when something ends.** `stop` and
+  `allow-for --stop` offer the picker only when the user named no Project
+  (the dispatcher then passes `--from-cwd`). With a name they stop nothing
+  else: a missing session stays a no-op, a missing Container is an error.
+  Changed 2026-12-25; before, a typo could end another box's session.
 - **`start` is exempt.** Start has no "wrong session" case — when no
   state file exists, the right answer is to launch a new one, not pick
   an unrelated session. Start retains its existing container-running

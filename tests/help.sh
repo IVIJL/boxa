@@ -138,7 +138,7 @@ assert_contains "unknown command points at boxa help" \
 
 literal_help_output="$(run_boxa stop help 2>&1 || true)"
 assert_contains "literal help target reaches command parsing" \
-    "Container boxa-help is not running." "$literal_help_output"
+    "There is no Container boxa-help." "$literal_help_output"
 
 if [ "$fail_count" -gt 0 ]; then
     printf '\n%d test(s) failed.\n' "$fail_count"

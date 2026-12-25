@@ -340,12 +340,12 @@ _usage() {
     cat <<'EOF'
 Usage:
   agent-browser-broker.sh start      <container>
-  agent-browser-broker.sh stop       <container>
+  agent-browser-broker.sh stop       [--from-cwd] <container>
   agent-browser-broker.sh status     <container>
   agent-browser-broker.sh open       <container> <url> [<url>...]
   agent-browser-broker.sh paste      <container>
   agent-browser-broker.sh allow-for  <minutes> <container>
-  agent-browser-broker.sh allow-for  --stop    <container>
+  agent-browser-broker.sh allow-for  --stop    [--from-cwd] <container>
   agent-browser-broker.sh allow      [<domain>]
   agent-browser-broker.sh deny       <domain>
   agent-browser-broker.sh blocked    [<container> | --from-cwd <container>]
@@ -391,6 +391,13 @@ _container_exists() {
     docker ps -a --filter "name=^${1}$" --format '{{.Names}}' | grep -q .
 }
 
+# For the commands that end something: a named Container that does not exist
+# is an error, not a no-op and not a reason to offer another one.
+_require_existing_container() {
+    _container_exists "$1" \
+        || _die "There is no Container $1. Nothing was stopped. List the Containers: boxa ls (running), docker ps -a --filter name=boxa- (all)"
+}
+
 # --- Missing-session picker --------------------------------------------------
 
 # Offer an interactive picker over OTHER live sessions when the caller's
@@ -408,7 +415,9 @@ _container_exists() {
 #     idempotent-no-op message.
 #
 # Explicit-token semantics are preserved: this never silently rewrites the
-# caller's argument. The user must confirm by selecting an entry.
+# caller's argument. The user must confirm by selecting an entry. `stop` and
+# `allow-for --stop` offer it only with --from-cwd: whoever names a box to
+# stop means that box.
 _offer_session_picker() {
     local missing_token="$1"
     [ -t 0 ] || return 1
@@ -5576,17 +5585,20 @@ cmd_agent_blocked() {
 # --- subcommand: allow-for ---------------------------------------------------
 
 cmd_allow_for() {
-    # Parse args: either `<minutes> [<container>]` or `--stop [<container>]`.
+    # Parse args: either `<minutes> [<container>]` or
+    # `--stop [--from-cwd] [<container>]`.
     # Mirrors how the firewall allow-for dispatch in docker-run.sh shapes
     # its parsing, just at the broker level — the broker is the canonical
     # single entry point for this slice.
     local stop_mode=false
     local minutes=""
     local container=""
+    local -a stop_flags=()
     local arg
     for arg in "$@"; do
         case "$arg" in
             --stop) stop_mode=true ;;
+            --from-cwd) stop_flags=(--from-cwd) ;;
             ''|*[!0-9]*)
                 [ -z "$container" ] || _die "Unexpected extra argument: ${arg}"
                 container="$arg"
@@ -5599,7 +5611,7 @@ cmd_allow_for() {
     done
 
     if [ "$stop_mode" = true ]; then
-        cmd_allow_for_stop "$container"
+        cmd_allow_for_stop ${stop_flags[@]+"${stop_flags[@]}"} "$container"
         return
     fi
 
@@ -5715,17 +5727,22 @@ PY
 }
 
 cmd_allow_for_stop() {
-    local container
+    local container from_cwd=false
+    if [ "${1:-}" = --from-cwd ]; then
+        from_cwd=true
+        shift
+    fi
     container="$(_require_container_arg "${1:-}")"
 
     local state_file
     state_file="$(_state_file "$container")"
     if [ ! -f "$state_file" ]; then
         local replacement
-        if replacement="$(_offer_session_picker "$container")"; then
+        if [ "$from_cwd" = true ] && replacement="$(_offer_session_picker "$container")"; then
             container="$replacement"
             state_file="$(_state_file "$container")"
         else
+            [ "$from_cwd" = true ] || _require_existing_container "$container"
             _log "No Agent-browser session for ${container}."
             return 0
         fi
@@ -5799,7 +5816,11 @@ PY
 # --- subcommand: stop --------------------------------------------------------
 
 cmd_stop() {
-    local container
+    local container from_cwd=false
+    if [ "${1:-}" = --from-cwd ]; then
+        from_cwd=true
+        shift
+    fi
     container="$(_require_container_arg "${1:-}")"
 
     local state_file
@@ -5807,10 +5828,11 @@ cmd_stop() {
 
     if [ ! -f "$state_file" ]; then
         local replacement
-        if replacement="$(_offer_session_picker "$container")"; then
+        if [ "$from_cwd" = true ] && replacement="$(_offer_session_picker "$container")"; then
             container="$replacement"
             state_file="$(_state_file "$container")"
         else
+            [ "$from_cwd" = true ] || _require_existing_container "$container"
             _log "No Agent-browser session for ${container} (idempotent no-op)."
             return 0
         fi
