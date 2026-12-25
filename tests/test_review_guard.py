@@ -37,8 +37,11 @@ import resource
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -643,6 +646,40 @@ class Question(Base):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         with open(os.path.join(self.fx.engine, "env")) as fh:
             self.assertEqual(json.load(fh), {"HOME": self.fx.home})
+
+
+class AnotherProcess(unittest.TestCase):
+    """Waiting for a process that is no child, without ``os.pidfd_open``."""
+
+    def waits(self, pid, started):
+        thread = threading.Thread(target=guard._wait_until_ended, args=(pid, started), daemon=True)
+        thread.start()
+        thread.join(0.4)
+        return thread
+
+    def test_it_waits_for_this_process_and_not_for_its_number(self):
+        proc = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        started = guard._started(proc.pid)
+        self.assertGreater(started, 0)
+        self.assertFalse(self.waits(proc.pid, started - 1).is_alive(), "the number is used again")
+        thread = self.waits(proc.pid, started)
+        self.assertTrue(thread.is_alive())
+        with mock.patch.object(guard, "_started", side_effect=PermissionError):
+            time.sleep(0.3)
+        self.assertTrue(thread.is_alive(), "unknown is not ended")
+        proc.kill()  # nobody has collected it yet, but it runs no more
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+
+    def test_a_name_with_spaces_and_brackets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = os.path.join(folder, "a) R 1 (b")
+            os.symlink("/bin/sleep", program)
+            with subprocess.Popen([program, "60"]) as proc:
+                self.assertGreater(guard._started(proc.pid), 1)
+                proc.kill()
 
 
 class RunningRebase(unittest.TestCase):

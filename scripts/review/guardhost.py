@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -33,7 +34,8 @@ MARKER = b"# boxa-git-guard:"
 _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULES = ("__init__.py", "approval.py", "fsops.py", "gitcheck.py", "gitlayout.py", "guard.py",
            "paths.py", "policy.py")
-PYTHON = "/usr/bin/python3"
+PYTHON = "/usr/bin/python3"  # runs the guard, whatever ``python3`` in PATH is
+MIN_PYTHON = (3, 9)
 SHELL = "/bin/bash"
 ENV = "/usr/bin/env"  # starts the shell, see the first line of git-guard.sh
 REAL_GIT = "/usr/bin/git"
@@ -140,6 +142,45 @@ def _owned(owner: int, path: str) -> list:
     """Problems of a file and its directories; a system link is followed."""
     real = os.path.realpath(path)
     return [p for p in (_not_only(owner, item) for item in _chain(real)) if p]
+
+
+# Runs in the interpreter it asks about, with the guard's own flags. The first
+# line has to work in any Python.
+_PROBE = """import sys
+print("%d.%d.%d" % sys.version_info[:3])
+sys.stdout.flush()
+if list(sys.version_info[:2]) >= [int(n) for n in sys.argv[2:4]]:
+    sys.path.insert(0, sys.argv[1])
+    import base64, shutil
+    import review.guard
+"""
+
+
+def interpreter_problem(python: str) -> str:
+    """Why this interpreter cannot run the guard; "" when it can."""
+    wanted = ".".join(map(str, MIN_PYTHON))
+    try:
+        proc = subprocess.run([python, "-I", "-S", "-B", "-c", _PROBE, _SCRIPTS_DIR,
+                               *map(str, MIN_PYTHON)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace", timeout=30, cwd="/")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"{python} does not start ({getattr(exc, 'strerror', None) or 'no answer'})"
+    version = proc.stdout.strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        said = (proc.stderr.strip().splitlines() or ["no message"])[-1]
+        return f"{python} is not a working Python: {said}"
+    if tuple(map(int, version.split(".")[:2])) < MIN_PYTHON:
+        return f"{python} is Python {version}, and the guard needs {wanted} or newer"
+    if proc.returncode != 0:
+        said = (proc.stderr.strip().splitlines() or ["no message"])[-1]
+        return f"{python} is Python {version}, but it lacks something the guard needs: {said}"
+    return ""
+
+
+def _python_blocker(python: str) -> str:
+    why = interpreter_problem(python)
+    return why and (f"{why}. The guard runs with this interpreter only; a python3 elsewhere in PATH "
+                    "is not used. Install or repair the python3 package of the system")
 
 
 def problems(layout: Optional[Layout] = None, env: Optional[dict] = None) -> Status:
@@ -403,11 +444,9 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
             else [f"{program} is missing"]
     for target in (os.path.dirname(layout.bin), os.path.dirname(layout.lib)):
         blockers += _owned(layout.owner, target)
-    if sys.version_info < (3, 9) or not hasattr(os, "pidfd_open"):
-        blockers.append("Python 3.9 or newer is needed")
-    why = _cannot_start(files["git"])
-    if why:
-        blockers.append(why)
+    if os.access(PYTHON, os.X_OK):
+        blockers.append(_python_blocker(PYTHON))
+    blockers.append(_cannot_start(files["git"]))
     roots = container_roots(env, cfg)
     for what, path in (("the Boxa source", _SCRIPTS_DIR), ("the review policy", cfg.policy),
                        *guard.decision_paths(cfg),
@@ -415,8 +454,9 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
         root = guard.reachable(path, roots)
         if root:
             blockers.append(f"{what} {path} lies in {root}, which a Container can write")
+    blockers = [item for item in dict.fromkeys(blockers) if item]
     if blockers:
-        for item in dict.fromkeys(blockers):
+        for item in blockers:
             _err(item)
         return _err("The Git guard was not installed; nothing was changed.")
     print(f"""The Git guard puts a small wrapper in front of this machine's Git (ADR 0040):
@@ -510,6 +550,8 @@ def report(layout: Optional[Layout] = None, env: Optional[dict] = None) -> list:
         pass
     roots = container_roots(env, cfg)
     if status.installed:
+        if os.access(PYTHON, os.X_OK):
+            out += [item for item in (_python_blocker(PYTHON),) if item]
         out += path_problems(layout, env.get("PATH", ""), roots)
     if cfg is not None:
         for what, path in [("the review policy", cfg.policy), *guard.decision_paths(cfg),

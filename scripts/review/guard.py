@@ -784,6 +784,28 @@ class _Holder:
         return stuck
 
 
+def _started(pid: int) -> Optional[int]:
+    """When this process started (clock ticks since boot), or None when it has
+    ended. A process number is used again, the pair is not."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            fields = fh.read().rpartition(b")")[2].split()  # the name can hold anything
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return None if fields[0] in (b"Z", b"X") else int(fields[19])
+
+
+def _wait_until_ended(pid: int, started: int) -> None:
+    """For a process that is no child of this one."""
+    while True:
+        try:
+            if _started(pid) != started:
+                return
+        except OSError:
+            pass  # not known, so it may still run
+        time.sleep(0.1)
+
+
 def _keeper_main(cfg: Config, keys: list, commands: int, replies: int) -> None:
     os.setsid()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGPIPE):
@@ -815,15 +837,12 @@ def _keeper_main(cfg: Config, keys: list, commands: int, replies: int) -> None:
         data = os.read(commands, 4096)
         if not data:  # the guard died; its Git may still run
             if child is not None:
-                select.select([child], [], [])
+                _wait_until_ended(*child)
             break
         buffered += data
-        match = re.search(rb"child (\d+)\n", buffered)
-        if match and child is None:
-            try:
-                child = os.pidfd_open(int(match.group(1)))
-            except OSError:
-                pass  # it ended already
+        match = re.search(rb"child (\d+) (\d+)\n", buffered)
+        if match:
+            child = int(match.group(1)), int(match.group(2))
     reply({"stuck": holder.release()})
 
 
@@ -873,7 +892,7 @@ class Keeper:
         Git does not run, when the keeper was killed."""
         if not self.released:
             signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-            os.write(self.commands, b"child %d\n" % os.getpid())
+            os.write(self.commands, b"child %d %d\n" % (os.getpid(), _started(os.getpid())))
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
     def release(self, out=say) -> None:

@@ -182,6 +182,46 @@ class Installation(unittest.TestCase):
         self.assertIn("coreutils 8.30 or newer has `env -S`): env: invalid option", text)
         self.assertEqual((self.files(), self.calls()), ("", 0))
 
+    def test_a_python3_in_path_changes_nothing(self):
+        """Old, broken or somebody's own build: the guard does not run with it."""
+        self.sh("mkdir bin; printf '#!/bin/sh\\necho broken >&2; exit 1\\n' > bin/python3; "
+                "chmod 755 bin/python3")
+        term = gd.Terminal(["/usr/bin/docker", "exec", "-it", "-u", "me", "-e", "HOME=/home/me",
+                            "-e", "PATH=/home/me/bin:/usr/local/bin:/usr/bin:/bin", "-w",
+                            "/home/me", self.name, "boxa/scripts/review.sh", "git-guard",
+                            "install"], "/", dict(os.environ))
+        term.expect("[y/N] ")
+        term.send("y\n")
+        self.assertEqual(term.finish(), 0, term.text)
+        self.assertNotIn("broken", term.text)
+
+    def test_the_interpreter_of_the_guard_is_the_one_that_is_checked(self):
+        real = self.out("readlink -f /usr/bin/python3")
+        old = "case \"$*\" in *%d.%d.%d*) echo 3.8.10;; *) exec REAL \"$@\";; esac"
+        lacks = ("case \"$*\" in *%d.%d.%d*) shift 4; exec REAL -I -S -B -c \"import sys; "
+                 "sys.modules['fcntl'] = None; exec(sys.argv.pop(1))\" \"$@\";; "
+                 "*) exec REAL \"$@\";; esac")
+        broken = "case \"$*\" in *%d.%d.%d*) echo 'no libc' >&2; exit 127;; *) exec REAL \"$@\";; esac"
+        for body, words in ((old, "/usr/bin/python3 is Python 3.8.10, and the guard needs 3.9"),
+                            (lacks, "it lacks something the guard needs: ModuleNotFoundError: "
+                                    "import of fcntl"),
+                            (broken, "/usr/bin/python3 is not a working Python: no libc")):
+            with self.subTest(words):
+                subprocess.run(["docker", "exec", "-i", self.name, "sh", "-c",
+                                "rm /usr/bin/python3; cat > /usr/bin/python3; "
+                                "chmod 755 /usr/bin/python3"], text=True, check=True, timeout=60,
+                               input="#!/bin/sh\n" + body.replace("REAL", real) + "\n")
+                text = self.step("enable", code=1)
+                self.assertIn(words, text)
+                self.assertIn("Install or repair the python3 package", text)
+                self.assertEqual((self.files(), self.calls()), ("", 0))
+        # Doctor says it as well when it happens after the installation.
+        self.sh(f"ln -sf {real} /usr/bin/python3", user="root")
+        self.step("enable", "y\n")
+        self.sh("rm /usr/bin/python3; printf '#!/bin/sh\\n" + old.replace("REAL", real).replace(
+            "%", "%%") + "\\n' > /usr/bin/python3; chmod 755 /usr/bin/python3", user="root")
+        self.assertIn("is Python 3.8.10", self.out("boxa/scripts/ensure-git-guard.sh doctor"))
+
     def test_a_refused_sudo_changes_nothing(self):
         self.sh("touch /etc/sudo-denies", user="root")
         self.assertIn("installation failed", self.step("enable", "y\n", code=1))

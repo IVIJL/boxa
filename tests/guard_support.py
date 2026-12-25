@@ -103,6 +103,8 @@ sys.exit(real(*args).returncode)
 '''
 
 REAL_GIT = "/usr/bin/git"
+# Another interpreter to run the guard with, such as the oldest supported one.
+GUARD_PYTHON = os.environ.get("BOXA_TEST_GUARD_PYTHON") or guardhost.PYTHON
 
 
 class GuardFixture(gs.GitFixture):
@@ -144,6 +146,7 @@ class GuardFixture(gs.GitFixture):
         lib = guardhost.LAYOUT.lib.encode()
         assert files["git"].count(b"=" + lib) == 1
         files["git"] = files["git"].replace(b"=" + lib, b"=" + self.layout.lib.encode())
+        files["git"] = files["git"].replace(b"/usr/bin/python3", GUARD_PYTHON.encode())
         files["config"] = "".join(f"{k}={v}\n" for k, v in (
             ("real_git", real_git), ("policy", self.paths.policy_path), ("home", self.home),
             ("uid", os.getuid()), ("docker", self.docker), ("docker_host", ""),

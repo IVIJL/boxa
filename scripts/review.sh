@@ -16,5 +16,11 @@ set -euo pipefail
 
 REVIEW_PY_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
+# Its result must not depend on the python3 in PATH.
+if [ "${1:-}" = git-guard ]; then
+    shift
+    exec "$REVIEW_PY_DIR/ensure-git-guard.sh" "$@"
+fi
+
 exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.cli import main; sys.exit(main(sys.argv[2:]))' \
     "$REVIEW_PY_DIR" "$@"
