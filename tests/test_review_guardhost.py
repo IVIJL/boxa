@@ -614,12 +614,12 @@ class Checks(unittest.TestCase):
             self.assertIn(wanted, err.getvalue())
             self.assertIn(wanted, out.getvalue())
             self.assertNotIn(absent, out.getvalue())
-            self.assertIn("is installed" if guarded else "is not installed", body)
+            self.assertIn("Git guard: installed." if guarded else "Git guard: not installed.", body)
             if guarded:  # both ways to decide
                 for text in (out.getvalue(), err.getvalue()):
                     self.assertIn("terminal", text)
                     self.assertIn("browser", text)
-            self.assertIn("git rebase --continue", body)
+            self.assertIn("do NOT continue the rebase", title)
             self.assertIn("DANGER", title)
 
     def test_review_offers_the_command(self):

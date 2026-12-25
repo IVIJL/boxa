@@ -697,10 +697,7 @@ class RebaseState(Base):
         self.assertEqual(plat.notifications, [], "a warning, not a review notification")
         note = plat.warnings[0]
         self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
-        self.assertIn("git rebase --continue", note["body"])
-        self.assertIn("abort the rebase", note["body"])
-        self.assertIn("DANGER", note["title"])
-        self.assertIn("cannot block", note["body"])
+        self.assertIn("DANGER: do NOT continue the rebase", note["title"])
         self.assertIn("boxa review show " + svc.states.found()[0][0].id[:8], note["body"])
         self.assertTrue(any("DANGER: rebase state" in line for line in self.fx.log), self.fx.log)
         with open(self.todo, "a") as fh:
@@ -871,10 +868,9 @@ class MergeStrategyState(Base):
         self.assertIn("git cherry-pick --abort", text)
         self.assertEqual(svc.notify_rebase(plat), 1)
         note = plat.warnings[0]
-        self.assertEqual(note["title"], "DANGER: do NOT continue the cherry-pick yet")
+        self.assertEqual(note["title"], "DANGER: do NOT continue cherry-pick")
         self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
-        self.assertIn("git cherry-pick --continue", note["body"])
-        self.assertIn("abort the cherry-pick", note["body"])
+        self.assertIn("boxa review show ", note["body"])
         self.assertTrue(any("DANGER: cherry-pick state" in line for line in self.fx.log),
                         self.fx.log)
 

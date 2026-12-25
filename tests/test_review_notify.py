@@ -445,6 +445,12 @@ class BackendMissing(unittest.TestCase):
             self.assertTrue(review_platform.RealPlatform(["true"]).warn("DANGER title", "body"))
         with open(record, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "DANGER title\n")
+        # The command is a paragraph of its own, and no empty last line follows.
+        with mock.patch.object(review_platform, "_is_wsl", return_value=True), \
+                mock.patch.object(review_platform.RealPlatform, "_ps", return_value=True) as ps:
+            review_platform.RealPlatform(["true"]).notify(
+                "DANGER title", "the command\nthe rest", "http://127.0.0.1:1/r/x", "1" * 32, hint="")
+        self.assertEqual(ps.call_args[0][1]["BOXA_TOAST_BODY"], "the command\nthe rest")
         # Without wslpath there is no guess at /mnt/c.
         os.unlink(wslpath)
         self.assertIsNone(review_platform._powershell())

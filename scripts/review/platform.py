@@ -32,6 +32,12 @@ tag: a new one with that tag takes the place of the old one, also silently
 of a server that was killed until the next one replaces them. On Linux nothing
 has to be removed: a click asks for the server that runs then.
 
+**What Windows shows.** A popup has the title and four lines of the body, the
+notification centre less, and nothing can be expanded (issue
+host-test-findings 07). So a DANGER notification and that of a waiting Git
+command start the body with the terminal command, on a line of its own, and
+names are cut (:func:`cut`). ``tests/test_review_danger.py`` holds the limit.
+
 Values reach PowerShell through environment variables, never through string
 interpolation. Not verified in this repository: see
 ``.scratch/tmp/handoffs/host-test-03.md``.
@@ -47,7 +53,7 @@ import subprocess
 import sys
 from typing import Optional
 
-__all__ = ["Platform", "RealPlatform", "safe_review_url"]
+__all__ = ["Platform", "RealPlatform", "cut", "safe_review_url"]
 
 _URL_RE = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$")
 OPEN_HINT = "Or run on the host: boxa review open"
@@ -61,10 +67,16 @@ def safe_review_url(url: str) -> bool:
     return bool(_URL_RE.match(url))
 
 
+def cut(name: str, limit: int = 20) -> str:
+    """A name for a notification: a long one must not push the rest out."""
+    return name if len(name) <= limit else name[:limit - 3] + "..."
+
+
 class Platform:
     def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
                hint: str = OPEN_HINT, danger: bool = False, quiet: bool = False) -> bool:
-        """``hint`` is the last line: how to do the same in a terminal.
+        """``hint`` is the last line: how to do the same in a terminal. It is
+        empty when the body says it.
         ``quiet`` replaces the notification with the same ``proposal_id``
         without a new alert."""
         raise NotImplementedError
@@ -224,18 +236,20 @@ class RealPlatform(Platform):
                hint: str = OPEN_HINT, danger: bool = False, quiet: bool = False) -> bool:
         if not safe_review_url(url):
             return False
+        text = f"{body}\n{hint}" if hint else body
         if _is_wsl() and _powershell():
-            return self._toast(title, f"{body}\n{hint}", url, proposal_id, danger, quiet)
+            return self._toast(title, text, url, proposal_id, danger, quiet)
         if sys.platform == "darwin":
             if shutil.which("terminal-notifier"):
                 return _detach(["terminal-notifier", "-title", title, "-message",
-                                f"{body}\n{hint}", "-group", _tag(proposal_id), "-open", url])
+                                text, "-group", _tag(proposal_id), "-open", url])
             if quiet:
                 return True
             if shutil.which("osascript"):
                 script = ("on run argv\ndisplay notification (item 2 of argv) with title "
                           "(item 1 of argv)\nend run")
-                return _detach(["osascript", "-e", script, title, f"{body} — {hint}"])
+                return _detach(["osascript", "-e", script, title,
+                                f"{body} — {hint}" if hint else body])
             return False
         if shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             if quiet:
@@ -248,7 +262,7 @@ class RealPlatform(Platform):
                         '2>/dev/null); shift 3; [ "$a" = default ] || exit 0; '
                         'why=$("$@" 2>&1) || notify-send -a boxa "Boxa review: no page opened" '
                         '"$why"')
-            return _detach(["sh", "-c", listener, "sh", title, f"{body}\n{hint}",
+            return _detach(["sh", "-c", listener, "sh", title, text,
                             "critical" if danger else "normal"] + open_argv)
         return False
 

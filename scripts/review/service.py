@@ -22,6 +22,7 @@ from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
 from .gitcheck import MemberError, check_member, member_mode, parse_member
 from .paths import Paths, check_locations
+from .platform import cut
 from .policy import Policy, load_policy
 from .request import MAX_REQUEST_BYTES, OpRequest, RequestError, parse_any
 from .store import (APPLIED, PENDING, REJECTED, RETENTION_SECONDS, STALE, SUPERSEDED,
@@ -409,13 +410,14 @@ class ReviewService:
             self._requests_announced[doc["id"]] = hashlib.sha256(secret.encode()).hexdigest()
             what = f"`git {doc['op']}`" if doc["op"] else "A Git command"
             names = ", ".join(os.path.basename(p) for p in doc["projects"])
-            why = (f"would run {doc['programs']} program(s) that a Container can write"
-                   if doc["programs"] else "waits, because Docker does not answer and nothing can "
-                   "be paused" if doc["down"] else "waits, because its state changed")
-            body = f"{what} in {names} {why}. Nothing runs until you agree."
+            why = (f"would run {doc['programs']} program(s)" if doc["programs"]
+                   else "waits: Docker does not answer" if doc["down"]
+                   else "waits: its state changed")
+            # The command first: Windows cuts the end (review.platform).
+            body = (f"See it: boxa review show {approval.short(doc['id'])}\n"
+                    f"{what} in {cut(names)} {why}. Nothing runs yet.")
             if platform.notify("Git waits for your decision", body, f"{base_url}/auth/{secret}",
-                               doc["id"], hint="Or in a terminal: boxa review show "
-                               + approval.short(doc["id"])) is False:
+                               doc["id"], hint="") is False:
                 self.log("notification not delivered for a waiting Git command: no working "
                          "desktop notification backend")
         return len(due)

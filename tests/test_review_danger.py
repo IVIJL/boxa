@@ -21,6 +21,7 @@ What is load-bearing here:
   * no kill leaves a Container paused;
   * one state is announced once, whoever finds it first; a kept one again only
     after a change; a notification that failed is due again;
+  * what to do is in the part of a notification that Windows shows;
   * a click opens the page without a terminal, and an old one explains itself.
 """
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
 import json
 import multiprocessing
 import os
@@ -38,6 +40,7 @@ import signal
 import stat
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import unittest
@@ -870,6 +873,91 @@ class Keep(Base):
 
 # --- one state, one notification ------------------------------------------------------------------
 
+class WhatWindowsShows(Base):
+    """Issue host-test-findings 07. Measured on Windows 10.0.26300, on a popup
+    with an icon and a Dismiss button: the title and four lines of the body,
+    the rest is cut. "DANGER: do NOT continue the rebase yet" (38 characters)
+    just fits one line. Lines of the body held 40 to 45 characters, and 43
+    were too many when they were wide. So 36 is the limit here, with a margin.
+    Whether a title of two lines takes one from the body was not seen; here it
+    does."""
+    TITLE, LINE, LINES = 38, 36, 4
+
+    LONG = "/home/u/projects/a-project-with-a-name-that-does-not-end-" + "x" * 60
+    WORDS = "/home/u/projects/a b c d e f g h i j k l m n o p q r s t u v w x y z"
+
+    def assert_fits(self, note, command):
+        title = textwrap.wrap(note["title"], self.TITLE)
+        paragraphs = (note["body"] + "\n" + note.get("hint", "")).rstrip("\n").split("\n")
+        body = [line for p in paragraphs for line in textwrap.wrap(p, self.LINE)]
+        self.assertLessEqual(len(title) + len(body), 1 + self.LINES, (title, body))
+        self.assertLessEqual(len(body), self.LINES, body)
+        self.assertTrue(body[0].endswith(command), body)
+
+    def sent(self, states, page):
+        """What the server, or the launcher without one, sends for ``states``."""
+        desktop, server = rs.Recorder(), self.fx.server
+        with mock.patch.object(self.svc.states, "found", return_value=(states, [])), \
+                mock.patch.object(self.svc.states, "_load", return_value={}):
+            self.svc.states.announce(desktop, *((server.instance, server.base_url) if page else ()))
+        self.assertEqual((len(desktop.notifications), len(desktop.warnings)),
+                         (1, 0) if page else (0, 1))
+        return (desktop.notifications or desktop.warnings)[0]
+
+    def state(self, key, op="rebase", programs=1, where=".git"):
+        return danger.State(key, where, key + "/" + where, op, [
+            {"op": op, "where": "AGENT-FILE", "lines": ["exec AGENT-LINE"] * programs}])
+
+    def test_one_state(self):
+        for op, title in (("rebase", "DANGER: do NOT continue the rebase yet"),
+                          ("cherry-pick", "DANGER: do NOT continue cherry-pick")):
+            for key, programs, page, guarded in itertools.product(
+                    ("/p/app", self.LONG, self.WORDS), (1, 500), (True, False), (True, False)):
+                with self.subTest(op=op, key=key, programs=programs, page=page, guarded=guarded), \
+                        mock.patch.object(danger.guardhost, "guarded", return_value=guarded):
+                    state = self.state(key, op, programs)
+                    note = self.sent([state], page)
+                    self.assertEqual(note["title"], title)
+                    self.assert_fits(note, "boxa review show " + state.id[:8])
+                    self.assertIn(os.path.basename(key)[:17], note["body"])
+                    self.assertIn(f"{programs} program(s)", note["body"])
+                    self.assertNotIn("AGENT", json.dumps(note))
+                    self.assertEqual(note["body"].startswith("Terminal: "), not page)
+
+    def test_several_states(self):
+        for keys in (["/p/app"] * 3, [self.LONG + str(i) for i in range(12)],
+                     [self.WORDS + str(i) for i in range(120)]):
+            for page in (True, False):
+                with self.subTest(keys=len(keys), page=page):
+                    note = self.sent([self.state(k, where=f".git/worktrees/{i}")
+                                      for i, k in enumerate(keys)], page)
+                    self.assertIn("NOT continue a rebase or cherry-pick", note["title"])
+                    self.assert_fits(note, "boxa review list")
+                    self.assertIn(f"{len(keys)} states", note["body"])
+                    self.assertNotIn("AGENT", json.dumps(note))
+                    self.assertEqual(note["body"].startswith("Terminal: "), not page)
+
+    def test_a_waiting_git_command(self):
+        server = self.fx.server
+        for op in ("rebase", "cherry-pick", "pull", ""):
+            for projects in (["/p/app"], [self.LONG], [self.WORDS, self.LONG]):
+                for programs, down in ((1, ""), (500, ""), (0, "no engine"), (0, "")):
+                    with self.subTest(op=op, projects=projects, programs=programs, down=down):
+                        request = approval.Request(self.svc.guard_dir, {
+                            "command": "git AGENT", "op": op, "projects": projects,
+                            "directory": projects[0], "programs": programs,
+                            "findings": ["AGENT"], "commits": "", "remark": "",
+                            "containers": [], "down": down, "fingerprint": ""}, 600)
+                        try:
+                            desktop = rs.Recorder()
+                            self.svc.notify_requests(desktop, server.instance, server.base_url)
+                        finally:
+                            request.close()
+                        note, = desktop.notifications
+                        self.assert_fits(note, "boxa review show " + note["proposal"][:8])
+                        self.assertNotIn("AGENT", json.dumps(note))
+
+
 class Announce(Base):
     def launcher(self, desktop, paths=None):
         err = io.StringIO()
@@ -887,7 +975,7 @@ class Announce(Base):
         note, server, state = self.desktop.notifications[0], self.fx.server, self.one()
         self.assertTrue(note["danger"])
         self.assertIn("DANGER", note["title"])
-        self.assertIn("boxa review show " + state.id[:8], note["hint"])
+        self.assertIn("boxa review show " + state.id[:8], note["body"].split("\n")[0])
         self.assertNotIn("touch", json.dumps(note))
         person, path = rs.Browser(server), note["url"][len(server.base_url):]
         status, headers, _ = person.get(path)
@@ -939,8 +1027,8 @@ class Announce(Base):
         self.fx.stop_server()
         self.launcher(self.desktop)
         self.assertEqual(self.desktop.notifications, [])
-        self.assertIn("boxa review show " + self.one().id[:8], self.desktop.warnings[0]["body"])
-        self.assertNotIn("page", self.desktop.warnings[0]["body"])
+        self.assertEqual(self.desktop.warnings[0]["body"].split("\n")[0],
+                         "Terminal: boxa review show " + self.one().id[:8])
         # The server that starts later puts its link in the same notification.
         self.fx.server_lock = os.open(os.devnull, os.O_RDONLY)
         self.fx.server = rs.start_server(self.svc)

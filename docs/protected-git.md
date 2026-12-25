@@ -420,14 +420,15 @@ the report is made hard to miss:
   findings have their own key, `danger`, apart from `unprotected`.
 - `boxa review serve` looks at every Project in the policy once per second
   and sends one notification titled "DANGER: do NOT continue the rebase
-  yet" (or "the cherry-pick") when such lines or strategies appear or
-  change. It names the Project and the count, says that Boxa cannot block
-  them and tells you not to continue. It never shows the lines or names,
+  yet" (or "DANGER: do NOT continue cherry-pick") when such lines or
+  strategies appear or change. Its first line is the terminal command
+  `boxa review show ID`, then it names the Project and the count and
+  says whether the Git guard is installed. It never shows the lines or names,
   because the agent writes them. It has a red warning icon (Windows toast;
   `notify-send -u critical` on Linux). A click opens
-  [the page of that state](#resolving-the-state-before-anybody-continues-it),
-  and the text names the terminal command for the same. A Git command that
-  waits has [its own notification](#deciding-without-the-terminal-of-the-command).
+  [the page of that state](#resolving-the-state-before-anybody-continues-it).
+  A Git command that waits has
+  [its own notification](#deciding-without-the-terminal-of-the-command).
   The server also logs the event, also with `--no-notify`.
 - At each start of a protected Container the launcher runs the same check:
   the `!!! DANGER` block on a terminal, the same notification without one

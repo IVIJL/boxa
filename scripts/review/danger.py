@@ -51,6 +51,7 @@ from typing import Callable, Iterator, Optional
 
 from . import approval, fsops, gitlayout, guard, guardhost
 from .gitcheck import git_env, host_git_env, parse_config
+from .platform import cut
 
 __all__ = ["ACTIONS", "SUMMARY_TAG", "SUMMARY_THRESHOLD", "RETRY", "State", "States", "alert",
            "engine_config", "worker"]
@@ -117,24 +118,29 @@ def engine_config(paths, env: Optional[dict] = None) -> guard.Config:
         review_state=paths.state_dir, scripts=_SCRIPTS_DIR)
 
 
+def _way_in(command: str, page: bool) -> str:
+    """The first line of the body, often the only one Windows shows. Without a
+    page it must not look as if a click would open something."""
+    return ("See it: " if page else "Terminal: ") + command
+
+
 def alert(state: State, page: bool = True) -> tuple:
     """``(title, body)`` of the notification. It names the Project and the
-    count only: the lines and strategy names are the agent's text."""
-    op = state.op
-    return (f"DANGER: do NOT continue the {op} yet",
-            f"Project {os.path.basename(state.key)}: the {op} in progress has {state.programs} "
-            "line(s) or setting(s) that run a program on this machine. The Container can write "
-            "them and Boxa cannot block it.\n"
-            + (f"The Git guard is installed: plain {gitlayout.CONTINUE_COMMANDS[op]} asks first. "
-               if guardhost.guarded() else
-               f"Do not run {gitlayout.CONTINUE_COMMANDS[op]}: the Git guard is not installed. ")
-            + ("The page shows them. There you can" if page else "You can")
-            + f" remove them, abort the {op} or keep them.")
+    count only: the lines and strategy names are the agent's text. All of it
+    has to fit what Windows shows (:mod:`review.platform`)."""
+    what = "the rebase yet" if state.op == "rebase" else state.op
+    return (f"DANGER: do NOT continue {what}",
+            _way_in(f"boxa review show {approval.short(state.id)}", page)
+            + f"\nProject {cut(os.path.basename(state.key))}: {state.programs} program(s) would run "
+            f"on this machine. Git guard: {'' if guardhost.guarded() else 'not '}installed.")
 
 
-def _hint(state: State, page: bool = True) -> str:
-    return ("If no page opens, or in a terminal: " if page else "In a terminal on this machine: ") \
-        + f"boxa review show {approval.short(state.id)}"
+def _summary(group: list, page: bool) -> tuple:
+    """The same for several states at once. The title takes two lines."""
+    names = ", ".join(sorted({os.path.basename(s.key) for s in group}))
+    return ("DANGER: do NOT continue a rebase or cherry-pick yet",
+            _way_in("boxa review list", page)
+            + f"\n{len(group)} states would run programs in {cut(names, 34)}.")
 
 
 # --- what is shown -----------------------------------------------------------------------
@@ -625,20 +631,18 @@ class States:
               quiet: bool) -> bool:
         if len(group) == 1:
             title, body = alert(group[0], bool(instance))
-            tag, page, hint = group[0].id, f"/s/{group[0].id}", _hint(group[0], bool(instance))
+            tag, page = group[0].id, f"/s/{group[0].id}"
         else:
-            names = ", ".join(sorted({os.path.basename(s.key) for s in group}))
-            title = "DANGER: do NOT continue a rebase or cherry-pick yet"
-            body = f"{len(group)} states in {names} would run a program on this machine."
-            tag, page, hint = SUMMARY_TAG, "/", "Or in a terminal: boxa review list"
+            title, body = _summary(group, bool(instance))
+            tag, page = SUMMARY_TAG, "/"
         ticket = ""
         if instance:
             secret = self.store.create_ticket(instance, page, None)
             ticket = hashlib.sha256(secret.encode()).hexdigest()
-            done = platform.notify(title, body, f"{base_url}/auth/{secret}", tag, hint=hint,
+            done = platform.notify(title, body, f"{base_url}/auth/{secret}", tag, hint="",
                                    danger=True, quiet=quiet)
         else:
-            done = platform.warn(title, f"{body}\n{hint}", tag, quiet=quiet)
+            done = platform.warn(title, body, tag, quiet=quiet)
         if done is False:
             if ticket:
                 self.store.drop_ticket(ticket)

@@ -189,10 +189,10 @@ effect, the target id and the Project. It never contains content, the
 agent's note or a credential.
 
 A waiting Git command gets one notification of its own. It names the operation,
-the Project and the number of programs, nothing the agent wrote, and the
-`boxa review show` command. On WSL2 and macOS its link is a **launch link**: it
-starts a session once and opens the page, so the click needs no
-`boxa review open` first. The link is a credential until it is used or the
+the Project and the number of programs, nothing the agent wrote. Its first
+line is the `boxa review show` command. On WSL2 and macOS its link is a
+**launch link**: it starts a session once and opens the page, so the click
+needs no `boxa review open` first. The link is a credential until it is used or the
 command stops waiting, which has no time limit. When it was used and no browser
 session is left, a new notification brings a new link. Windows keeps it in the notification
 of your user, with the same exposure as a launch URL
@@ -220,6 +220,12 @@ launch link like that of a waiting Git command, valid as long as the state is
 there, and opens the page of that state. The text also says whether plain
 `git` is guarded on this host, see [The Git guard](protected-git.md#the-git-guard).
 
+Windows shows the title and four lines of a notification, its notification
+centre less. So these notifications are short and start with the terminal
+command: "See it: boxa review show ID" when a click opens the page, "Terminal:
+boxa review show ID" when it opens nothing. Three or more states at once give
+one notification that names `boxa review list`. Long Project names are cut.
+
 If no backend can deliver a notification, the server logs that and points to
 `boxa review list`.
 
@@ -246,10 +252,11 @@ next server announces.
 
 The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
 removes nothing. Until the next server starts, a click on such a toast ends in
-the browser's connection error. That is why the last line of a DANGER
-notification says "If no page opens, or in a terminal:" and the command. The
-next server replaces the notifications of what is still there and removes those
-of rebase states and Git commands that ended. An address that can always answer
+the browser's connection error, and Windows removes the toast. That is why the
+first line of a DANGER notification has the command, "See it: boxa review show
+ID". Read it before you click; `boxa review list` has it too. The next server
+replaces the notifications of what is still there and removes those of rebase
+states and Git commands that ended. An address that can always answer
 would need a permanent service, and there is none.
 
 A link that was used or has ended opens a page that says which it is, and
