@@ -68,3 +68,5 @@ A lead from the host agent, tried only in a sketch outside the repo: the first l
 - Cost: with stdout thrown away and no terminal, the command does not say how to decide; the notification and `boxa review list` do. When an agreed command fails, VS Code shows the last line of Git's error, because stdout has the waiting text.
 - Changed besides: without a terminal, a guarded command that needs no decision no longer prints "paused while Git runs", because an editor would show that as the reason when Git fails. The terminal question of issue 17 is unchanged.
 - Tests: 426 in `tests/test_review_*.py`, 0 skipped (413 before; 4 new in `test_review_guard.py`, 7 in `test_review_approval.py`, 2 in `test_review_guardhost.py`); `tests/test_provisioning.sh` 68 pass; shellcheck clean. 17 mutations each failed at least one test.
+
+**2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3; no finding in this issue. Open: host test 22 (`.scratch/tmp/handoffs/host-test-22.md`).

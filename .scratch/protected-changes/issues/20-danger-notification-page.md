@@ -90,3 +90,5 @@ None. Shares the page and the fingerprint with issue [18](18-rebase-approval.md)
 
 - **Slow notifications added up at the end of the server** (`danger.py`, `cli.py`). One in flight and one farewell per state could hold the server's lock longer than the 60 seconds a new server waits, so no server was left. All of the end now has one deadline of 40 seconds, after which no notification is started, and the new server waits 90 seconds. A state left without a notification gets one from the next server.
 - Tests: 1 new. All review tests and `test_host_python.py`: 528, 0 skipped.
+
+**2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3. Open: host test 20 (`.scratch/tmp/handoffs/host-test-20.md`).

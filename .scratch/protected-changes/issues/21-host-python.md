@@ -102,3 +102,5 @@ The open questions above have no answer from the owner. The host agent proposes 
 - **The check only looked whether a module is there** (`lib/host-python.sh`). A Python with `ctypes` but without `_ctypes` passed, and so did one without `_sqlite3` or `_ssl`. The check now loads these three C parts. `http`, `json` and `tomllib` need none. Importing the six modules whole takes 35 ms instead of 18 (9 before), at every host command.
 - The guard's own check was right: it imports everything the guard uses. Tried with `_ctypes`, `termios` and `select` missing.
 - Tests: 1 new in `test_host_python.py`. All review tests and `test_host_python.py`: 526, 0 skipped.
+
+**2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3. Open: host test 21 (`.scratch/tmp/handoffs/host-test-21.md`).
