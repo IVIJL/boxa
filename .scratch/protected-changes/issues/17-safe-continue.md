@@ -76,3 +76,5 @@ None — can start immediately.
 **2026-12-25, Codex final review of the feature, round 2:** one finding, reproduced with a failing test and fixed.
 
 - [P1] After an installation with `XDG_CONFIG_HOME` set, the guard looked for the Project registry in `~/.config/boxa/projects.json`, so it missed a Project outside the policy that contains the recorded Docker configuration. The review inbox had the same fault with `XDG_STATE_HOME` and `BOXA_REVIEW_INBOX_DIR`. The installer now records both paths in the root-owned configuration, the guard uses only these, and doctor names a difference from the shell. Two new tests.
+
+**2026-12-25, Codex final review of the feature, round 3 (b5952b2..983d087): clean. Open: host test 17.
