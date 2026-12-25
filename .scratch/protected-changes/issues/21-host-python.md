@@ -110,3 +110,5 @@ The open questions above have no answer from the owner. The host agent proposes 
 
 - With `uv` Python 3.8.20 first in `PATH`, `boxa doctor` named `/usr/bin/python3` 3.12.3, and `review list`, `mcp list` and `t3 --help` ran. The guard installed with `/usr/bin/python3` and without a copy of its own. Its removal left nothing.
 - The files of the `uv` Python were compared from after step 2 on, because the guide's `find` did not follow a symlink. For step 2 only their change times speak.
+
+**2026-12-25, owner:** Confirmed that `install.sh --yes` may install Boxa's own Python in the user's home ("yes, I agree, leave it like that"). The other three defaults were not asked about separately.
