@@ -58,7 +58,7 @@ __all__ = ["Config", "GuardError", "classify", "containers_of", "load_keys", "lo
 
 PASS, HOLD, CONTINUE = "pass", "hold", "continue"
 CONFIG_KEYS = ("real_git", "policy", "home", "uid", "docker", "docker_host", "docker_context",
-               "docker_config", "state_dir")
+               "docker_config", "state_dir", "projects", "inbox")
 DOCKER_TIMEOUT = 30
 LOCK_WAIT = 10.0
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
@@ -89,6 +89,8 @@ class Config:
     docker_context: str
     docker_config: str
     state_dir: str
+    projects: str  # Boxa's registry of Projects, as the installing shell had it
+    inbox: str
 
 
 def read_config(path: str) -> Config:
@@ -411,9 +413,7 @@ def docker_inputs(cfg: Config) -> list:
 def check_inputs(cfg: Config) -> None:
     """Refuse when a Container can write what the guard decides by. The
     installation checks the same; a Project may have been added since."""
-    paths = default_paths({"HOME": cfg.home})
-    roots = known_roots(cfg.home, cfg.policy, paths.inbox_root,
-                        os.path.join(cfg.home, ".config", "boxa", "projects.json"))
+    roots = known_roots(cfg.home, cfg.policy, cfg.inbox, cfg.projects)
     for what, path in [("the review policy", cfg.policy), *docker_inputs(cfg)]:
         root = reachable(path, roots)
         if root:

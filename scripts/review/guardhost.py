@@ -78,6 +78,12 @@ def _docker_values(env: dict) -> dict:
             "docker_config": os.path.abspath(folder) if folder else ""}
 
 
+def _projects_file(env: dict) -> str:
+    """The registry of Projects, where ``docker-run.sh`` writes it."""
+    config_home = env.get("XDG_CONFIG_HOME") or os.path.join(default_paths(env).home, ".config")
+    return os.path.abspath(os.path.join(config_home, "boxa", "projects.json"))
+
+
 def _config_text(env: dict) -> bytes:
     paths = default_paths(env)
     values = {
@@ -87,6 +93,7 @@ def _config_text(env: dict) -> bytes:
         "docker": shutil.which("docker", path="/usr/bin:/usr/local/bin:/bin") or "",
         **_docker_values(env),
         "state_dir": os.path.join(os.path.dirname(paths.state_dir), "git-guard"),
+        "projects": _projects_file(env), "inbox": paths.inbox_root,
     }
     for key, value in values.items():
         if "\n" in value or value.endswith("="):
@@ -179,9 +186,11 @@ def problems(layout: Optional[Layout] = None, env: Optional[dict] = None) -> Sta
             if fh.read() != data:
                 status.outdated.append(f"{path} is from another version of Boxa")
     paths = default_paths(env)
-    if cfg.policy != paths.policy_path:
-        status.outdated.append(f"the guard reads the policy {cfg.policy}, "
-                               f"but yours is {paths.policy_path}")
+    for what, used, yours in (("policy", cfg.policy, paths.policy_path),
+                              ("Project registry", cfg.projects, _projects_file(env)),
+                              ("review inbox", cfg.inbox, paths.inbox_root)):
+        if used != yours:
+            status.outdated.append(f"the guard reads the {what} {used}, but yours is {yours}")
     for key, value in _docker_values(env).items():
         if getattr(cfg, key) != value:
             status.outdated.append(f"the guard pauses with {key.upper()}="
@@ -204,9 +213,8 @@ def container_roots(env: Optional[dict] = None, cfg: Optional[guard.Config] = No
     known Project, and what the running Containers really have."""
     env = dict(os.environ if env is None else env)
     paths = default_paths(env)
-    config_home = env.get("XDG_CONFIG_HOME") or os.path.join(paths.home, ".config")
     roots = guard.known_roots(paths.home, paths.policy_path, paths.inbox_root,
-                              os.path.join(config_home, "boxa", "projects.json"))
+                              _projects_file(env))
     if cfg is not None:
         try:
             for info in guard.running_containers(cfg):
@@ -248,7 +256,8 @@ def protected_projects(env: dict) -> Optional[list]:
     try:
         return guard.load_keys(guard.Config(
             real_git="", policy=paths.policy_path, home=paths.home, uid=os.getuid(), docker="",
-            docker_host="", docker_context="", docker_config="", state_dir=""))
+            docker_host="", docker_context="", docker_config="", state_dir="",
+            projects="", inbox=""))
     except guard.GuardError:
         return None
 

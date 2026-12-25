@@ -133,7 +133,8 @@ class GuardFixture(gs.GitFixture):
         self.state = os.path.join(self.home, ".local", "state", "boxa", "git-guard")
         self.install()
 
-    def install(self, real_git: str = REAL_GIT, docker_config: str = "") -> None:
+    def install(self, real_git: str = REAL_GIT, docker_config: str = "",
+                projects: str = "", inbox: str = "") -> None:
         files = guardhost._sources()
         lib = guardhost.LAYOUT.lib.encode()
         assert files["git"].count(b"=" + lib) == 1
@@ -141,7 +142,9 @@ class GuardFixture(gs.GitFixture):
         files["config"] = "".join(f"{k}={v}\n" for k, v in (
             ("real_git", real_git), ("policy", self.paths.policy_path), ("home", self.home),
             ("uid", os.getuid()), ("docker", self.docker), ("docker_host", ""),
-            ("docker_context", ""), ("docker_config", docker_config), ("state_dir", self.state))).encode()
+            ("docker_context", ""), ("docker_config", docker_config), ("state_dir", self.state),
+            ("projects", projects or os.path.join(self.home, ".config", "boxa", "projects.json")),
+            ("inbox", inbox or self.paths.inbox_root))).encode()
         doc = {"bin": self.layout.bin, "lib": self.layout.lib, "marker": guardhost.MARKER.decode(),
                "files": {k: base64.b64encode(v).decode() for k, v in files.items()}}
         subprocess.run([sys.executable, "-I", "-c", guardhost._ROOT_INSTALL],

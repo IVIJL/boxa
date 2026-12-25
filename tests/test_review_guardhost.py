@@ -221,6 +221,20 @@ class Installation(unittest.TestCase):
         self.assertEqual((self.files(), self.calls()), ("", 0))
 
 
+    def test_the_registry_and_inbox_of_the_installing_shell_are_recorded(self):
+        env = ["XDG_CONFIG_HOME=/home/me/custom", "XDG_STATE_HOME=/home/me/var",
+               "BOXA_REVIEW_POLICY=/home/me/.config/boxa/review/policy.json"]
+        self.step("enable", "y\n", env=env)
+        config = self.out("cat /usr/local/lib/boxa-git-guard/config").split("\n")
+        self.assertIn("projects=/home/me/custom/boxa/projects.json", config)
+        self.assertIn("inbox=/home/me/var/boxa/review-inbox", config)
+        doctor = "boxa/scripts/ensure-git-guard.sh doctor"
+        self.assertEqual(self.out(" ".join(env) + " " + doctor), "")
+        text = self.out(doctor)
+        self.assertIn("the guard reads the Project registry /home/me/custom/boxa/projects.json, "
+                      "but yours is /home/me/.config/boxa/projects.json", text)
+        self.assertIn("the guard reads the review inbox /home/me/var/boxa/review-inbox", text)
+
     def test_a_docker_configuration_a_container_can_write_is_refused(self):
         context = ("import hashlib, json, os; d = '/home/me/%s/contexts/meta/' + "
                    "hashlib.sha256(b'%s').hexdigest(); os.makedirs(d); "

@@ -542,6 +542,26 @@ class Question(Base):
         self.assertEqual(self.fx.calls(), [])
         self.assertTrue(os.path.exists(os.path.join(self.fx.gitdir, "rebase-merge")))
 
+    def test_recorded_registry_and_inbox_decide_what_a_container_can_write(self):
+        # Neither lies where the home directory alone would put it, and the
+        # Project that owns the Docker configuration is not in the policy.
+        self.fx.plant(line="noop\n")
+        infra = os.path.join(self.fx.tmp, "infra")
+        docker_config = os.path.join(infra, ".docker")
+        os.makedirs(docker_config)
+        projects = os.path.join(self.fx.tmp, "custom", "boxa", "projects.json")
+        os.makedirs(os.path.dirname(projects))
+        with open(projects, "w") as fh:
+            json.dump({"projects": {infra: {}}}, fh)
+        for name, recorded in (("registry", {"projects": projects}), ("inbox", {"inbox": infra})):
+            with self.subTest(name):
+                self.fx.install(docker_config=docker_config, **recorded)
+                proc = self.fx.guard("rebase", "--continue")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f"Docker's configuration {docker_config} lies in {infra}",
+                              proc.stderr)
+        self.assertEqual(self.fx.calls(), [])
+
     def test_the_callers_docker_variables_are_not_used(self):
         self.fx.plant(line="noop\n")
         proc = self.fx.guard("rebase", "--continue", env=self.fx.env(

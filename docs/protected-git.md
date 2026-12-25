@@ -533,14 +533,14 @@ whether a Container runs. The guard says so and asks; without a terminal it
 refuses. A pause that fails for a Container that does run always refuses.
 
 **What it trusts.** The wrapper, its Python modules and its configuration
-(path of the real Git, Docker command and endpoint, your home, the policy
-path) are root-owned files in `/usr/local/bin/git` and
+(path of the real Git, Docker command and endpoint, your home, the paths of
+the policy, the Project registry and the review inbox) are root-owned files in `/usr/local/bin/git` and
 `/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` and
 `/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
 of the user. `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and
-`BOXA_REVIEW_*` of the caller do not influence it; they reach the real Git
-only. The three Docker variables are recorded when you install, and
-`boxa doctor` says when your shell has others. Two inputs are yours and
+`BOXA_REVIEW_*` and `XDG_*` of the caller do not influence it; they reach the
+real Git only. The three Docker variables and the paths above are recorded
+when you install, and `boxa doctor` says when your shell has others. Two inputs are yours and
 not root's: the review policy, and Docker's own configuration in `~/.docker`
 or the recorded `DOCKER_CONFIG`.
 No Container can write them: the launcher's writable host mounts are the
