@@ -94,3 +94,5 @@ Repair of an existing installation: `boxa update` and `boxa doctor` (also withou
 Umask of the caller: no script changes it. `umask 022` stands only in subshells around one `sudo`.
 
 Tests: new `tests/test_system_files.py` (19; a host in a `golang:1.22` container with a stand-in for `sudo` that treats the umask like the real one), 2 more in `test_dockerfile_modes`, 1 more in `test_t3_web`. 27 mutations, each caught. All `tests/*.sh` without `integration-*` pass (41 files), review tests 536 run, no failure. `shellcheck` clean.
+
+**2026-12-25, Codex final review, second part** (`aac30ad..f5404d9`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 3. Round 2 had one finding [P2], a test of issue 09 wrote into the caller's `projects.json` when `XDG_CONFIG_HOME` is set; fixed in `cacab22`.

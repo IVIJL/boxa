@@ -50,3 +50,5 @@ None — can start immediately.
 - `boxa help stop` describes the rule; the completions needed no change.
 - Tests: `tests/test_stop_name_pty.py`, 16 tests on a real pty, those of issue 03 included. The stand-in `docker` records every call, and nothing may be stopped before the answer. The new tests fail with the code before this change, and each part of `boxa stop` removed alone fails at least one; `tests/picker.sh` fails without `--no-select-1`. Passed: `stop-all.sh` 80, `help.sh` 48, `picker.sh` 63, `remove.sh` 70, `agent-browser-broker.sh` 532.
 - `shellcheck docker-run.sh` still reports SC2034 for `HOST_PYTHON`, as before.
+
+**2026-12-25, Codex final review, second part** (`aac30ad..f5404d9`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 3. Round 2 had one finding [P2], a test of issue 09 wrote into the caller's `projects.json` when `XDG_CONFIG_HOME` is set; fixed in `cacab22`.

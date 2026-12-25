@@ -42,3 +42,5 @@ Issue [10](10-setup-claude-failed-move.md): the same script and messages.
 - `agent-awake.sh` is seeded only by its migration, so that one failure is not reported twice.
 - Tests: `tests/claude-migrations.sh` 257 pass (105 before). With the old script 47 of them fail. 11 mutations: 8 found; the other 3 do not change the behaviour (two loosen the first check, which `mv -n` repeats; one was an unneeded guard, removed again). By hand, a really full tmpfs with 4 to 24 KB free: the old script left a half file each time, the new one none, and the next start completed.
 - Found, not in this issue: a `settings.json` or `.claude.json` that is a link, for example into a dotfiles repository, is replaced with a plain file when a migration or the Project trust changes it. The file behind the link stays as it was. Older than issue 10.
+
+**2026-12-25, Codex final review, second part** (`aac30ad..f5404d9`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 3. Round 2 had one finding [P2], a test of issue 09 wrote into the caller's `projects.json` when `XDG_CONFIG_HOME` is set; fixed in `cacab22`.
