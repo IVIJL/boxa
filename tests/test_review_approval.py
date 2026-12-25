@@ -1153,7 +1153,8 @@ class Server(Base):
         store = fx.review.store
         gd.wait_for(lambda: lifecycle.running_server(store), what="a review server")
         info = lifecycle.running_server(store)
-        # No protected Container runs, so only the request keeps it alive.
+        # It sees no protected Container (the stand-in hides those of the
+        # machine), so only the request keeps it alive.
         time.sleep(lifecycle.IDLE_INTERVAL + 1.5)
         self.assertEqual(lifecycle.running_server(store), info)
 
@@ -1226,6 +1227,20 @@ class WithContainer(Base):
         self.assertFalse(self.fx.paused(self.name))
         calls = self.fx.pauses(self.name)
         self.assertEqual(calls, ["pause", "unpause"] * (len(calls) // 2))
+
+    def test_the_server_sees_no_protected_container_of_the_machine(self):
+        """The owner's own box would keep the server of ``Server`` alive."""
+        label = ["--label", f"{lifecycle.PROTECTION_LABEL}=1"]
+        name = self.name + "-foreign"
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", name], capture_output=True)
+        subprocess.run(["docker", "run", "-d", "--name", name, "--network", "none", "--label",
+                        "boxa-test=guard18", *label, gs.IMAGE, "sleep", "infinity"],
+                       check=True, capture_output=True)
+        path = os.path.dirname(self.fx.docker) + os.pathsep + os.environ["PATH"]
+        with mock.patch.dict(os.environ, PATH=path):
+            self.assertEqual(lifecycle.protected_containers(), [])
+            self.container(label)
+            self.assertEqual(len(lifecycle.protected_containers()), 1)
 
     def test_it_runs_while_the_request_waits_and_is_paused_while_git_runs(self):
         self.fx.plant(line=f"exec touch {self.fx.marker('open')}; "

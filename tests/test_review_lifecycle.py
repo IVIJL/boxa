@@ -32,6 +32,7 @@ import argparse
 import http.client
 import io
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -437,7 +438,7 @@ class Status(unittest.TestCase):
     def test_the_status_command_is_wired(self):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()), \
-                mock.patch.object(lifecycle, "protected_containers", lambda: []):
+                mock.patch.dict(os.environ, rs.fake_docker(self.f.tmp)):
             rc = review_cli.main(["status"], platform=rs.Recorder(), env=self.f.env)
         self.assertEqual(rc, 0)
         self.assertIn("Review server: NOT running", out.getvalue())
@@ -447,19 +448,27 @@ class Status(unittest.TestCase):
 class RealEngine(unittest.TestCase):
     """The label filter and the end of the server against a real engine.
 
-    On the host engine (BOXA_TEST_HOST_ENGINE=1) no real protected
-    Container may run during this test, or the server does not end."""
+    The machine's own protected Containers may run meanwhile: the ``docker``
+    of the started server adds a label of this test to the query."""
 
     def setUp(self):
         self.f = rs.Fixture()
         self.addCleanup(self.f.cleanup)
         self.addCleanup(rs.stop_review_servers, self.f.home)
         self.names = []
+        self.label = f"boxa-test=issue14-{uuid.uuid4().hex[:10]}"
+        self.bin = os.path.join(self.f.tmp, "own-bin")
+        os.mkdir(self.bin)
+        exe = os.path.join(self.bin, "docker")
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nexec {gs.sq(shutil.which("docker"))} "$@" '
+                     f"--filter label={self.label}\n")
+        os.chmod(exe, 0o755)
 
     def run_container(self, labelled: bool) -> str:
         name = f"boxa-lifecycle-test-{uuid.uuid4().hex[:10]}"
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--label",
-                "boxa-test=issue14"]
+                self.label]
         if labelled:
             args += ["--label", f"{lifecycle.PROTECTION_LABEL}=1"]
         proc = subprocess.run(args + [gs.IMAGE, "sleep", "infinity"], capture_output=True,
@@ -477,7 +486,8 @@ class RealEngine(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertTrue(any(protected.startswith(i) for i in found), found)
         self.assertFalse(any(plain.startswith(i) for i in found), found)
-        env = dict(os.environ, HOME=self.f.home)
+        env = dict(os.environ, HOME=self.f.home,
+                   PATH=self.bin + os.pathsep + os.environ["PATH"])
         for key in ("BOXA_REVIEW_POLICY", "BOXA_REVIEW_STATE_DIR", "BOXA_REVIEW_INBOX_DIR",
                     "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
             env.pop(key, None)

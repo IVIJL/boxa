@@ -6,12 +6,14 @@ change is the library path in the wrapper. The host user, the policy, the
 Shared checkout and the Containers are the disposable ones of
 ``git_support``.
 
-``docker`` is the real CLI and engine except for one thing: the engine inside
-a Boxa Container has no cgroup freezer, so ``docker pause`` fails there. The
-stand-in below carries out ``pause`` and ``unpause`` with SIGSTOP and SIGCONT
-for every process of the container's PID namespace and shows the state in
-``docker inspect``. With ``BOXA_TEST_REAL_PAUSE=1`` (a host engine) it passes
-these through as well.
+``docker`` is the real CLI and engine except for two things. The engine
+inside a Boxa Container has no cgroup freezer, so ``docker pause`` fails
+there. The stand-in below carries out ``pause`` and ``unpause`` with SIGSTOP
+and SIGCONT for every process of the container's PID namespace and shows the
+state in ``docker inspect``. With ``BOXA_TEST_REAL_PAUSE=1`` (a host engine)
+it passes these through as well. And the review server's ``docker ps`` lists
+only Containers of the fixture, because the server would stay for a protected
+Container of the machine.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from review import approval, guardhost, lifecycle  # noqa: E402
 
 DOCKER_STAND_IN = r'''#!/usr/bin/python3 -I
 import fcntl, json, os, signal, subprocess, sys, time
-REAL, STATE, PASS = @REAL@, @STATE@, @PASS@
+REAL, STATE, PASS, MOUNT = @REAL@, @STATE@, @PASS@, @MOUNT@
 args = sys.argv[1:]
 def note(text):
     with open(STATE + "/log", "a") as fh:
@@ -103,6 +105,9 @@ if args[0] == "inspect" and not PASS:
             info["State"].update(Paused=True, Status="paused")
     print(json.dumps(doc))
     sys.exit(done.returncode)
+if args[0] == "ps" and any(a.startswith("label=") for a in args):
+    # The review server's question: only Containers of this fixture count.
+    args += ["--filter", "volume=" + MOUNT]
 note(args[0])
 sys.exit(real(*args).returncode)
 '''
@@ -131,7 +136,7 @@ class GuardFixture(gs.GitFixture):
             os.makedirs(d)
         text = DOCKER_STAND_IN
         for key, value in (("REAL", shutil.which("docker") or "/bin/false"),
-                           ("STATE", self.engine),
+                           ("STATE", self.engine), ("MOUNT", self.agent_home),
                            ("PASS", os.environ.get("BOXA_TEST_REAL_PAUSE") == "1"),
                            ("HOST", os.environ.get("DOCKER_HOST", ""))):
             text = text.replace(f"@{key}@", repr(value))
