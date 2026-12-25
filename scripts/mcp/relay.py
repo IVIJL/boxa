@@ -191,13 +191,97 @@ def _connect(path: str) -> socket.socket:
     return sock
 
 
-def _proxy(sock: socket.socket, stdin_fd: int, stdout_fd: int) -> int:
+class _Input:
+    """Forward the relay's stdin to the socket, one chunk at a time.
+
+    A chunk the socket does not take at once waits until the socket is writable,
+    and stdin is not read meanwhile. So the loop in :func:`_proxy` keeps reading
+    the server's output while a large input is being sent.
+
+    epoll refuses regular files and ``/dev/null`` with ``PermissionError``. They
+    can always be read, so for them only the socket is watched.
+    """
+
+    def __init__(
+        self, sel: selectors.BaseSelector, sock: socket.socket, fd: Optional[int]
+    ) -> None:
+        self._sel = sel
+        self._sock = sock
+        self._fd = fd
+        self._pending = memoryview(b"")
+        self._pollable = False
+        self._watching_stdin = False
+        if fd is None:  # started with a closed stdin: the input is empty
+            self._finish()
+            return
+        os.set_blocking(fd, False)
+        try:
+            sel.register(fd, selectors.EVENT_READ, "stdin")
+        except PermissionError:
+            self._wait_for_socket(True)
+        else:
+            self._pollable = self._watching_stdin = True
+
+    def forward(self) -> None:
+        """Send the waiting chunk, or read the next one and send it."""
+        if not self._pending:
+            try:
+                data = os.read(self._fd, _PROXY_CHUNK)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError as exc:
+                if self._pollable:
+                    raise  # the other end is gone, which ends the session
+                raise RelayError(f"cannot read stdin: {exc}") from exc
+            if not data:
+                self._finish()
+                return
+            self._pending = memoryview(data)
+        try:
+            sent = self._sock.send(self._pending)
+        except (BlockingIOError, InterruptedError):
+            sent = 0
+        except OSError:
+            # The server ended without reading everything. Its last output and
+            # exit code can still be on the socket, so only the input stops.
+            self._finish()
+            return
+        self._pending = self._pending[sent:]
+        if self._pollable:
+            self._watch_stdin(not self._pending)
+            self._wait_for_socket(bool(self._pending))
+
+    def _finish(self) -> None:
+        """Stop reading stdin and signal the end of input to the server."""
+        self._watch_stdin(False)
+        self._wait_for_socket(False)
+        try:
+            self._sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def _watch_stdin(self, wanted: bool) -> None:
+        if wanted == self._watching_stdin:
+            return
+        if wanted:
+            self._sel.register(self._fd, selectors.EVENT_READ, "stdin")
+        else:
+            self._sel.unregister(self._fd)
+        self._watching_stdin = wanted
+
+    def _wait_for_socket(self, wanted: bool) -> None:
+        events = selectors.EVENT_READ | (selectors.EVENT_WRITE if wanted else 0)
+        self._sel.modify(self._sock, events, "sock")
+
+
+def _proxy(sock: socket.socket, stdin_fd: Optional[int], stdout_fd: int) -> int:
     """Bidirectionally proxy stdin/stdout <-> the broker socket until EOF.
 
     A single-threaded selector loop avoids spawning threads in the per-server
     relay process (one runs per MCP server the agent uses). When the agent's
     stdin closes we half-close the socket's write side so the server sees EOF;
-    when the socket closes (server exited) we stop.
+    when the socket closes (server exited) we stop. ``stdin_fd`` is None when the
+    relay was started with a closed stdin; the server then sees EOF at once.
 
     Returns the spawned server's exit code, which the broker sends as a final
     NUL-prefixed trailer after the server's stdout reaches EOF (see protocol.py).
@@ -210,17 +294,16 @@ def _proxy(sock: socket.socket, stdin_fd: int, stdout_fd: int) -> int:
     """
     sel = selectors.DefaultSelector()
     sock.setblocking(False)
-    os.set_blocking(stdin_fd, False)
     sel.register(sock, selectors.EVENT_READ, "sock")
-    sel.register(stdin_fd, selectors.EVENT_READ, "stdin")
-
-    stdin_open = True
     trailer = bytearray()  # bytes from the first NUL onward (sentinel included)
     in_trailer = False
     try:
+        stdin = _Input(sel, sock, stdin_fd)
         while True:
-            for key, _mask in sel.select():
-                if key.data == "sock":
+            for key, mask in sel.select():
+                if key.data == "stdin" or mask & selectors.EVENT_WRITE:
+                    stdin.forward()
+                if key.data == "sock" and mask & selectors.EVENT_READ:
                     try:
                         data = sock.recv(_PROXY_CHUNK)
                     except (BlockingIOError, InterruptedError):
@@ -243,33 +326,16 @@ def _proxy(sock: socket.socket, stdin_fd: int, stdout_fd: int) -> int:
                         in_trailer = True
                         trailer.extend(data[nul:])
                         del trailer[MAX_EXIT_TRAILER_BYTES + 1 :]
-                elif key.data == "stdin":
-                    try:
-                        data = os.read(stdin_fd, _PROXY_CHUNK)
-                    except (BlockingIOError, InterruptedError):
-                        continue
-                    if not data:
-                        # Agent closed stdin: signal EOF to the server, then
-                        # stop watching stdin but keep draining the socket.
-                        stdin_open = False
-                        sel.unregister(stdin_fd)
-                        try:
-                            sock.shutdown(socket.SHUT_WR)
-                        except OSError:
-                            pass
-                        continue
-                    _send_all(sock, data)
     except OSError:
         # A broken pipe in either direction ends the session. We could not read a
         # complete trailer, so fall back to whatever we buffered (0 if none).
         return _exit_from_trailer(trailer)
     finally:
         sel.close()
-        if stdin_open:
-            try:
-                sock.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
 
 
 def _exit_from_trailer(trailer: bytearray) -> int:
@@ -295,17 +361,6 @@ def _write_all_fd(fd: int, data: bytes) -> None:
         try:
             written = os.write(fd, view)
             view = view[written:]
-        except (BlockingIOError, InterruptedError):
-            continue
-
-
-def _send_all(sock: socket.socket, data: bytes) -> None:
-    """Send all of ``data`` over a non-blocking socket."""
-    view = memoryview(data)
-    while view:
-        try:
-            sent = sock.send(view)
-            view = view[sent:]
         except (BlockingIOError, InterruptedError):
             continue
 
@@ -378,7 +433,9 @@ def run(
             )
             sock.close()
             return _launch_agent_trusted(validated)
-        return _proxy(sock, sys.stdin.fileno(), sys.stdout.fileno())
+        # Python sets sys.stdin to None when fd 0 is closed (``<&-``).
+        stdin_fd = None if sys.stdin is None else sys.stdin.fileno()
+        return _proxy(sock, stdin_fd, sys.stdout.fileno())
     finally:
         try:
             sock.close()

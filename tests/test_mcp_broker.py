@@ -18,11 +18,15 @@ Container-runtime-only checks (documented, validated by construction here):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import pty
+import select
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1092,6 +1096,248 @@ class RelayExitStatusOverBrokerTests(_EnvIsolation, unittest.TestCase):
         self._start_broker()
         rc = self._run_relay("echo", stdin_payload=b"frame-1\nframe-2\n")
         self.assertEqual(rc, 0)
+
+
+# Reads the whole input, then reports its size and digest.
+_DIGEST_SERVER = """
+import hashlib, sys
+data = sys.stdin.buffer.read()
+print(len(data), hashlib.sha256(data).hexdigest())
+sys.exit(7)
+"""
+
+# Writes more than all buffers on the way hold before it reads anything.
+_ANSWER_FIRST_SERVER = """
+import sys
+sys.stdout.buffer.write(b"a" * (4 * 1024 * 1024))
+sys.stdout.flush()
+print(len(sys.stdin.buffer.read()))
+sys.exit(7)
+"""
+
+
+class RelayStdinKindTests(_EnvIsolation, unittest.TestCase):
+    """The real relay process with each real kind of stdin, over a real broker."""
+
+    BIG = 8 * 1024 * 1024
+    TIMEOUT = 30
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = self._tmp.name
+        servers = {
+            "digest": [sys.executable, "-c", _DIGEST_SERVER],
+            "answer-first": [sys.executable, "-c", _ANSWER_FIRST_SERVER],
+            "echo": ["sh", "-c", "cat; exit 7"],
+            "no-read": ["sh", "-c", "head -c 150000 /dev/zero | tr '\\0' a; exit 5"],
+        }
+        os.makedirs(os.path.join(tmp, "boxa", "mcp"))
+        with open(os.path.join(tmp, "boxa", "mcp", "profile.json"), "w") as fh:
+            json.dump(
+                {
+                    "version": 1,
+                    "servers": {
+                        name: {"command": {"argv": argv}}
+                        for name, argv in servers.items()
+                    },
+                },
+                fh,
+            )
+        ident = os.path.join(tmp, "identity.json")
+        with open(ident, "w", encoding="utf-8") as fh:
+            fh.write('{"project":"p"}')
+        sock_path = os.path.join(tmp, "broker.sock")
+        self._set_env(
+            XDG_CONFIG_HOME=tmp,
+            BOXA_MCP_BROKER_SOCKET=sock_path,
+            BOXA_MCP_IDENTITY_PATH=ident,
+            BOXA_MCP_HTTP_PROXY_PORT_FILE=os.path.join(tmp, "http-proxy.port"),
+        )
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=broker.serve,
+            args=(sock_path,),
+            kwargs={"stop_event": stop},
+            daemon=True,
+        )
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(stop.set)
+        deadline = time.monotonic() + self.TIMEOUT
+        while not _is_socket(sock_path) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(_is_socket(sock_path), "broker socket never appeared")
+
+    def _start(self, server, stdin, prefix=()):
+        proc = subprocess.Popen(
+            [*prefix, sys.executable, "-m", "mcp.cli", "run", server],
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "PYTHONPATH": SCRIPTS},
+        )
+        self.addCleanup(self._reap, proc)
+        return proc
+
+    @staticmethod
+    def _reap(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+
+    def _finish(self, proc):
+        """Return (exit code, stdout, stderr); a hang fails the test."""
+        try:
+            out, err = proc.communicate(timeout=self.TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.fail("the relay did not end")
+        return proc.returncode, out, err.decode()
+
+    def _run_with_file(self, server, content):
+        path = os.path.join(self._tmp.name, "input")
+        with open(path, "wb") as fh:
+            fh.write(content)
+        with open(path, "rb") as fh:
+            return self._finish(self._start(server, fh))
+
+    def _digest_line(self, content):
+        return f"{len(content)} {hashlib.sha256(content).hexdigest()}\n".encode()
+
+    def _read_line(self, proc):
+        ready, _, _ = select.select([proc.stdout], [], [], self.TIMEOUT)
+        self.assertTrue(ready, "no answer from the server")
+        return os.read(proc.stdout.fileno(), 4096)
+
+    def _check_session(self, proc, send, end_input):
+        """Each frame is answered while stdin stays open, then EOF ends it."""
+        for frame in (b"frame-1\n", b"frame-2\n"):
+            send(frame)
+            self.assertEqual(self._read_line(proc), frame)
+        # An open and silent stdin must not keep the relay busy.
+        before = self._cpu_seconds(proc.pid)
+        time.sleep(0.5)
+        self.assertLess(self._cpu_seconds(proc.pid) - before, 0.2)
+        self.assertIsNone(proc.poll())
+        end_input()
+        self.assertEqual(self._finish(proc), (7, b"", ""))
+
+    @staticmethod
+    def _cpu_seconds(pid):
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            fields = fh.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    def test_dev_null(self):
+        proc = self._start("digest", subprocess.DEVNULL)
+        self.assertEqual(self._finish(proc), (7, self._digest_line(b""), ""))
+
+    def test_regular_file(self):
+        content = b"frame-1\nframe-2\n"
+        self.assertEqual(
+            self._run_with_file("digest", content),
+            (7, self._digest_line(content), ""),
+        )
+
+    def test_empty_file(self):
+        self.assertEqual(
+            self._run_with_file("digest", b""), (7, self._digest_line(b""), "")
+        )
+
+    def test_large_file_arrives_complete(self):
+        content = os.urandom(self.BIG)
+        self.assertEqual(
+            self._run_with_file("digest", content),
+            (7, self._digest_line(content), ""),
+        )
+
+    def test_large_file_is_echoed_while_it_is_sent(self):
+        content = b"0123456789abcde\n" * (self.BIG // 16)
+        code, out, err = self._run_with_file("echo", content)
+        self.assertEqual((code, err), (7, ""))
+        self.assertTrue(out == content, f"{len(out)} of {len(content)} bytes")
+
+    def test_large_file_when_the_server_answers_before_it_reads(self):
+        code, out, err = self._run_with_file("answer-first", b"x" * self.BIG)
+        self.assertEqual((code, err), (7, ""))
+        self.assertEqual(out.lstrip(b"a"), f"{self.BIG}\n".encode())
+        self.assertEqual(out.count(b"a"), 4 * 1024 * 1024)
+
+    def test_large_file_when_the_server_never_reads(self):
+        path = os.path.join(self._tmp.name, "input")
+        with open(path, "wb") as fh:
+            fh.write(b"x" * self.BIG)
+        with open(path, "rb") as fh:
+            proc = self._start("no-read", fh)
+        # The output is larger than the stdout pipe. While nobody reads it, the
+        # server ends and the broker closes, so the next send of the relay fails
+        # with output and the exit code still waiting on the socket.
+        time.sleep(1.5)
+        code, out, err = self._finish(proc)
+        self.assertEqual((code, err), (5, ""))
+        self.assertEqual(out.count(b"a"), 150000)
+
+    def test_unreadable_file_is_a_clean_error(self):
+        path = os.path.join(self._tmp.name, "write-only")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        code, out, err = self._finish(self._start("digest", fd))
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("cannot read stdin", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_closed_stdin_is_an_empty_input(self):
+        proc = self._start(
+            "digest", subprocess.DEVNULL, prefix=("sh", "-c", 'exec "$@" <&-', "sh")
+        )
+        self.assertEqual(self._finish(proc), (7, self._digest_line(b""), ""))
+
+    def test_pipe(self):
+        proc = self._start("echo", subprocess.PIPE)
+
+        def send(data):
+            proc.stdin.write(data)
+            proc.stdin.flush()
+
+        def end_input():
+            proc.stdin.close()
+            proc.stdin = None  # communicate() must not flush it again
+
+        self._check_session(proc, send, end_input)
+
+    def test_large_input_through_a_pipe(self):
+        proc = self._start("answer-first", subprocess.PIPE)
+        try:
+            out, err = proc.communicate(b"x" * self.BIG, timeout=self.TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.fail("the relay did not end")
+        self.assertEqual((proc.returncode, err), (7, b""))
+        self.assertEqual(out.lstrip(b"a"), f"{self.BIG}\n".encode())
+
+    def test_pty(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        try:
+            proc = self._start("echo", slave)
+        finally:
+            os.close(slave)
+        self._check_session(
+            proc,
+            lambda data: os.write(master, data),
+            lambda: os.write(master, b"\x04"),
+        )
+
+    def test_socket(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        with theirs:
+            proc = self._start("echo", theirs)
+        self._check_session(
+            proc, ours.sendall, lambda: ours.shutdown(socket.SHUT_WR)
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover
