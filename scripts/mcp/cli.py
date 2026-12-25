@@ -5,11 +5,11 @@ shells out to this module for both the machine-readable `--json` paths and the
 human-readable candidate tables so the candidate-model serialization and
 rendering live in one place (the Python core). Invoked as:
 
-    python3 -m mcp.cli import-json        [--project <key> ...] [--all] [--no-global]
-    python3 -m mcp.cli import-text        [--project <key> ...] [--all] [--no-global]
-    python3 -m mcp.cli list-inherited-json [--project <key> ...] [--all] [--no-global]
+    mcp.cli import-json        [--project <key> ...] [--all] [--no-global]
+    mcp.cli import-text        [--project <key> ...] [--all] [--no-global]
+    mcp.cli list-inherited-json [--project <key> ...] [--all] [--no-global]
 
-with `scripts/` on PYTHONPATH so `import mcp` resolves to this package.
+isolated, with only `scripts/` added to the import path (`host_python::mcp`).
 
 Issue 02 wires the Claude Code provider into discovery. Scope:
 

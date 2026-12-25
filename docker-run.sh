@@ -2174,8 +2174,7 @@ host_connection_repair_command() {
 # a clean catalog so doctor stays silent on a host that never had the entry.
 report_retired_codex_delegate_entries() {
     host_python::resolve || return 0
-    PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-        host_python -m mcp.cli retired-codex-delegate-text 2>/dev/null || true
+    host_python::mcp "$BOXA_DIR/scripts" retired-codex-delegate-text 2>/dev/null || true
 }
 
 report_broken_host_connections() {
@@ -3452,8 +3451,7 @@ reevaluate_pending_mcp() {
         [ ! -d "$HOME/.config/boxa/mcp" ] || host_python::require "the MCP check at Container start" || true
         return 0
     fi
-    if ! PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-        host_python -m mcp.cli reevaluate-pending --project "$project_path"; then
+    if ! host_python::mcp "$BOXA_DIR/scripts" reevaluate-pending --project "$project_path"; then
         echo "boxa: WARNING: pending MCP activations could not be re-evaluated; they remain excluded from new sessions." >&2
     fi
 }

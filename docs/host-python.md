@@ -23,6 +23,11 @@ Boxa finds one Python and uses it everywhere on the host:
 The first `python3` in `PATH` does not matter, and neither does `uv`. Boxa
 installs no system package and does not change `PATH`.
 
+Boxa runs its own Python code isolated (`-I`), on the host and in the Container:
+a `json.py` or an `mcp/` in the Project is never imported, and your `PYTHONPATH`
+and other `PYTHON*` variables do not count for Boxa. They stay as they are for
+the programs Boxa starts.
+
 ```
 boxa doctor                      says which Python is used
 boxa doctor --fix host-python    asks again, also after a "no"

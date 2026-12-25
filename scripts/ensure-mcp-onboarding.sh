@@ -67,10 +67,10 @@ done
 
 warn() { printf '%s\n' "$*" >&2; }
 
-# Run the MCP Python core with scripts/ on PYTHONPATH (single source of truth
+# Run the MCP Python core in scripts/ (single source of truth
 # for the candidate model + onboarding state).
 _run_py() {
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" host_python -m mcp.cli "$@"
+    host_python::mcp "$MCP_PY_DIR" "$@"
 }
 
 # Pull one field out of the onboarding-status JSON without a JSON parser

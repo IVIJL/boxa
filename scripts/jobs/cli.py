@@ -259,9 +259,13 @@ def _spawn_worker(
     # was imported from, which is what `job.sh` resolves for the CLI. The
     # caller's `PYTHONPATH` is deliberately dropped — it is the caller's
     # environment, which the worker does not inherit, and keeping it would let
-    # a shadowing module on that path change what the worker imports.
-    env["PYTHONPATH"] = package_parent
+    # a shadowing module on that path change what the worker imports. Named
+    # with `--env PYTHONPATH` it is meant for the command, so it follows ours:
+    # without ours the worker would not find `jobs`. `-m` also looks into the
+    # current directory, which is `/` here, where only root can write.
     env.update(env_values)
+    named = env_values.get("PYTHONPATH")
+    env["PYTHONPATH"] = package_parent + (os.pathsep + named if named else "")
     err = open(store.worker_err_path(job_id), "ab")
     try:
         return subprocess.Popen(

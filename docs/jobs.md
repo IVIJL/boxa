@@ -455,7 +455,8 @@ worker's own environment carries: the worker does not inherit the shell that
 ran `boxa-job` any more than the Job's command does (ADR 0037 § "Worker
 environment"). Its `PYTHONPATH` is built, not merged: exactly the directory
 the `jobs` package was imported from, never the caller's value, which could
-otherwise shadow what the worker imports.
+otherwise shadow what the worker imports. Only a `PYTHONPATH` named with `--env`
+follows that directory, in the worker and in the command.
 
 ## Release gate
 

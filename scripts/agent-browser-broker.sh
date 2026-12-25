@@ -3201,7 +3201,7 @@ _start_proxy() {
     # SESSIONS_DIR. We do not want a privileged redirect here.
     # shellcheck disable=SC2024,SC2016
     "${_AGENT_RUN[@]}" "${_DETACH_CMD[@]}" sh -c '
-        exec "$7" "$1" \
+        exec "$7" -I "$1" \
             --listen "127.0.0.1:$2" \
             --allowlist "$3" \
             --mode-file "$4" \
@@ -4822,7 +4822,7 @@ _start_window_timer() {
             # and reset-clock paths do not try to kill a dead timer
             # via its stale recorded pid.
             if [ -n "$7" ] && [ -f "$7" ]; then
-                "${11}" - "$7" <<"PYEOF" 2>/dev/null || true
+                "${11}" -I - "$7" <<"PYEOF" 2>/dev/null || true
 import json, os, sys
 state_path = sys.argv[1]
 try:
@@ -6132,7 +6132,7 @@ PY
         summary_path="${AGENT_NETLOG_ARCHIVE_DIR}/${container}-${summary_ts_suffix}.summary.md"
         if _is_managed_path "$summary_path" "$AGENT_NETLOG_ARCHIVE_DIR" "${container}-"; then
             session_ended_at="$(_iso_utc_now)"
-            local summary_cmd=("${_AGENT_RUN[@]}" "$AGENT_PYTHON" "$AGENT_SUMMARIZE_BIN"
+            local summary_cmd=("${_AGENT_RUN[@]}" "$AGENT_PYTHON" -I "$AGENT_SUMMARIZE_BIN"
                 "--output" "$summary_path"
                 "--session-start" "${session_created_at:-unknown}"
                 "--session-end" "$session_ended_at"

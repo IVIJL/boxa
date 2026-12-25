@@ -6,7 +6,7 @@ set -euo pipefail
 # =============================================================================
 # Thin shell front-end for the MCP command group. It parses the subcommand and
 # flags, prints human-readable output, and delegates all candidate-model / JSON
-# work to the Python core in `scripts/mcp/` (`python3 -m mcp.cli ...`). Keeping
+# work to the Python core in `scripts/mcp/` (`mcp.cli`). Keeping
 # the dispatcher thin means later slices (02-10) add providers, classification,
 # and profile merge in unit-testable Python rather than in shell.
 #
@@ -41,8 +41,7 @@ set -euo pipefail
 
 BOXA_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
-# Locate the Python core package (scripts/mcp/). Putting scripts/ on
-# PYTHONPATH lets `python3 -m mcp.cli` resolve `import mcp`.
+# The directory of the Python core package (scripts/mcp/).
 MCP_PY_DIR="$BOXA_DIR/scripts"
 
 # The host's chosen Python, never the first python3 in PATH.
@@ -253,10 +252,10 @@ EOF
 
 # --- Python JSON delegation --------------------------------------------------
 
-# Run the Python core with scripts/ on PYTHONPATH. All JSON serialization of
+# Run the Python core in scripts/. All JSON serialization of
 # the candidate model lives there (single source of truth).
 _run_py() {
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" host_python -m mcp.cli "$@"
+    host_python::mcp "$MCP_PY_DIR" "$@"
 }
 
 # --- Project-key resolution --------------------------------------------------

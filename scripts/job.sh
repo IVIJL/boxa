@@ -34,4 +34,6 @@ else
     JOBS_PY_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 fi
 
-PYTHONPATH="$JOBS_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m jobs.cli "$@"
+# -I: nothing is imported from the current directory or from PYTHONPATH.
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jobs.cli import main; sys.exit(main(sys.argv[2:]))' \
+    "$JOBS_PY_DIR" "$@"

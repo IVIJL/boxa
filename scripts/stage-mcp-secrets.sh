@@ -74,4 +74,7 @@ if [ -n "$PROJECT_KEY" ]; then
     cli_args+=(--project "$PROJECT_KEY")
 fi
 
-PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m mcp.cli "${cli_args[@]}"
+# -I: root imports nothing from the current directory (/workspace, which node
+# can write) or from PYTHONPATH.
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from mcp.cli import main; sys.exit(main(sys.argv[2:]))' \
+    "$MCP_PY_DIR" "${cli_args[@]}"

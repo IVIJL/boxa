@@ -166,7 +166,7 @@ class Choice(Base):
         for args in (["offer"], ["offer", "--yes"], ["offer", "--non-interactive"]):
             proc = box.ensure(*args)
             self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
-        self.assertEqual(box.chosen(), box.system)
+        self.assertEqual(box.chosen(), box.system + " -I")
         self.assertRegex(box.ensure("doctor").stdout,
                          rf"^Python of the host commands: {box.system} \(3\.\d+\.\d+, the system's\)$")
         self.assertEqual((box.tree(), os.path.exists(box.log)), ([], False))
@@ -216,7 +216,7 @@ exec(sys.argv.pop(1))" "$5" "$6"
             self.assertFalse(os.path.exists(box.tmp + "/dialog"))
         os.makedirs(tools + "/usr/bin")
         box.write(tools + "/usr/bin/python3", REAL)
-        self.assertEqual(box.chosen(), box.system)
+        self.assertEqual(box.chosen(), box.system + " -I")
         # Without `sha256sum` and with BSD file names it installs there, too.
         os.unlink(box.system)
         os.makedirs(box.tmp + "/mac")
@@ -230,12 +230,12 @@ exec(sys.argv.pop(1))" "$5" "$6"
         self.assertNotIn("belongs to root", proc.stdout.replace("\n", " "))
         with open(box.log) as fh:
             self.assertIn("cpython-9.9.1%2B20300101-aarch64-apple-darwin-install_only_stripped", fh.read())
-        self.assertEqual(box.chosen(), box.own())
+        self.assertEqual(box.chosen(), box.own() + " -I")
 
     def test_root_leaves_no_bytecode_in_the_system_python(self):
         box = self.machine(REAL)
         box.script("id", "echo 0")
-        self.assertEqual(box.chosen(), box.system + " -B")
+        self.assertEqual(box.chosen(), box.system + " -IB")
         for flags, wanted in (("-IB", "-IB"), ("-I", "-I")):
             out = subprocess.run([sys.executable, flags, "-c", "import sys; sys.path.insert(0, "
                                   "sys.argv[1]); import t3; print(t3.PYTHON)", gs.SCRIPTS],
@@ -281,7 +281,7 @@ class Installation(Base):
         proc = box.ensure("offer", "--yes", umask=0o077)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("31 MB to download", proc.stdout)
-        self.assertEqual((box.probe(), box.chosen()), ("ok", box.own()))
+        self.assertEqual((box.probe(), box.chosen()), ("ok", box.own() + " -I"))
         self.assertEqual(os.listdir(box.root), [BUILD])
         for path, mode in (("", 0o755), ("bin/python3.13", 0o755),
                            ("lib/python3.13/os.py", 0o644)):
@@ -298,7 +298,7 @@ class Installation(Base):
         os.unlink(box.own())
         self.assertEqual(box.probe(), "missing")
         self.assertEqual(box.ensure("offer", "--yes").returncode, 0)
-        self.assertEqual(box.chosen(), box.own())
+        self.assertEqual(box.chosen(), box.own() + " -I")
         proc = box.ensure("remove")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(box.tree(), [".local", ".local/lib", ".local/lib/boxa",
@@ -393,15 +393,15 @@ class Installation(Base):
         box.ensure("offer", "--yes")
         second, third = "9.9.2+20300201", "9.10.0+20300301"
         box.pin(archive([("python/new", b"2")]), second)
-        self.assertEqual((box.probe(), box.chosen()), ("missing", box.own()))
+        self.assertEqual((box.probe(), box.chosen()), ("missing", box.own() + " -I"))
         self.assertIn("A newer build", box.ensure("offer").stdout)
         code, text = box.ask("offer", "n\n")
         self.assertIn(f"its own older build, {box.own()}", text)
         self.assertIn("keeps using", text)
-        self.assertEqual((code, box.probe(), box.chosen()), (0, "declined", box.own()))
+        self.assertEqual((code, box.probe(), box.chosen()), (0, "declined", box.own() + " -I"))
         box.pin(archive([("python/new", b"3")]), third)   # the next one is asked again
         code, text = box.ask("offer", "y\n")
-        self.assertEqual((code, box.probe(), box.chosen()), (0, "ok", box.own(third)))
+        self.assertEqual((code, box.probe(), box.chosen()), (0, "ok", box.own(third) + " -I"))
         # A running server may still start programs with the build before.
         self.assertEqual(sorted(os.listdir(box.root)), sorted([BUILD, third]))
         box.pin(archive([("python/new", b"4")]), "9.11.0+20300401")

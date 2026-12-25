@@ -15,8 +15,15 @@
 #
 #   host_python ARGS...           run it; 127 without a message when there is none
 #   host_python::exec ARGS...     the same through `exec`, after a require
+#   host_python::mcp DIR ARGS...  the MCP core (mcp.cli) of the scripts/ in DIR
 #   host_python::resolve          find it once; sets HOST_PYTHON, HOST_PYTHON_WHY
 #   host_python::require FEATURE  resolve, or say on stderr why FEATURE is off
+#
+# Always isolated (-I): commands run in a Project, where a Container can write,
+# and without it `-m`, `-c`, `-` and an empty entry in PYTHONPATH import from
+# there. So `-m` finds no module of Boxa, and PYTHONPATH and the other PYTHON*
+# variables of the user do not count for Boxa. They stay in the environment for
+# the programs Boxa starts.
 #
 # In the Container the image's own /usr/bin/python3 is used and this file is
 # not. Works in bash 3.2 (install.sh on macOS). The versions and checksums are
@@ -127,15 +134,15 @@ host_python::resolve() {
     local own why
     if _host_python::system_present && host_python::fits "$HOST_PYTHON_SYSTEM"; then
         HOST_PYTHON="$HOST_PYTHON_SYSTEM"
-        _HOST_PYTHON_CMD=("$HOST_PYTHON")
+        _HOST_PYTHON_CMD=("$HOST_PYTHON" -I)
         # Only root could leave bytecode in the system Python.
-        [ "$(id -u)" != 0 ] || _HOST_PYTHON_CMD=("$HOST_PYTHON" -B)
+        [ "$(id -u)" != 0 ] || _HOST_PYTHON_CMD=("$HOST_PYTHON" -IB)
         return 0
     fi
     why="$HOST_PYTHON_WHY"
     if own="$(host_python::own)" && host_python::fits "$own"; then
         HOST_PYTHON="$own"
-        _HOST_PYTHON_CMD=("$HOST_PYTHON")
+        _HOST_PYTHON_CMD=("$HOST_PYTHON" -I)
         HOST_PYTHON_WHY="$why"
         return 0
     fi
@@ -159,6 +166,10 @@ host_python() {
 host_python::exec() {
     host_python::resolve || return 127
     exec "${_HOST_PYTHON_CMD[@]}" "$@"
+}
+
+host_python::mcp() {
+    host_python -c 'import sys; sys.path.insert(0, sys.argv[1]); from mcp.cli import main; sys.exit(main(sys.argv[2:]))' "$@"
 }
 
 # --- Boxa's own build ----------------------------------------------------------

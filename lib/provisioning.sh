@@ -167,8 +167,7 @@ boxa::provisioning_probe() {
             if ! host_python::resolve; then
                 printf 'missing'; return 0
             fi
-            status_json="$(PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-                host_python -m mcp.cli onboarding-status 2>/dev/null || true)"
+            status_json="$(host_python::mcp "$BOXA_DIR/scripts" onboarding-status 2>/dev/null || true)"
             if [ -z "$status_json" ]; then printf 'missing'; return 0; fi
             should_offer="$(_boxa::json_bool "$status_json" shouldOffer)"
             profile_exists="$(_boxa::json_bool "$status_json" profileExists)"
@@ -272,8 +271,7 @@ boxa::repair_elective() {
             # nothing was dismissed (a missing onboarding has no marker), and
             # profile_exists() still suppresses an offer over a real profile.
             if host_python::resolve; then
-                PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-                    host_python -m mcp.cli onboarding-rearm >/dev/null 2>&1 || true
+                host_python::mcp "$BOXA_DIR/scripts" onboarding-rearm >/dev/null 2>&1 || true
             fi
             "$BOXA_DIR/scripts/ensure-mcp-onboarding.sh"
             ;;

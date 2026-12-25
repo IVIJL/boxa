@@ -552,8 +552,8 @@ else
 fi
 
 if mcp_config="$(
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m mcp.cli claude-launch-profile
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from mcp.cli import main; sys.exit(main(sys.argv[2:]))' \
+        "$MCP_PY_DIR" claude-launch-profile
 )" && [ -n "$mcp_config" ]; then
     :
 else
@@ -602,8 +602,8 @@ fi
 
 codex_args=()
 if mcp_overrides="$(
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m mcp.cli codex-launch-profile
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from mcp.cli import main; sys.exit(main(sys.argv[2:]))' \
+        "$MCP_PY_DIR" codex-launch-profile
 )"; then
     while IFS= read -r override; do
         [ -z "$override" ] || codex_args+=("-c" "$override")

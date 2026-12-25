@@ -34,7 +34,7 @@ fi
 temp_file="$(mktemp "$config_dir/.config.yml.XXXXXX")"
 readonly temp_file
 trap 'rm -f "$temp_file"' EXIT
-python3 - "$config_file" "$temp_file" <<'PY'
+python3 -I - "$config_file" "$temp_file" <<'PY'
 import os
 import re
 import sys

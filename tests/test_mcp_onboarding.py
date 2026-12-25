@@ -9,7 +9,7 @@ Run with:
 Every test points HOME / XDG_CONFIG_HOME at a fresh tempdir so the real
 ~/.config/boxa/mcp/state.json is never read or written. The shell-hook tests
 additionally run scripts/ensure-mcp-onboarding.sh with HOME/XDG redirected and
-PATH carrying a fake `python3 -m mcp.cli` route (the real interpreter) so the
+the host's own Python (lib/host-python.sh), so the
 hook exercises the genuine Python core but touches only the tempdir.
 
 Covers the issue-10 acceptance criteria:
@@ -254,12 +254,6 @@ class HookEnv(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.home
         env["XDG_CONFIG_HOME"] = self.xdg
-        # Ensure the hook's `python3 -m mcp.cli` resolves the package even if the
-        # caller's PYTHONPATH did not include scripts/.
-        scripts = os.path.join(_REPO_ROOT, "scripts")
-        env["PYTHONPATH"] = scripts + (
-            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
-        )
         return subprocess.run(
             [_HOOK, *args],
             env=env,

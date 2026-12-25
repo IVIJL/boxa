@@ -339,14 +339,16 @@ check "doctor missing jq prints actionable remedy" \
 # Stub the MCP Python core so the mcp-onboarding probe is DETERMINISTIC,
 # independent of any ambient `mcp` package in site-packages: shouldOffer=true
 # (missing) until a marker file appears, then profileExists=true (ok). The
-# probe runs `host_python -m mcp.cli onboarding-status` with PYTHONPATH prefixed by
-# BOXA_DIR/scripts, so this stub shadows any real install; BOXA_DIR is
+# probe runs `host_python::mcp "$BOXA_DIR/scripts" onboarding-status`, which puts
+# that directory first, so this stub shadows any real install; BOXA_DIR is
 # exported, so the subprocess sees the marker path.
 mkdir -p "$tmp/scripts/mcp"
 : > "$tmp/scripts/mcp/__init__.py"
 cat > "$tmp/scripts/mcp/cli.py" <<'PYEOF'
-import os, sys
-if len(sys.argv) > 1 and sys.argv[1] == "onboarding-status":
+import os
+def main(argv):
+    if argv != ["onboarding-status"]:
+        return
     d = os.environ.get("BOXA_DIR", "")
     if os.path.exists(os.path.join(d, "_mcp_done")):
         print('{ "shouldOffer": false, "profileExists": true, "seen": false }')

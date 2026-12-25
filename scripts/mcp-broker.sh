@@ -29,4 +29,6 @@ else
     MCP_PY_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 fi
 
-PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m mcp.broker "$@"
+# -I: nothing is imported from the current directory or from PYTHONPATH.
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from mcp.broker import main; sys.exit(main(sys.argv[2:]))' \
+    "$MCP_PY_DIR" "$@"

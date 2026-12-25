@@ -50,7 +50,7 @@ extract_function() {
 extracted="$_TMPROOT/report_retired_codex_delegate_entries.sh"
 extract_function report_retired_codex_delegate_entries "$extracted"
 assert_contains "doctor step is extractable from docker-run.sh" \
-    "host_python -m mcp.cli retired-codex-delegate-text" "$(< "$extracted")"
+    "host_python::mcp \"\$BOXA_DIR/scripts\" retired-codex-delegate-text" "$(< "$extracted")"
 # Static guard: the step is actually wired into the `boxa doctor` mode block
 # (between its MODE guard and its healthy exit), not just defined.
 doctor_block="$(awk '
