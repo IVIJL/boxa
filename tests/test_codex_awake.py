@@ -26,7 +26,7 @@ class Activity(unittest.TestCase):
             self.assertEqual(hook["type"], "command")
         self.assertIn("SessionStart", hooks)
         self.assertIn("PostToolUse", hooks)
-        self.assertIn("COPY scripts/hooks/" + SCRIPT.name + " /usr/local/bin/", (ROOT/"Dockerfile").read_text())
+        self.assertIn("COPY --chmod=644 scripts/hooks/" + SCRIPT.name + " /usr/local/bin/", (ROOT/"Dockerfile").read_text())
 
     def test_host_or_app_server_noop(self):
         with patch.object(awake.os, "getppid", return_value=42), \

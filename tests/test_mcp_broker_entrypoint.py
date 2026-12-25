@@ -287,44 +287,39 @@ class DockerfileAccountTests(unittest.TestCase):
 
     def test_broker_launcher_shipped_and_executable(self):
         self.assertIn(
-            "COPY scripts/mcp-broker.sh /usr/local/bin/boxa-mcp-broker", self.text
+            "COPY --chmod=755 scripts/mcp-broker.sh /usr/local/bin/boxa-mcp-broker",
+            self.text,
         )
-        self.assertIn("/usr/local/bin/boxa-mcp-broker", self.text)
 
     def test_mcp_runtime_readable_by_boxa_mcp(self):
         # The shared MCP package must be readable+executable by boxa-mcp.
         self.assertRegex(
-            self.text, r"chmod -R a\+rX /usr/local/share/boxa/mcp"
+            self.text, r"chmod -R u=rwX,go=rX /usr/local/share/boxa\n"
         )
 
     def test_staging_script_shipped_and_executable(self):
         # The reusable secret-staging step (issue 16) ships on PATH as root.
         self.assertIn(
-            "COPY scripts/stage-mcp-secrets.sh /usr/local/bin/stage-mcp-secrets",
+            "COPY --chmod=755 scripts/stage-mcp-secrets.sh "
+            "/usr/local/bin/stage-mcp-secrets",
             self.text,
         )
-        self.assertIn("/usr/local/bin/stage-mcp-secrets", self.text)
 
     def test_glab_config_seed_shipped_and_executable(self):
         self.assertIn(
-            "COPY scripts/ensure-glab-config.sh "
+            "COPY --chmod=755 scripts/ensure-glab-config.sh "
             "/usr/local/bin/ensure-glab-config",
             self.text,
-        )
-        self.assertRegex(
-            self.text,
-            r"RUN chmod \+x(?:[^\n]|\\\n)*?/usr/local/bin/ensure-glab-config",
         )
 
     def test_broker_namespace_wrapper_shipped_and_executable(self):
         # ADR 0014 issue 21: the mount-namespace wrapper (idmap remount +
-        # credential drop) ships on PATH and is chmod +x.
+        # credential drop) ships on PATH and is executable.
         self.assertIn(
-            "COPY scripts/mcp-broker-namespace.sh "
+            "COPY --chmod=755 scripts/mcp-broker-namespace.sh "
             "/usr/local/bin/mcp-broker-namespace",
             self.text,
         )
-        self.assertIn("/usr/local/bin/mcp-broker-namespace", self.text)
 
     def test_util_linux_installed_for_unshare_mount_setpriv(self):
         # The broker namespace needs util-linux unshare/mount/setpriv. It is

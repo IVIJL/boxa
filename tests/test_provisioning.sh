@@ -476,6 +476,33 @@ case " ${BOXA_PROVISIONING_PREREQ_MISSING[*]} " in
     *)                    check "fix leaves prereq diagnose-only" "0" "1" ;;
 esac
 
+# --- zsh completion from a checkout made under umask 077 ----------------------
+# The root-owned copy must stay readable for the user's zsh. The sudo stub
+# opens the read-only fpath dir only for its command, as root could write there.
+comp="$tmp/comp"
+mkdir -p "$comp/boxa/scripts" "$comp/boxa/completions" "$comp/bin" "$comp/fpath" "$comp/home"
+cp "$REPO_DIR/scripts/ensure-completions.sh" "$comp/boxa/scripts/"
+cp "$REPO_DIR/completions/_boxa" "$comp/boxa/completions/"
+chmod 600 "$comp/boxa/completions/_boxa"
+printf '#!/bin/sh\necho "%s"\n' "$comp/fpath" > "$comp/bin/zsh"
+cat > "$comp/bin/sudo" <<EOF
+#!/bin/sh
+shift
+chmod 755 "$comp/fpath"
+"\$@"; rc=\$?
+chmod 555 "$comp/fpath"
+exit \$rc
+EOF
+chmod +x "$comp/bin/zsh" "$comp/bin/sudo"
+chmod 555 "$comp/fpath"
+completion_out="$(umask 077; env -u BOXA_DIR HOME="$comp/home" SHELL=/bin/zsh \
+    PATH="$comp/bin:$PATH" bash "$comp/boxa/scripts/ensure-completions.sh" 2>&1)"
+check "completion installed via sudo" \
+    "Installed zsh completion in $comp/fpath (via sudo)" "$completion_out"
+check "completion readable despite umask 077" "-rw-r--r--" \
+    "$(find "$comp/fpath/_boxa" -exec ls -l {} \; | cut -c1-10)"
+chmod 755 "$comp/fpath"
+
 # --- Summary -----------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

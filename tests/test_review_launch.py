@@ -818,12 +818,6 @@ class EntrypointAndImage(unittest.TestCase):
         self.assertEqual(copies.get("scripts/review-submit.sh"), "/usr/local/bin/boxa-review")
         self.assertEqual(copies.get("scripts/git-protection.sh"),
                          "/usr/local/bin/boxa-git-protection")
-        with open(DOCKERFILE) as fh:
-            text = fh.read()
-        chmod = text[text.index("RUN chmod +x /usr/local/bin/init-firewall.sh"):]
-        chmod = chmod[:chmod.index("\n\n")]
-        for exe in ("/usr/local/bin/boxa-review", "/usr/local/bin/boxa-git-protection"):
-            self.assertIn(exe, chmod)
 
 
 def image_copies() -> dict:
@@ -831,7 +825,7 @@ def image_copies() -> dict:
     out = {}
     with open(DOCKERFILE) as fh:
         for line in fh:
-            parts = line.split()
+            parts = [p for p in line.split() if not p.startswith("--")]
             if len(parts) == 3 and parts[0] == "COPY":
                 out[parts[1]] = parts[2]
     return out

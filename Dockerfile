@@ -199,17 +199,28 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 # LazyVim starter + cleanup
 RUN git clone --depth 1 https://github.com/LazyVim/starter /home/node/.config/nvim && \
     rm -rf /home/node/.config/nvim/.git && \
-    rm -f /home/node/.config/nvim/lua/plugins/example.lua
+    rm -f /home/node/.config/nvim/lua/plugins/example.lua && \
+    mkdir -p /home/node/.config/nvim/lua/config /home/node/.config/nvim/lua/plugins
+
+# Modes of everything COPYed below: the build sets them, never the checkout. A
+# checkout made under `umask 077` has 600/700 files, and COPY keeps them.
+#   * a file: COPY --chmod=755 for a command, 644 for the rest. Its target
+#     directory must exist before, a newer BuildKit gives a directory it creates
+#     here the mode of the file (644, which nobody can enter).
+#   * a directory: plain COPY and a later RUN chmod -R u=rwX,go=rX. An octal
+#     --chmod gives files and directories the same mode, and a symbolic one
+#     needs Dockerfile frontend 1.14.
+# tests/test_dockerfile_modes.py checks this.
 
 # Custom nvim configs (baked into image)
-COPY --chown=node:node config/nvim/lua/config/options.lua /home/node/.config/nvim/lua/config/options.lua
-COPY --chown=node:node config/nvim/lua/config/lazy.lua /home/node/.config/nvim/lua/config/lazy.lua
-COPY --chown=node:node config/nvim/lua/plugins/pylsp.lua /home/node/.config/nvim/lua/plugins/pylsp.lua
-COPY --chown=node:node config/nvim/lua/plugins/treesitter-parsers.lua /home/node/.config/nvim/lua/plugins/treesitter-parsers.lua
-COPY --chown=node:node config/nvim/lua/plugins/ruff.lua /home/node/.config/nvim/lua/plugins/ruff.lua
-COPY --chown=node:node config/nvim/lua/plugins/markdown-preview.lua /home/node/.config/nvim/lua/plugins/markdown-preview.lua
-COPY --chown=node:node config/nvim/lua/plugins/markdown-lint.lua /home/node/.config/nvim/lua/plugins/markdown-lint.lua
-COPY --chown=node:node config/nvim/.markdownlint-cli2.yaml /home/node/.config/nvim/.markdownlint-cli2.yaml
+COPY --chmod=644 --chown=node:node config/nvim/lua/config/options.lua /home/node/.config/nvim/lua/config/options.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/config/lazy.lua /home/node/.config/nvim/lua/config/lazy.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/plugins/pylsp.lua /home/node/.config/nvim/lua/plugins/pylsp.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/plugins/treesitter-parsers.lua /home/node/.config/nvim/lua/plugins/treesitter-parsers.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/plugins/ruff.lua /home/node/.config/nvim/lua/plugins/ruff.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/plugins/markdown-preview.lua /home/node/.config/nvim/lua/plugins/markdown-preview.lua
+COPY --chmod=644 --chown=node:node config/nvim/lua/plugins/markdown-lint.lua /home/node/.config/nvim/lua/plugins/markdown-lint.lua
+COPY --chmod=644 --chown=node:node config/nvim/.markdownlint-cli2.yaml /home/node/.config/nvim/.markdownlint-cli2.yaml
 
 # Set PATH early so tree-sitter-cli + claude are available for headless steps
 ENV PATH="/home/node/.claude/local/bin:/home/node/.local/bin:/home/node/.cargo/bin:/home/node/.atuin/bin:$PATH"
@@ -297,8 +308,9 @@ RUN nvim --headless \
     2>&1
 
 # Tmux Plugin Manager + config
-RUN git clone --depth 1 https://github.com/tmux-plugins/tpm /home/node/.config/tmux/plugins/tpm
-COPY --chown=node:node config/tmux/tmux.conf /home/node/.config/tmux/tmux.conf
+RUN mkdir -p /home/node/.config/tmux && \
+    git clone --depth 1 https://github.com/tmux-plugins/tpm /home/node/.config/tmux/plugins/tpm
+COPY --chmod=644 --chown=node:node config/tmux/tmux.conf /home/node/.config/tmux/tmux.conf
 RUN TMUX_PLUGIN_MANAGER_PATH="/home/node/.config/tmux/plugins" \
     /home/node/.config/tmux/plugins/tpm/bin/install_plugins
 
@@ -378,129 +390,108 @@ RUN printf '%s\n' \
 # Shared firewall allowlist mount point (bind-mounted :ro from host)
 RUN mkdir -p /etc/boxa-shared
 
+# Target directories of the single files COPYed below
+RUN mkdir -p /usr/local/share/boxa/lib /usr/local/lib/boxa \
+    /etc/claude-code/managed-settings.d /etc/codex
+
 # Claude Code config defaults (template — seeded into volume at startup)
 COPY --chown=node:node config/claude/ /etc/claude-defaults/
-RUN chmod +x /etc/claude-defaults/hooks/*.sh /etc/claude-defaults/statusline-info.sh
+RUN chmod -R u=rwX,go=rX /etc/claude-defaults && \
+    chmod +x /etc/claude-defaults/hooks/*.sh /etc/claude-defaults/statusline-info.sh
 
-COPY lib/allowlist.sh /usr/local/share/boxa/lib/allowlist.sh
-COPY lib/allow-for.sh /usr/local/share/boxa/lib/allow-for.sh
+COPY --chmod=644 lib/allowlist.sh /usr/local/share/boxa/lib/allowlist.sh
+COPY --chmod=644 lib/allow-for.sh /usr/local/share/boxa/lib/allow-for.sh
 # Container MCP runtime (ADR 0013, issue 07). The boxa-mcp-run wrapper lives
 # on PATH; it resolves `import mcp` from the package shipped at a fixed share
 # dir so it runs from any CWD the agent launches it in. The wrapper checks
 # Container identity, resolves the server from boxa's canonical profile,
 # validates required env without logging values, and execs the MCP command.
 COPY scripts/mcp/ /usr/local/share/boxa/mcp/
-COPY scripts/mcp-run.sh /usr/local/bin/boxa-mcp-run
+COPY --chmod=755 scripts/mcp-run.sh /usr/local/bin/boxa-mcp-run
 # Container-owned Jobs (ADR 0037, issue 01). Same shape as boxa-mcp-run: the
 # boxa-job wrapper on PATH resolves `import jobs` from the package at the
 # fixed share dir (and `import mcp` beside it, for the shared worker
 # environment baseline), so it runs from any CWD. Agents use it to run long
 # work whose lifetime belongs to the Container, not to their shell call.
 COPY scripts/jobs/ /usr/local/share/boxa/jobs/
-COPY scripts/job.sh /usr/local/bin/boxa-job
+COPY --chmod=755 scripts/job.sh /usr/local/bin/boxa-job
 # Review of Protected changes (ADR 0040). boxa-review is the agent's proposal
 # command; boxa-git-protection pins the Git layout in the entrypoint root
 # phase when the launcher protects the Project (issue 13). Both resolve
 # `import review` from the fixed share dir.
 COPY scripts/review/ /usr/local/share/boxa/review/
-COPY scripts/review-submit.sh /usr/local/bin/boxa-review
-COPY scripts/git-protection.sh /usr/local/bin/boxa-git-protection
+COPY --chmod=755 scripts/review-submit.sh /usr/local/bin/boxa-review
+COPY --chmod=755 scripts/git-protection.sh /usr/local/bin/boxa-git-protection
 # Container MCP broker launcher (ADR 0014, issue 15). Runs the Python broker as
 # boxa-mcp (started from the entrypoint root phase before the node drop).
-COPY scripts/mcp-broker.sh /usr/local/bin/boxa-mcp-broker
+COPY --chmod=755 scripts/mcp-broker.sh /usr/local/bin/boxa-mcp-broker
 # Container MCP broker mount-namespace wrapper (ADR 0014 "Update 2026-05-31",
 # issue 21). Run as root inside `unshare --mount` from the entrypoint root phase:
 # idmap-remounts the workspace rw for boxa-mcp in a private namespace, then
 # execs the credential drop + broker. Needs util-linux `unshare`/`mount`/`setpriv`
 # (installed in Layer 1).
-COPY scripts/mcp-broker-namespace.sh /usr/local/bin/mcp-broker-namespace
+COPY --chmod=755 scripts/mcp-broker-namespace.sh /usr/local/bin/mcp-broker-namespace
 # Container MCP secret staging (ADR 0014, issue 16). Run as root from the
 # entrypoint root phase (and issue 17's `boxa mcp reload`) to copy the
 # in-scope secret stores out of the gated read-only host mount into the
 # boxa-mcp-private 0400 store the broker reads.
-COPY scripts/stage-mcp-secrets.sh /usr/local/bin/stage-mcp-secrets
-COPY init-firewall.sh /usr/local/bin/
-COPY scripts/setup-chezmoi.sh /usr/local/bin/
-COPY scripts/ensure-glab-config.sh /usr/local/bin/ensure-glab-config
+COPY --chmod=755 scripts/stage-mcp-secrets.sh /usr/local/bin/stage-mcp-secrets
+COPY --chmod=755 init-firewall.sh /usr/local/bin/
+COPY --chmod=755 scripts/setup-chezmoi.sh /usr/local/bin/
+COPY --chmod=755 scripts/ensure-glab-config.sh /usr/local/bin/ensure-glab-config
 # Bundled default dotfiles starter (chezmoi source), applied locally on start
 # by setup-chezmoi.sh when CHEZMOI_REPO=bundled — no network, no clone.
 COPY --chown=node:node dotfiles/ /usr/local/share/boxa/dotfiles/
-COPY scripts/n scripts/nx /usr/local/bin/
-COPY lib/subid.sh /usr/local/lib/boxa/subid.sh
-COPY lib/ownership.sh /usr/local/lib/boxa/ownership.sh
-COPY scripts/start-rootless-docker.sh /usr/local/bin/
-COPY scripts/boxa-entrypoint.sh /usr/local/bin/
-COPY scripts/shutdown-inner-containers.sh /usr/local/bin/boxa-shutdown-inner
-COPY scripts/boxa-firewall-reload.sh /usr/local/bin/boxa-firewall-reload
-COPY scripts/setup-claude.sh /usr/local/bin/
-COPY scripts/setup-nvim-data.sh /usr/local/bin/
-COPY scripts/start-allow-for-window.sh /usr/local/bin/start-allow-for-window
-COPY scripts/teardown-allow-for-window.sh /usr/local/bin/teardown-allow-for-window
-COPY scripts/show-allow-for-status.sh /usr/local/bin/show-allow-for-status
-COPY scripts/closeout-allow-for-on-restart.sh /usr/local/bin/closeout-allow-for-on-restart
-COPY scripts/start-agent-browser-host-allow.sh /usr/local/bin/start-agent-browser-host-allow
-COPY scripts/stop-agent-browser-host-allow.sh /usr/local/bin/stop-agent-browser-host-allow
-COPY scripts/start-host-connection-allow.sh /usr/local/bin/start-host-connection-allow
-COPY scripts/stop-host-connection-allow.sh /usr/local/bin/stop-host-connection-allow
+COPY --chmod=755 scripts/n scripts/nx /usr/local/bin/
+COPY --chmod=644 lib/subid.sh /usr/local/lib/boxa/subid.sh
+COPY --chmod=644 lib/ownership.sh /usr/local/lib/boxa/ownership.sh
+COPY --chmod=755 scripts/start-rootless-docker.sh /usr/local/bin/
+COPY --chmod=755 scripts/boxa-entrypoint.sh /usr/local/bin/
+COPY --chmod=755 scripts/shutdown-inner-containers.sh /usr/local/bin/boxa-shutdown-inner
+COPY --chmod=755 scripts/boxa-firewall-reload.sh /usr/local/bin/boxa-firewall-reload
+COPY --chmod=755 scripts/setup-claude.sh /usr/local/bin/
+COPY --chmod=755 scripts/setup-nvim-data.sh /usr/local/bin/
+COPY --chmod=755 scripts/start-allow-for-window.sh /usr/local/bin/start-allow-for-window
+COPY --chmod=755 scripts/teardown-allow-for-window.sh /usr/local/bin/teardown-allow-for-window
+COPY --chmod=755 scripts/show-allow-for-status.sh /usr/local/bin/show-allow-for-status
+COPY --chmod=755 scripts/closeout-allow-for-on-restart.sh /usr/local/bin/closeout-allow-for-on-restart
+COPY --chmod=755 scripts/start-agent-browser-host-allow.sh /usr/local/bin/start-agent-browser-host-allow
+COPY --chmod=755 scripts/stop-agent-browser-host-allow.sh /usr/local/bin/stop-agent-browser-host-allow
+COPY --chmod=755 scripts/start-host-connection-allow.sh /usr/local/bin/start-host-connection-allow
+COPY --chmod=755 scripts/stop-host-connection-allow.sh /usr/local/bin/stop-host-connection-allow
 # Shadow the npm-installed `agent-browser` CLI with a thin wrapper that
 # auto-connects to the in-container CDP bridge on :9222. /usr/local/bin
 # sits ahead of /usr/local/share/npm-global/bin in PATH, so this layer
 # alone is enough to take precedence; the real binary stays reachable
 # at its absolute path for the wrapper's exec.
-COPY scripts/agent-browser-cdp-bridge.sh /usr/local/bin/agent-browser
+COPY --chmod=755 scripts/agent-browser-cdp-bridge.sh /usr/local/bin/agent-browser
 
 # Container-only agent identity context (ADR 0011 Layer 3). Hook fires
 # from Claude Code and Codex SessionStart; the script
 # guards on /etc/boxa/identity.json so the same managed-settings
 # fragments are inert if ever read on host.
-COPY scripts/hooks/boxa-identity-context.sh /usr/local/bin/
+COPY --chmod=755 scripts/hooks/boxa-identity-context.sh /usr/local/bin/
 LABEL io.boxa.agent-context="shared-v1"
-COPY managed-settings/claude-code/50-boxa-identity.json \
+COPY --chmod=644 managed-settings/claude-code/50-boxa-identity.json \
      /etc/claude-code/managed-settings.d/50-boxa-identity.json
-COPY scripts/hooks/boxa-codex-awake.py /usr/local/bin/
-COPY managed-settings/codex/managed_config.toml \
+COPY --chmod=644 scripts/hooks/boxa-codex-awake.py /usr/local/bin/
+COPY --chmod=644 managed-settings/codex/managed_config.toml \
      /etc/codex/managed_config.toml
 
 # Agent-facing Memory warning + OOM detection hook (ADR 0020). PostToolUse
 # for both Claude Code and Codex; polls this Container's cgroup memory
 # files and speaks up only on an oom_kill counter delta or a Memory
 # warning band entry. Same identity-file guard as the identity hook.
-COPY scripts/hooks/boxa-memory-context.sh /usr/local/bin/
-COPY managed-settings/claude-code/51-boxa-memory.json \
+COPY --chmod=755 scripts/hooks/boxa-memory-context.sh /usr/local/bin/
+COPY --chmod=644 managed-settings/claude-code/51-boxa-memory.json \
      /etc/claude-code/managed-settings.d/51-boxa-memory.json
 
-RUN chmod +x /usr/local/bin/init-firewall.sh /usr/local/bin/setup-chezmoi.sh \
-    /usr/local/bin/ensure-glab-config \
-    /usr/local/bin/n /usr/local/bin/nx /usr/local/bin/start-rootless-docker.sh \
-    /usr/local/bin/boxa-entrypoint.sh /usr/local/bin/boxa-shutdown-inner \
-    /usr/local/bin/boxa-firewall-reload \
-    /usr/local/bin/setup-claude.sh /usr/local/bin/setup-nvim-data.sh \
-    /usr/local/bin/start-allow-for-window \
-    /usr/local/bin/teardown-allow-for-window \
-    /usr/local/bin/show-allow-for-status \
-    /usr/local/bin/closeout-allow-for-on-restart \
-    /usr/local/bin/start-agent-browser-host-allow \
-    /usr/local/bin/stop-agent-browser-host-allow \
-    /usr/local/bin/start-host-connection-allow \
-    /usr/local/bin/stop-host-connection-allow \
-    /usr/local/bin/agent-browser \
-    /usr/local/bin/boxa-mcp-run \
-    /usr/local/bin/boxa-job \
-    /usr/local/bin/boxa-review \
-    /usr/local/bin/boxa-git-protection \
-    /usr/local/bin/boxa-mcp-broker \
-    /usr/local/bin/mcp-broker-namespace \
-    /usr/local/bin/stage-mcp-secrets \
-    /usr/local/bin/boxa-identity-context.sh \
-    /usr/local/bin/boxa-memory-context.sh
-
-# The MCP runtime (Python package + launchers) must be readable+executable by
-# BOTH node (relay) and boxa-mcp (broker). It is copied root-owned with
-# default 0644/0755 (world-readable), so boxa-mcp can `import mcp` and exec
-# the broker. ADR 0013's `install`-materialised runtime (issue 09) likewise
-# lands world-readable, so it stays executable by boxa-mcp; nothing here is
-# secret (the profile is references-only, secrets live in a separate store).
-RUN chmod -R a+rX /usr/local/share/boxa/mcp
+# The shipped trees must be readable by BOTH node (relay) and boxa-mcp (broker),
+# so boxa-mcp can `import mcp` and exec the broker. ADR 0013's
+# `install`-materialised runtime (issue 09) likewise lands world-readable, so it
+# stays executable by boxa-mcp; nothing here is secret (the profile is
+# references-only, secrets live in a separate store).
+RUN chmod -R u=rwX,go=rX /usr/local/share/boxa
 
 # Sudo with password — prevents AI agents from modifying firewall rules
 # Password is injected via --mount=type=secret (never stored in image layers/metadata)

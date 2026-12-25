@@ -18,7 +18,7 @@ set -euo pipefail
 #
 # The routine routes by $SHELL:
 #   - zsh:  copy _boxa into a completion dir. Prefer a WRITABLE fpath dir
-#           (no sudo, skipping the repo dir itself); fall back to `sudo -n cp`
+#           (no sudo, skipping the repo dir itself); fall back to `sudo -n install`
 #           into an fpath dir (non-interactive, cached credentials only); when
 #           neither works, emit a clear informational note. No .zshrc edits.
 #   - bash: idempotent .bashrc edit (marker-gated) that sources the bundled
@@ -40,7 +40,7 @@ for arg in "$@"; do
 Usage: ensure-completions.sh [--quiet-if-noop]
 
 Idempotently install/refresh the boxa shell completion file for the current
-shell ($SHELL). zsh: copy _boxa into a writable fpath dir, else `sudo -n cp`,
+shell ($SHELL). zsh: copy _boxa into a writable fpath dir, else `sudo -n install`,
 else print a note. bash: marker-gated .bashrc edit sourcing boxa.bash.
 
 Options:
@@ -112,7 +112,9 @@ ensure_zsh_completion() {
     while IFS= read -r dir; do
         [ -d "$dir" ] || continue
         case "$dir" in "$BOXA_DIR"*) continue ;; esac
-        if sudo -n cp "$src" "$dir/_boxa" 2>/dev/null; then
+        # Not cp: it keeps the 600 of a checkout made under umask 077, and the
+        # root-owned copy would be unreadable for zsh.
+        if sudo -n install -m 0644 "$src" "$dir/_boxa" 2>/dev/null; then
             loud "Installed zsh completion in $dir (via sudo)"
             return 0
         fi
