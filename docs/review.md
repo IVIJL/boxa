@@ -312,14 +312,11 @@ approve.
 
 ## Not done yet
 
-- A notification that opens the page of a waiting Git command has no host
-  evidence yet (`.scratch/tmp/handoffs/host-test-18.md`).
 - The launcher mounts
   `~/.local/state/boxa/review-inbox/<channel>` at `/run/boxa-review/outbox`
   only for a Project with a `git-store` target, and the image ships
   `boxa-review` (issue 13, see
   [protected-git.md](protected-git.md#turning-it-on-for-a-project)). A
-  Project with only `file` targets gets no outbox. A real Container started
-  this way has no host evidence yet.
+  Project with only `file` targets gets no outbox.
 - Kinds `file` and `git-store`. Profile files and scope fan-out are later
   issues of ADR 0040.

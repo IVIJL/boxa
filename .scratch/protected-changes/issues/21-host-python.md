@@ -1,0 +1,85 @@
+# 21 — Check the host Python once, and bring Boxa's own when it does not fit
+
+Status: ready-for-agent
+
+## Parent
+
+[ADR 0040 — Review protected changes while sharing a Git checkout](../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed) for the Git guard. The installer part is not covered by an ADR.
+
+## What to build
+
+Boxa needs Python on the host for the review, the Git guard, MCP, T3 and the
+Agent-browser. The installer installs git and jq when they are missing, but
+never looks at Python. Each script takes the first `python3` in `PATH`, so a
+missing or old one shows up later, in the middle of something else.
+
+**The guard checks the wrong Python.** `boxa review git-guard install` tests
+the `python3` from `PATH`, but the installed guard runs with
+`/usr/bin/python3`. A good system Python is refused because of another one in
+`PATH`, and a bad system Python can pass. The check has to ask the
+interpreter that will run the guard, and name its path, its version and what
+is missing.
+
+**The guard needs less.** `os.pidfd_open` is used in one place, to wait for
+Git when the guard itself died. Replace it, so that Python 3.9 is enough.
+
+**One choice of Python for all host commands.** The installer looks for a
+Python that fits and Boxa uses that one everywhere on the host:
+
+1. The system Python, when it is new enough. Boxa installs nothing into it.
+2. Otherwise Boxa offers its own: a fixed version from python-build-standalone
+   (the builds `uv` uses), checked against a SHA-256 kept in this repo. `uv`
+   is not needed. Nothing goes through the system's package manager and
+   `PATH` does not change.
+3. When the owner declines, the features that need Python stay off and each
+   says why. The rest of Boxa works.
+
+The guard has a stricter rule. Its Python and every directory above it belong
+to root, because whoever can write the interpreter can switch the guard off.
+A Python in the home directory, also one from `uv`, is never used for the
+guard. Boxa's own Python for the guard is a root-owned copy next to the
+guard, installed with the same confirmation.
+
+## Acceptance criteria
+
+- [ ] The guard installer checks the interpreter the guard will run with. A `python3` in `PATH` that is old, broken or lacks a function changes nothing about the result.
+- [ ] A refusal names the interpreter's path, its version, what is missing and what to do.
+- [ ] The guard runs on Python 3.9 without `os.pidfd_open`. When the guard is killed, the Containers still stay paused until its Git ends; the test cases for that pass unchanged.
+- [ ] `install.sh` and `boxa update` check Python, and `boxa doctor` reports which one Boxa uses. The minimum version is written in one place and tested against the host scripts.
+- [ ] Without a fitting Python the installer offers Boxa's own and says what is downloaded, from where, how big it is and where it goes. With `--yes` the behaviour is decided and documented.
+- [ ] A download with a wrong checksum is not unpacked and not used. An interrupted install leaves no half-installed Python in use.
+- [ ] Nothing is written into the system Python or a `uv` Python, no system package is installed, and `python3` in the user's shell stays the same one.
+- [ ] No host script of Boxa calls another Python than the chosen one.
+- [ ] The guard refuses an interpreter that is not owned by root all the way up, with either Python.
+- [ ] Uninstall removes Boxa's own Python, both copies. Removing the guard removes the guard's copy.
+- [ ] On WSL2 Boxa needs neither Python nor Git installed in Windows, and the installer never offers or asks for them. The documentation says so, and that VS Code needs its WSL extension instead.
+- [ ] Run on Ubuntu with an old `uv` Python first in `PATH`, on a system without `python3`, and on a clean Omarchy.
+
+## Blocked by
+
+None. The guard part touches the code of issue [17](17-safe-continue.md) (implemented, host test open).
+
+## Open questions
+
+- The guard has no evidence on native Linux and macOS yet, and `docs/protected-git.md` says its installation refuses there. Until that changes, the Omarchy run covers the installer and the other host commands, not the guard.
+- macOS: `os.pidfd_open` exists only on Linux and `/usr/bin/python3` there comes with Apple's command line tools. Decide whether the guard supports macOS at all.
+- Who raises the fixed version when Python gets a security fix, and how existing installations get it.
+- Whether the guard fix goes first as its own small change. It needs no download and unblocks hosts like this one.
+
+## Comments
+
+**2026-12-25:** Created on the owner's word during the host tests, from the host agent's proposal. His conditions: the installer should cope with this on other machines too, perhaps with its own Python; it must also work when `uv` is missing; nobody's system Python may get dirty.
+
+- Evidence, WSL2 with Ubuntu 24.04: the guard installer refused with "Python 3.9 or newer is needed" on Python 3.12. The `python3` in `PATH` was a `uv` build 3.12.11 without `os.pidfd_open`. The system Python was not looked at. After `uv` was updated to 0.14.0 and its Python to 3.12.16, the same installer passed.
+- `install.sh` has no Python check. Whether a clean Omarchy has `python3` was not tested.
+- `scripts/hooks/boxa-codex-awake.py` also uses `os.pidfd_open`, but it runs inside the Container with the image's Python and is not part of this issue.
+- Owner, the same day: Boxa must work on a Windows machine without Python and Git; everything runs in WSL. A search of the repo found no call of a Windows Python or Git, so this only has to stay true. He had installed both because Source Control did not work; the cause was the missing WSL extension of VS Code. A folder opened through `\\wsl.localhost` with Git for Windows also goes around the Git guard (`docs/protected-git.md`, "Windows Git over a UNC path").
+
+**2026-12-25, owner:** Ordered issues 20, 21 and 22 as one AFK batch with native Opus 5.6.
+
+The open questions above have no answer from the owner. The host agent proposes these defaults for the batch; the owner can change them:
+
+- macOS and native Linux stay as they are for the guard: its installation refuses there. The Python choice for all other host commands covers them.
+- The fixed Python version and its checksums live in one file of the repo. A security update is an ordinary Boxa release, and `boxa update` offers the new build.
+- The guard's own check and the removal of `os.pidfd_open` come first, as a separate commit.
+- `--yes` may install Boxa's own Python for the user. It never installs anything as root for the guard.

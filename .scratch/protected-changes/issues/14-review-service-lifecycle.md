@@ -1,6 +1,6 @@
 # 14 — Start and stop the review service with protected Containers
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -20,10 +20,11 @@ service (owner decision 2026-12-22).
 - [x] The server ends when no protected Container runs any more. It notices this itself, because a Container can end without `boxa stop` (crash, `docker stop`, WSL shutdown). Pending proposals survive and are announced again by the next server, as today.
 - [x] After a WSL restart or a server crash while a protected Container still runs, the next launcher run for any Project starts the server again. State in the docs that until then no notification is sent, and show the missing server in `boxa review` status output.
 - [ ] Windows tool paths come from `wslpath`. Prove it with an automount root other than `/mnt/c`.
-  Implemented: `platform._powershell` asks `wslpath -u` for the System32 location when `powershell.exe` is not on `PATH`; the `/mnt/c` fallbacks are gone. Proven here only with a stand-in `wslpath` (automount root `<tmp>/win/`), because no real one exists in the Container. The host must show the real `wslpath` (`host-test-14.md` step 4, step 6 with a changed root only with the owner's consent).
+  Implemented: `platform._powershell` asks `wslpath -u` for the System32 location when `powershell.exe` is not on `PATH`; the `/mnt/c` fallbacks are gone. Proven here only with a stand-in `wslpath` (automount root `<tmp>/win/`), because no real one exists in the Container. Host test 14, step 4: the real `wslpath` gave the path without Windows directories on `PATH`, but only with the default root `/mnt/c`.
+  Exception, left open: a changed automount root with the real `wslpath` was not run, because it needs `wsl --shutdown` (step 6, skipped by the kickoff of the host tests).
 - [x] A failed server start does not block the Container start. The launcher says that reviews and rebase warnings are not delivered and names the command to start the server by hand.
-- [ ] Host run on WSL2: start from the CLI and from T3, the race, the crash case and the end with the last Container. Update `docs/review.md`, which still says the server does not start automatically.
-  `docs/review.md` is updated (section "When the server runs"). The host run is requested in `.scratch/tmp/handoffs/host-test-14.md`.
+- [x] Host run on WSL2: start from the CLI and from T3, the race, the crash case and the end with the last Container. Update `docs/review.md`, which still says the server does not start automatically.
+  Host test 14, steps 2 to 5: CLI and T3 start, races of two and of eight, `kill -9`, the end 5 to 6 s after the last Container. `docs/review.md` is updated. Exceptions: a real WSL restart was skipped, and the terminal was ended with SIGHUP, not by closing the window.
 
 ## Blocked by
 
@@ -57,3 +58,5 @@ None — can start immediately. The tests can use a stand-in for "a protected Co
 - Waiting for the host: criteria 5 and 7 (`.scratch/tmp/handoffs/host-test-14.md`): the start from `boxa` and from `scripts/t3.py` on WSL2, closing the terminal window, two real launchers racing, `kill -9`, the end after `docker stop`, a DANGER toast from a server without Windows directories on `PATH`, and (only with the owner's consent, it restarts WSL) a changed automount root.
 
 **2026-12-22, final review of the batch 13-15:** Codex final review of `0f77811..HEAD` (`gpt-6.1-sol`, effort high, thread `01a29e35-e17b-7b81-8064-4a2953ba1033`): round 1 found one P2, round 2 clean. The P2: a relative `BOXA_REVIEW_POLICY` was resolved by the launcher in its own directory and by the detached server in the state directory, so the server found no policy and ended. Fixed in `cae73c4`: the launcher passes the resolved state, inbox and policy paths to the server; one new test fails without the fix; the review suite is 274 tests. The issue stays `in-progress` until `.scratch/tmp/handoffs/host-test-14.md` passes (criteria 5 and 7). Open owner decisions: T3 opening an already running Container does not go through the launcher, so it does not bring a crashed server back (a small call in `scripts/t3.py` would); with a policy file every start or attach of any Project runs one more Python process; PowerShell is assumed on drive `C:`.
+
+**2026-12-25, closed on host evidence:** host test 14 passed (`.scratch/tmp/handoffs/host-test-14-result.md`, code of `cae73c4`). One criterion stays unchecked with its exception: another automount root is proven with a stand-in `wslpath` only.

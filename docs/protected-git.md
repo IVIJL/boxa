@@ -382,8 +382,8 @@ where the write is an ordinary file write that L3 does not restrict.
 | R17 | `MERGE_HEAD`, `MERGE_MSG` with an `exec` line, `MERGE_MODE`, `MERGE_AUTOSTASH`, then `git merge --continue` or `--abort` | no program but the host's editor and `git maintenance`, as for any commit; `--abort` applies the stash the agent named, which is content, not a program | plain |
 
 R1–R7 come from issue 12, R8–R17 from issue 15. Host test 12 repeated the
-suite cases of R1–R7 with host Git 2.43.0 on WSL2. R8–R10 and R14 wait for
-the same repeat (host test 15).
+suite cases of R1–R7 with host Git 2.43.0 on WSL2, host test 15 did the same
+for R8–R10 and R14. The results are the same.
 
 Why the layout cannot block it:
 
@@ -453,9 +453,9 @@ the first protected Container and the next launcher run starts it again
 after a crash or a WSL restart.
 
 Still unverified: `git bisect visualize` with `gitk` (not installed where
-this was measured; Git passes the names after `--`, as to `git log`), and
-R8–R10 and R14 with host Git 2.43.0 (host test 15). R11–R13 and R15–R17
-ran nothing with 2.47.3 and are not repeated.
+this was measured; Git passes the names after `--`, as to `git log`).
+R12, R13 and R15–R17 ran nothing with 2.47.3 and were not repeated with host
+Git 2.43.0.
 
 ## The Git guard
 
@@ -689,8 +689,8 @@ Git writes the to-do when a rebase starts and mostly works from memory. It
 reads the file again after the to-do editor, after a commit whose message
 was edited and after an `exec` line. `tests/running-rebase.sh` lets another
 process append an `exec` line while Git waits at such a point, or during a
-pick, or without a break for 60 picks. The rows are the same for Git 2.47.3
-and 2.39.5; host Git 2.43.0 is not measured yet.
+pick, or without a break for 60 picks. The rows are the same for Git 2.47.3,
+2.39.5 and host Git 2.43.0.
 
 | Command | Write | When it is written |
 | --- | --- | --- |
@@ -770,28 +770,20 @@ not.
 - **Rebase state.** Reported, not blocked by the layout. See
   [Rebase state](#rebase-state-reported-not-blocked). On the host, the
   optional [Git guard](#the-git-guard) asks before a program runs.
-- **The Git guard on a host.** Tested in containers only. This Container's
-  engine has no cgroup freezer, so the tests stop the container's processes
-  with `SIGSTOP` instead of `docker pause`. A real `docker pause`, a real
-  `sudo`, Docker Desktop's own form of the mounts, host Git 2.43.0 and VS Code
-  are left to `.scratch/tmp/handoffs/host-test-17.md`, a decision from the
-  notification and what VS Code shows meanwhile to `host-test-18.md`.
+- **The Git guard on a host.** One host run on WSL2, 2026-12-25 (Docker
+  Desktop 29.10.1, Git 2.43.0): installed with the real `sudo`, a real
+  `docker pause`, VS Code, and decisions from the notification and from a
+  terminal. Not run: Docker Desktop switched off while a request waits.
 - **Content, not execution.** `objects/info/alternates`, `.gitmodules` URLs
   and every tracked file (issue 01: A23).
 - **Dependencies the scan cannot see.** A hook may call a host program that
   reads Project files on its own. The review shows the hook; the scan is a
   heuristic.
 - **Container root and other views** defeat any layout (issue 01: A29, A30).
-- **MCP servers in a real Container.** The broker's protected view is tested
-  with the real scripts in an inner container (a checkout on tmpfs, a
-  stand-in broker program), not yet with the real broker, a real server and
-  ext4 on the host (`.scratch/tmp/handoffs/host-test-16.md`).
-- **The launcher on the host.** The launcher functions run in the tests with
-  a recording `docker` and the real plan; the root-phase script, the image
-  layout and a Job run in a real inner container of this Container's
-  rootless engine. A real boxa Container from the launcher, the entrypoint
-  with the rootful host engine and a non-root agent, the built image and the
-  start notification on a real desktop have no host evidence yet
-  (`.scratch/tmp/handoffs/host-test-13.md`).
+- **MCP servers and the launcher in a real Container.** One host run on WSL2,
+  2026-12-25: the built image, the launcher with and without a terminal, the
+  entrypoint with the rootful engine and a non-root agent, a Job, and a real
+  MCP server whose writes to the Git store were refused. A changed WSL
+  automount root and a real `wsl --shutdown` were not run.
 - An IDE attached to a real Container and its effective user, Zed, Windows
   Git writes, a real GitLab, T3 publication and macOS were not exercised.

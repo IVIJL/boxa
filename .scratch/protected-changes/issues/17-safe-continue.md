@@ -1,6 +1,6 @@
 # 17 — Guard rebase and cherry-pick on the host with a root-owned Git wrapper
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -28,16 +28,16 @@ plain `git`; nothing is synchronised and no workflow changes.
   Exception: `sudo` is a stand-in in the tests; the real one is in the host run.
 - [x] Pass-through costs no extra process: for a command that is not guarded the wrapper replaces itself with the real Git without starting anything else. Measure the overhead of 1000 `git status` calls with and without it. A Project without the opt-in, a directory outside any Project and an installation without a policy file get exactly the real Git.
 - [x] Guarded: `rebase` and `cherry-pick` with `--continue` or `--skip`, in a protected Project, however they are spelled: `git -C <dir>`, `git -c k=v`, `--git-dir`, `GIT_DIR`, a subdirectory of the work tree, a linked worktree, a submodule, and a user alias that expands to one of them (Git expands aliases itself and never comes back through `PATH`, so the wrapper has to resolve them). A test lists the spellings and each one is caught.
-- [ ] For a guarded command the wrapper pauses every Container that mounts the Project (`docker pause`), reads the state with `gitlayout.rebase_findings`, and decides. No program line and no foreign strategy: it runs the command without a question. Otherwise it prints every line and strategy in full with control characters replaced and asks on the terminal; without a terminal or without consent it runs nothing and exits non-zero. Unreadable state: refuse. The Containers are unpaused on every exit path, including an interrupt, a crash of the wrapper and Git stopping on the next conflict. State what a paused Container means for a running Job.
-  Open only for the real `docker pause`: this engine has no freezer, so the tests stop the container's processes with `SIGSTOP`. Everything else is proven.
-- [ ] Nothing the agent writes after the pause reaches Git: prove it with a Container process that tries to append a line between the display and the run.
-  Proven with the same stand-in; open for the real pause.
+- [x] For a guarded command the wrapper pauses every Container that mounts the Project (`docker pause`), reads the state with `gitlayout.rebase_findings`, and decides. No program line and no foreign strategy: it runs the command without a question. Otherwise it prints every line and strategy in full with control characters replaced and asks on the terminal; without a terminal or without consent it runs nothing and exits non-zero. Unreadable state: refuse. The Containers are unpaused on every exit path, including an interrupt, a crash of the wrapper and Git stopping on the next conflict. State what a paused Container means for a running Job.
+  Host test 17: 68 tests with the real `docker pause`, and steps 3 to 5 with a real Container (`(Paused)` in `docker ps`, Ctrl-C, killed guard, killed guard and keeper, a Job).
+- [x] Nothing the agent writes after the pause reaches Git: prove it with a Container process that tries to append a line between the display and the run.
+  Host test 17, step 3 with the real pause: the to-do did not change while paused (12 lines before and after), and `yes` ran exactly the lines that were shown.
 - [x] Measure whether an agent write during a host rebase that is still running (started with `git rebase`, `git rebase -i`, `git pull --rebase`, with or without autostash) is picked up by Git before it stops. If it is, the wrapper also pauses the Containers for the whole of those commands. Record the result per command with the Git version.
-  Exception: Git 2.47.3 and 2.39.5; the host's 2.43.0 is in the host run.
+  Exception: Git 2.47.3 and 2.39.5; host Git 2.43.0 gave the same rows in host test 17, step 1.
 - [x] `boxa doctor` reports when the wrapper is missing, not root-owned, shadowed by an earlier `git` on `PATH`, or when an earlier `PATH` entry is writable from a Container. The `DANGER` block, the notification and the start-time warning say that plain `git rebase --continue` is guarded when the wrapper is installed, and what to do when it is not.
 - [x] The docs state what stays outside: a caller that runs the real Git by its full path, a host shell with a changed `PATH`, native Linux and macOS (no evidence), and anything an agent running on the host itself does.
-- [ ] Host run on WSL2: install with root, cases R1, R2 and R8-R10 of `docs/protected-git.md` continued through plain `git` with a real Container, the pause and unpause visible in `docker ps`, the owner's editor (VS Code) continuing a rebase through the wrapper, and removal.
-  Requested in `.scratch/tmp/handoffs/host-test-17.md`.
+- [x] Host run on WSL2: install with root, cases R1, R2 and R8-R10 of `docs/protected-git.md` continued through plain `git` with a real Container, the pause and unpause visible in `docker ps`, the owner's editor (VS Code) continuing a rebase through the wrapper, and removal.
+  Host test 17, steps 2 to 7. Exceptions: `sudo` asks no password on this host; the terminal inside VS Code was not tried on its own.
 
 ## Blocked by
 
@@ -80,3 +80,5 @@ None — can start immediately.
 **2026-12-25, Codex final review of the feature, round 3 (b5952b2..983d087): clean. Open: host test 17.
 
 **2026-12-25:** Issue [18](18-rebase-approval.md) replaces three behaviours: a plain `git rebase` of a measured form passes without a pause, a guarded command without a terminal waits for a decision in the browser or with `boxa review` instead of refusing, and a command with no terminal on its standard streams does not ask on the controlling terminal. Host test 17 is updated to that.
+
+**2026-12-25, closed on host evidence:** host test 17 passed (`.scratch/tmp/handoffs/host-test-17-result.md`, code of `f55bd12`), after an update of the host's `uv` Python. The installer checks the wrong Python: issue [21](21-host-python.md). VS Code shows a locale warning instead of the reason: issue [22](22-guard-output-in-editors.md).

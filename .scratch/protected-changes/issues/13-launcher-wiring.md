@@ -1,6 +1,6 @@
 # 13 — Mount the Git protection from the launcher
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -22,16 +22,16 @@ The profile mounts are [issue 05](05-profile-boundary.md).
 
 - [x] The opt-in is a record on the host that the agent cannot write: a `git-store` target for the Project in `~/.config/boxa/review/policy.json`. The manifest in `.git/boxa-protected` alone never turns the protection on, because the agent can write the checkout before the first protected start. A policy target without a complete manifest, or a manifest that does not match the policy path, stops the start with the reason. A Project without the target starts exactly as today.
 - [x] For an opted-in Project the launcher adds the mounts of `gitlayout.mount_plan` and the Project's outbox at `/run/boxa-review/outbox`. The launcher has one place that assembles protection mounts, so issue 05 can add the profile mounts there without a second mechanism.
-- [ ] The Container root phase runs the pin and verifies the view. A failed pin or verification stops the start with the reason. Measure first whether the root phase of a real Container may call `open_tree` and `move_mount` (capabilities, seccomp, rootful host engine with a non-root agent). This was never run in a real Container; if it fails, stop and report to the owner before working around it.
-  Implemented: `scripts/git-protection.sh` (image: `boxa-git-protection`), called by the entrypoint root phase on `BOXA_GIT_PROTECTION=1`, before the MCP broker and the drop to `node`; a failure exits the Container with the reason. Proven in an inner container, not in a real boxa Container. The host must show the pin in a real Container (`host-test-13.md`).
+- [x] The Container root phase runs the pin and verifies the view. A failed pin or verification stops the start with the reason. Measure first whether the root phase of a real Container may call `open_tree` and `move_mount` (capabilities, seccomp, rootful host engine with a non-root agent). This was never run in a real Container; if it fails, stop and report to the owner before working around it.
+  Host test 13, step 3: user 0, `CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN`, `seccomp=unconfined`, rootful Docker Desktop 29.10.1, log `Git protection is in effect for this view.`
 - [x] A stopped Container of an opted-in Project that lacks the protection mounts is recreated by the launcher on the next start, the same way `restart_exited_container` already handles the shared-config and mkcert mounts, with one line that says why. A running Container that lacks them is never stopped or recreated by the launcher: it refuses to attach, gives the reason and names `boxa stop <name>`.
 - [x] On a native Linux host and on macOS the launcher refuses the opt-in with "not verified on this platform yet" and starts nothing in a half-protected state. Only WSL2 has evidence.
 - [x] At Container start the launcher runs the rebase check of issue 12. With a terminal it prints the `DANGER` block. Without one (T3) it sends the `Platform.warn` notification. It does not block the start.
-- [ ] The image ships `review/` and `boxa-review`. An out-of-date image without them starts and reports that the protection is not in effect.
-  Implemented in the `Dockerfile`; the old-image report is proven against a real container without `boxa-review`, and the Dockerfile destinations against a container with those files mounted there. No image was built here (`docker build` is not allowed in the Container); the host must build it and list the files.
+- [x] The image ships `review/` and `boxa-review`. An out-of-date image without them starts and reports that the protection is not in effect.
+  Host test 13, steps 2 and 6: the built image has all four files and runs `boxa-review` as uid 1000; an old image starts with `The Git protection is NOT in effect`.
 - [x] A Job started with `boxa-job` in a protected Container sees the protected view: its write to `.git/config` fails the same way the agent's does.
-- [ ] Host run on WSL2 with a rootful engine and a non-root agent: a real Container of an opted-in Project starts protected, `boxa-review git status` reports the view in effect, the rebase cases R1 and R2 of `docs/protected-git.md` run from that Container, and the notification arrives on a real desktop (with `boxa review serve` started by hand if issue 14 is not done).
-  Requested in `.scratch/tmp/handoffs/host-test-13.md`.
+- [x] Host run on WSL2 with a rootful engine and a non-root agent: a real Container of an opted-in Project starts protected, `boxa-review git status` reports the view in effect, the rebase cases R1 and R2 of `docs/protected-git.md` run from that Container, and the notification arrives on a real desktop (with `boxa review serve` started by hand if issue 14 is not done).
+  Host test 13, steps 3 to 6. The owner saw the notifications.
 
 ## Blocked by
 
@@ -70,3 +70,5 @@ None — can start immediately. Issues [04](04-protect-git.md) and [12](12-rebas
 - Waiting for the host: criteria 3, 7 and 9 (`.scratch/tmp/handoffs/host-test-13.md`): a built image, a real Container from the launcher on WSL2 with the rootful engine and a non-root agent, R1 and R2 from it, the notification on a real desktop.
 
 **2026-12-22, final review of the batch 13-15:** Codex final review of `0f77811..HEAD` (`gpt-6.1-sol`, effort high, thread `01a29e35-e17b-7b81-8064-4a2953ba1033`): round 1 found one P2, round 2 clean. The P2 was in issue 14's code. Nothing changed here. The issue stays `in-progress` until `.scratch/tmp/handoffs/host-test-13.md` passes (criteria 3, 7 and 9); its step 2 rebuilds `ivijl/boxa:latest` and needs the owner's consent. Open owner decisions reported by the implementing agent, not measured: the MCP broker remounts the Project in its own mount namespace without the protection mounts, so an MCP server could probably write the Protected store (needs its own issue); an unreadable policy file stops the start of every Project; a stopped Container keeps its protection mounts after `git-layout revert`.
+
+**2026-12-25, closed on host evidence:** host test 13 passed (`.scratch/tmp/handoffs/host-test-13-result.md`, code of `e8f8b0d`). The dead click of the notification and the double notification are issue [20](20-danger-notification-page.md). A build with `umask 077` gives an unusable image; that is not from this issue and has no issue yet.

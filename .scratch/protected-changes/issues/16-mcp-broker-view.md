@@ -1,6 +1,6 @@
 # 16 — Keep the Git protection in the MCP broker's view
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -25,8 +25,8 @@ broker's view as protected as the agent's.
 - [x] The fallback path for a filesystem without idmap support (the inherited view, read-only in effect for the broker's user) is checked as well: state whether it already has the protection mounts and prove it with a test.
 - [x] A Project without the opt-in gets exactly today's broker namespace: no new mount, no new process.
 - [x] The MCP servers still read and write the work tree of an opted-in Project as before. Each new test fails without its fix. `docs/protected-git.md` names the broker's view under what is protected.
-- [ ] Host run on WSL2 with a real Container and a real MCP server writing to `.git/config`: refused.
-  Requested in `.scratch/tmp/handoffs/host-test-16.md`.
+- [x] Host run on WSL2 with a real Container and a real MCP server writing to `.git/config`: refused.
+  Host test 16, step 3: every write to the Git store failed, the work tree stayed writable; without the policy (step 4) the same writes passed.
 
 ## Blocked by
 
@@ -49,3 +49,5 @@ None — can start immediately. Issue [13](13-launcher-wiring.md) built the laun
 - Deviations: the inner engine does not own the filesystem of its bind mounts, so the kernel refuses an idmap there; the tests use a copy of the checkout on a tmpfs inside the container instead of ext4. The real broker program, a real server and ext4 are left to the host run.
 
 **2026-12-25, Codex final review of the feature, round 1 to 3 (b5952b2..HEAD), no finding in this issue; round 3 clean.
+
+**2026-12-25, closed on host evidence:** host test 16 passed (`.scratch/tmp/handoffs/host-test-16-result.md`, code of `e8f8b0d`). Two fallback tests of `test_review_broker` fail with the host's util-linux 2.39.3; the protection held there too, only what the tests expect is wrong. The image has 2.41.5.

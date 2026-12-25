@@ -1,6 +1,6 @@
 # 15 — Measure the Git in-progress states that issue 12 left unverified
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -19,7 +19,8 @@ of Git, independent of the launcher.
 - [x] `rebase-apply` (`git am`, non-interactive rebase), `gpg_sign_opt`, bisect state (`BISECT_RUN`, `git bisect run` resumed on the host) and `git merge --continue`: each tried with a crafted state. Record for each whether a host command runs a program or shell line, with the Git version.
 - [x] Every state that runs something is added to `gitlayout.rebase_findings`, to the `DANGER` block and to the notification, with a test that fails without the change. A state that runs nothing gets a row in the table and no code.
 - [x] `docs/protected-git.md` loses its "Not measured" paragraph: each state is a measured row or is named as still unverified with the reason.
-- [ ] One host run on WSL2 repeats the cases that ran something, with the host's Git version. *(waits for host test 15: `.scratch/tmp/handoffs/host-test-15.md`)*
+- [x] One host run on WSL2 repeats the cases that ran something, with the host's Git version.
+  Host test 15: R8 to R10 and R14 gave the same result with host Git 2.43.0, R11 ran nothing.
 
 ## Blocked by
 
@@ -50,3 +51,5 @@ Owner trade-off: none of `status`, `commit`, `log`, `diff`, `rebase --abort` or 
 Waits for the host: criterion 5, `.scratch/tmp/handoffs/host-test-15.md` (R8–R10 and R14 with host Git 2.43.0 on WSL2, plus the suite cases on the host engine).
 
 **2026-12-22, final review of the batch 13-15:** Codex final review of `0f77811..HEAD` (`gpt-6.1-sol`, effort high, thread `01a29e35-e17b-7b81-8064-4a2953ba1033`): round 1 found one P2, round 2 clean. Nothing changed here. The issue stays `in-progress` until `.scratch/tmp/handoffs/host-test-15.md` passes (criterion 5, host Git 2.43.0). Open owner decision: `gpg_sign_opt` runs the host's own signer and is not reported, against the rule that a state that runs something gets detection; the agent cannot choose the program, and `commit.gpgSign=true` would make the warning fire on every rebase.
+
+**2026-12-25, closed on host evidence:** host test 15 passed (`.scratch/tmp/handoffs/host-test-15-result.md`, code of `4ec0b34`).
