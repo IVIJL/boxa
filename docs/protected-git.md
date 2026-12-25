@@ -5,8 +5,9 @@
 > (issues 04, 12, 13, 16 and 17). Nothing is on by default. The launcher protects a
 > Project only when the host review policy names it with a `git-store`
 > target, see [Turning it on for a Project](#turning-it-on-for-a-project).
-> No real Project is converted. A real boxa Container started this way has
-> no host evidence yet. Converting a real checkout needs the owner's consent
+> No real Project is converted. Real boxa Containers started this way ran on
+> one WSL2 host only, with test Projects, see
+> [Not covered](#not-covered-and-no-host-evidence). Converting a real checkout needs the owner's consent
 > (ADR 0040, "Default, opt-out and migration").
 
 The user and the agent share one checkout: the index, branches, commits,
@@ -873,13 +874,13 @@ not.
   pins them (issue 11). New nested repositories and gitlinks are not
   protected by the filesystem (issue 01: A19, S02).
 - **Rebase state.** Reported, not blocked by the layout. See
-  [Rebase state](#rebase-state-reported-not-blocked). The page of a state has
-  no host run yet: the tests use a stand-in for the freezer behind
-  `docker pause` and for the desktop. On the host, the
+  [Rebase state](#rebase-state-reported-not-blocked). The page of a state had
+  one host run on WSL2, 2026-12-25: Remove, Abort and Keep from the real
+  notification, with a real `docker pause`. On the host, the
   optional [Git guard](#the-git-guard) asks before a program runs.
 - **The Git guard on a host.** One host run on WSL2, 2026-12-25 (Docker
   Desktop 29.10.1, Git 2.43.0): installed with the real `sudo`, a real
-  `docker pause`, VS Code, and decisions from the notification and from a
+  `docker pause`, VS Code without the locale it asks for, and decisions from the notification and from a
   terminal. Not run: Docker Desktop switched off while a request waits.
 - **Content, not execution.** `objects/info/alternates`, `.gitmodules` URLs
   and every tracked file (issue 01: A23).

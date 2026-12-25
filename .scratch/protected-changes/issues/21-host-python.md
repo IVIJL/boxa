@@ -54,6 +54,7 @@ guard, installed with the same confirmation.
 - [x] Uninstall removes Boxa's own Python, both copies. Removing the guard removes the guard's copy.
 - [x] On WSL2 Boxa needs neither Python nor Git installed in Windows, and the installer never offers or asks for them. The documentation says so, and that VS Code needs its WSL extension instead.
 - [ ] Run on Ubuntu with an old `uv` Python first in `PATH`, on a system without `python3`, and on a clean Omarchy. Guide: `.scratch/tmp/handoffs/host-test-21.md`.
+  Ubuntu with an old `uv` Python: passed 2026-12-25. Open: a system without `python3`, and a clean Omarchy (steps 4 and 5 of the guide), put off until the planned installation on Omarchy.
 
 ## Blocked by
 
@@ -104,3 +105,8 @@ The open questions above have no answer from the owner. The host agent proposes 
 - Tests: 1 new in `test_host_python.py`. All review tests and `test_host_python.py`: 526, 0 skipped.
 
 **2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3. Open: host test 21 (`.scratch/tmp/handoffs/host-test-21.md`).
+
+**2026-12-25, host test 21 on `7c47ce3`, Ubuntu part: passed** (`.scratch/tmp/handoffs/host-test-21-result.md`).
+
+- With `uv` Python 3.8.20 first in `PATH`, `boxa doctor` named `/usr/bin/python3` 3.12.3, and `review list`, `mcp list` and `t3 --help` ran. The guard installed with `/usr/bin/python3` and without a copy of its own. Its removal left nothing.
+- The files of the `uv` Python were compared from after step 2 on, because the guide's `find` did not follow a symlink. For step 2 only their change times speak.

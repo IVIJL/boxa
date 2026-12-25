@@ -39,17 +39,17 @@ command and the guard.
 - [x] A click on the DANGER notification opens the page of that Project's state without a terminal step, also when the browser has no review session.
 - [x] The page shows the operation, the Project, every program line and strategy with the file it is in, and the commits already made. Text a Container wrote is escaped, with control characters replaced.
 - [x] Remove and Abort hold every Container that writes the Project, compare the state with what was shown, and change nothing when it differs; the page then shows the new state. No path leaves a Container paused.
-  Exception: this engine has no freezer, so the tests use `SIGSTOP` in place of `docker pause`. The real pause is step 1 of the host guide.
+  This engine has no freezer, so the tests use `SIGSTOP` in place of `docker pause`. The real pause was proven in host test 20.
 - [x] Remove leaves all other lines of the to-do, and Git can go on with them. Prove it with host Git 2.43.0.
   Proven with Ubuntu's `git 1:2.43.0-1ubuntu7.5` in a container, not on the host itself.
 - [x] Keep holds for exactly the state that was shown. The same state is not announced again, also after a restart of the review server. Any change is.
 - [x] Everything also works with a terminal alone through `boxa review`, with a confirmation on the terminal.
 - [ ] A click on an old notification does not end in a browser connection error without an explanation. Decide how: remove the notification when its state or server ends, or use an address that can always explain.
-  Built and tested as far as possible here: removed when the state or the server ends, explained when used or ended. Open: that Windows really removes the toasts (host guide, step 4), and the known limit of a killed server, see the comment.
+  Host test 20: Windows removes the toasts when the state is decided or the server ends, and a used link is explained. Open: after `kill -9` a click ends in the browser's connection error, and the terminal command was not visible in the notification. [Issue host-test-findings 07](../../host-test-findings/issues/07-danger-toast-shows-the-way-on.md) makes it visible; decide this criterion after its host run.
 - [x] The notification sent by the launcher when a Container starts without a terminal opens the same page.
 - [x] One state gives one notification. In host test 13 the launcher and the newly started review server both announced the same state.
-- [ ] Host run on WSL2 with the real notification: Remove, Abort and Keep, each from the click.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-20.md`.
+- [x] Host run on WSL2 with the real notification: Remove, Abort and Keep, each from the click.
+  Passed 2026-12-25, see the comment.
 
 ## Blocked by
 
@@ -92,3 +92,9 @@ None. Shares the page and the fingerprint with issue [18](18-rebase-approval.md)
 - Tests: 1 new. All review tests and `test_host_python.py`: 528, 0 skipped.
 
 **2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3. Open: host test 20 (`.scratch/tmp/handoffs/host-test-20.md`).
+
+**2026-12-25, host test 20 on `7c47ce3`: passed with one finding** (`.scratch/tmp/handoffs/host-test-20-result.md`; Windows 10.0.26300, a real Container from the launcher, image built from this commit).
+
+- One notification at a start without a terminal; the new server did not repeat it. Remove, Abort and Keep each from the click. The Container was paused for about 0.6 s and ran again, none of the programs ran. A changed state was refused and shown anew. The terminal commands passed too.
+- Old notifications: gone after a decision, also from the screen; after an ordered end of the server one without a link stays; the next server replaces quietly; a used link answers 403 and says why.
+- **Finding:** Windows shows the title and four lines, the notification centre less. The text ended before `boxa review show ID`, and a click on a notification without a link or with a killed server removes it. This is host-test-findings 07 and the reason why this issue stays open.

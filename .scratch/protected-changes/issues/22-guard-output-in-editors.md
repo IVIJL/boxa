@@ -1,6 +1,6 @@
 # 22 — Show the guard's reason in an editor, not a locale warning
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -37,8 +37,8 @@ owner's condition for a guard on the host.
 - [x] After Reject, Abort, a changed state and an interrupted wait, the first line of stderr on a run without a terminal says what happened. While the command waits, its output still says how to decide.
 - [x] An agreed command that ends with 0 shows no error in the editor.
 - [x] `docs/protected-git.md` no longer lists the warning as a limit.
-- [ ] Host run on WSL2 without `en_US.UTF-8`: VS Code, Reject and Abort, with the text of both dialogs recorded.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-22.md`.
+- [x] Host run on WSL2 without `en_US.UTF-8`: VS Code, Reject and Abort, with the text of both dialogs recorded.
+  Passed 2026-12-25. The owner retold the dialogs from memory, not word for word; the exact line is in the Git log of VS Code, see the comment.
 
 ## Blocked by
 
@@ -70,3 +70,10 @@ A lead from the host agent, tried only in a sketch outside the repo: the first l
 - Tests: 426 in `tests/test_review_*.py`, 0 skipped (413 before; 4 new in `test_review_guard.py`, 7 in `test_review_approval.py`, 2 in `test_review_guardhost.py`); `tests/test_provisioning.sh` 68 pass; shellcheck clean. 17 mutations each failed at least one test.
 
 **2026-12-25, Codex final review of the batch 20-22** (`f55bd12..7c47ce3`, `gpt-6.1-sol`, effort high, thread `01a2acc9-9d67-7200-b37d-f8e485d22515`): clean in round 3; no finding in this issue. Open: host test 22 (`.scratch/tmp/handoffs/host-test-22.md`).
+
+**2026-12-25, host test 22 on `7c47ce3`: passed** (`.scratch/tmp/handoffs/host-test-22-result.md`; WSL2, Git 2.43.0, bash 5.2.21, no `en_US.utf8`).
+
+- VS Code, the only line on stderr: after Reject `boxa: rejected, nothing was run. The rebase is still in progress.`, after Abort `boxa: aborted as you decided: git rebase --abort ran, none of the programs did.` The owner's retelling of both dialogs fits. `setlocale` is in the log 0 times, in host test 17 it was 69.
+- Agree without an error showed nothing. Agree with a failing program showed only `git rebase --continue`, the last line of Git's own error; plain Git prints the same.
+- 1000 `git status`: 2.0 s without the wrapper, 4.2 s with it.
+- Of 155 tests one failed once, the pause test. It measures with the wall clock, which jumps on that host: [host-test-findings 08](../../host-test-findings/issues/08-pause-test-clock.md).
