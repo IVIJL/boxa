@@ -55,6 +55,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -772,12 +773,20 @@ def _program_lines(data: bytes) -> list:
     Git skips leading blanks and takes the first word as the command. Only a
     newline ends a line for Git: ``str.splitlines`` also splits at a form
     feed or U+0085, which would hide the rest of the line Git runs."""
-    found = []
-    for raw in data.decode("utf-8", "replace").split("\n"):
-        words = raw.strip(" \t").split(None, 1)
-        if words and words[0].lower() in ("exec", "x"):
-            found.append(raw.strip())
-    return found
+    return [raw.strip() for raw in data.decode("utf-8", "replace").split("\n") if _runs(raw)]
+
+
+def _runs(line: str) -> bool:
+    words = line.strip(" \t").split(None, 1)
+    return bool(words) and words[0].lower() in ("exec", "x")
+
+
+def without_program_lines(data: bytes) -> bytes:
+    """The to-do without the lines of :func:`_program_lines`, every other byte
+    as it was. Git's to-do has no line continuation, so a line is all there
+    is of a command."""
+    return b"".join(line for line in re.findall(rb"[^\n]*\n|[^\n]+", data)
+                    if not _runs(line.decode("utf-8", "replace")))
 
 
 def _rebase_gitdirs(gitdir: str) -> list:
@@ -795,9 +804,14 @@ def _rebase_gitdirs(gitdir: str) -> list:
     return found
 
 
+def git_carries_out(strategy: str) -> bool:
+    """Is this merge strategy Git's own, so that naming it runs no program?"""
+    return strategy in _GIT_STRATEGIES
+
+
 def _strategy_finding(where: str, op: str, name: str) -> Optional[dict]:
     """The finding for a merge strategy Git does not carry out itself."""
-    if name in _GIT_STRATEGIES:
+    if git_carries_out(name):
         return None
     if len(name) > _SHOWN_CHARS:
         message = (f"{where}: {CONTINUE_COMMANDS[op]} would run a merge program whose name "

@@ -8,7 +8,9 @@
   rebase-warning PROJECT      At Container start: the rebase check of issue 12.
                               With a terminal it prints the DANGER block,
                               without one (T3) it sends the danger
-                              notification. It never blocks the start.
+                              notification, unless the review server did. It
+                              is silent about a state the owner keeps
+                              (issue 20) and never blocks the start.
   ensure-server               After a Container starts or is attached: start
                               ``boxa review serve --until-idle`` detached when
                               a protected Container runs and no server does
@@ -36,12 +38,13 @@ import os
 import sys
 from typing import Optional
 
-from . import gitlayout, guardhost, lifecycle
+from . import approval, danger, gitlayout, guardhost, lifecycle
 from .cli import _loud, _print_danger
 from .paths import LocationError, Paths, check_locations, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id, load_policy
-from .service import danger_scope, rebase_alert
+from .service import ReviewService
+from .store import StoreError
 
 __all__ = ["Refused", "PROTECTION_ENV", "OUTBOX_IN_CONTAINER", "plan", "protection_mounts",
            "rebase_warning", "ensure_server", "main"]
@@ -143,32 +146,36 @@ def plan(project: str, platform_name: str, paths: Optional[Paths] = None) -> dic
     return {"protected": True, "project": key, **mounts, "unprotected": result["unprotected"]}
 
 
-def rebase_warning(project: str, platform: Platform, terminal: bool) -> int:
+def rebase_warning(project: str, platform: Platform, terminal: bool,
+                   paths: Optional[Paths] = None) -> int:
     """The rebase check of issue 12 at Container start; returns the number
-    of findings. It reports and never blocks."""
+    of states. It reports and never blocks. The notification is the one the
+    review server sends: same record, same page (:mod:`review.danger`)."""
     key = os.path.realpath(project)
-    findings = gitlayout.rebase_findings(key)
-    if not findings:
+    svc = ReviewService(paths or default_paths(), log=lambda _: None)
+    svc.store.ensure()
+    states = [s for s in danger.states_of(key) if not svc.states.is_kept(s)]
+    if not states:
         return 0
     if terminal:
-        _print_danger([f["message"] for f in findings])
+        _print_danger([f["message"] for s in states for f in s.findings])
         print(_loud("!!! The Container starts anyway: Boxa cannot block these programs. !!!"))
-        return len(findings)
-    title, body = rebase_alert(key, findings)
-    delivered = platform.warn(title, body)
-    scope = danger_scope(findings)
-    print(f"boxa: DANGER: the {scope} state of {key} would run a program on this "
-          f"machine. Do not continue the {scope} before: boxa review git-layout check {key}",
-          file=sys.stderr)
+        return len(states)
+    for state in states:
+        print(f"boxa: DANGER: the {state.op} state of {key} would run a program on this machine. "
+              f"Do not continue the {state.op} before: boxa review show "
+              f"{approval.short(state.id)}", file=sys.stderr)
     print("boxa: The Git guard is installed: plain git shows them and asks first, on the terminal "
           "or, from an editor, in the browser and in `boxa review list`."
           if guardhost.guarded() else
           f"boxa: The Git guard is NOT installed, so plain git would run it without a question. "
           f"Install it: {guardhost.REMEDY}", file=sys.stderr)
-    if delivered is False:
+    info = lifecycle.running_server(svc.store)
+    link = (info["instance"], f"http://127.0.0.1:{info['port']}{info['root']}") if info else ("", "")
+    if not all(delivered for _, delivered in svc.states.announce(platform, *link)):
         print("boxa: the danger notification was not delivered: no working desktop "
               "notification backend", file=sys.stderr)
-    return len(findings)
+    return len(states)
 
 
 def ensure_server(paths: Paths, query: lifecycle.Query = lifecycle.protected_containers,
@@ -237,8 +244,8 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     if platform is None:
         platform = RealPlatform([os.path.join(_SCRIPTS_DIR, "review.sh"), "open"])
     try:
-        rebase_warning(args.project, platform, _terminal() if terminal is None else terminal)
-    except (gitlayout.LayoutError, OSError) as exc:
+        rebase_warning(args.project, platform, _terminal() if terminal is None else terminal, paths)
+    except (gitlayout.LayoutError, PolicyError, LocationError, StoreError, OSError) as exc:
         print(f"boxa: WARNING: the rebase check did not run ({exc})", file=sys.stderr)
     return 0
 

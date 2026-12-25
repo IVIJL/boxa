@@ -12,12 +12,16 @@ Commands (all host-only; nothing here runs inside a Container):
   list                             List pending proposals and waiting Git
                                    commands.
   open [ID]                        Authorize a fresh browser session and open
-                                   the pending list, one proposal or one
-                                   waiting Git command.
-  show ID                          Print a waiting Git command in full
-                                   (issue 18).
-  agree|reject|abort ID            Decide it, after a confirmation on the
-                                   terminal. No browser and no server needed.
+                                   the pending list, one proposal, one waiting
+                                   Git command or one rebase state.
+  show ID                          Print a waiting Git command (issue 18) or a
+                                   rebase state that would run a program
+                                   (issue 20) in full.
+  agree|reject|abort ID            Decide a waiting Git command, after a
+                                   confirmation on the terminal. No browser and
+                                   no server needed.
+  remove|abort|keep ID             The same for a rebase state: take the program
+                                   lines out, abort the operation, or keep it.
   channel PROJECT_PATH             Create and print the outbox directory of a
                                    Project (to be mounted into its Container).
   check                            Validate the policy and the state location.
@@ -44,7 +48,7 @@ import threading
 import time
 from typing import Optional
 
-from . import approval, gitlayout, guard, guardhost, lifecycle
+from . import approval, danger, gitlayout, guard, guardhost, lifecycle
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -118,10 +122,12 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                     svc.notify(platform, server.instance, server.base_url)
                     svc.notify_requests(platform, server.instance, server.base_url,
                                         server.has_session)
-                    svc.notify_rebase(platform)
+                    svc.notify_rebase(platform, server.instance, server.base_url,
+                                      server.has_session)
                 else:
                     svc.requests_due()  # still logged
-                    svc.rebase_alerts()
+                    svc.states.log_new(svc.states.found()[0])
+                svc.states.release_left_paused()
                 if time.time() - last_gc > GC_INTERVAL:
                     svc.store.gc()
                     last_gc = time.time()
@@ -153,6 +159,12 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
         server.shutdown()
         worker.join(timeout=5)
         svc.store.clear_server_info(server.instance)
+        try:
+            if not args.no_notify:  # no link may outlive the server it leads to
+                svc.states.farewell(platform)
+        except Exception as exc:  # noqa: BLE001 - the server ends anyway
+            print(f"boxa review: its notifications were not removed ({exc.__class__.__name__})",
+                  file=sys.stderr, flush=True)
         os.close(lock_fd)
     return 0
 
@@ -168,6 +180,14 @@ def cmd_list(svc: ReviewService) -> int:
             names = ", ".join(os.path.basename(p) for p in doc["projects"])
             print(f"{approval.short(doc['id'])}  {age:>4} min  "
                   f"{gitlayout._printable(names)}  {doc['command']}")
+        print("\nShow one with: boxa review show <id>\n")
+    states = svc.states.found()[0]
+    if states:
+        print("Rebase or cherry-pick state that would run a program on this machine:")
+        for state in states:
+            print(f"{approval.short(state.id)}  {gitlayout._printable(os.path.basename(state.key))}  "
+                  f"{state.op} in {gitlayout._printable(state.where)}  {state.programs} program(s)"
+                  f"{'  kept' if svc.states.is_kept(state) else ''}")
         print("\nShow one with: boxa review show <id>\n")
     pending = svc.store.pending()
     if not pending:
@@ -197,6 +217,7 @@ def cmd_status(svc: ReviewService,
           + ("unknown (docker ps failed)" if containers is None else str(len(containers))))
     print(f"Pending proposals: {len(svc.store.pending())}")
     print(f"Waiting Git commands: {len(approval.waiting(svc.guard_dir))}")
+    print(f"Rebase or cherry-pick states that would run a program: {len(svc.states.found()[0])}")
     if info or containers == []:
         return 0
     print(f"Start it: {lifecycle.MANUAL_START}  (the next `boxa` start or attach of any "
@@ -216,13 +237,44 @@ def cmd_open(svc: ReviewService, proposal_id: Optional[str], platform: Platform)
         if rec is not None and rec.get("kind") == "proposal":
             nxt = f"/p/{rec['id']}"
         else:
-            nxt = f"/g/{approval.find(svc.guard_dir, proposal_id)['id']}"
+            state = _state_named(svc, proposal_id)
+            nxt = f"/s/{state.id}" if state else \
+                f"/g/{approval.find(svc.guard_dir, proposal_id)['id']}"
     secret = svc.store.create_ticket(info["instance"], nxt)
     url = f"http://127.0.0.1:{info['port']}{info['root']}/auth/{secret}"
     if not platform.open_url(url):
         return _err("could not open a browser on this host")
     print("Opened the review page in your default browser (single-use link, valid 2 minutes).")
     return 0
+
+
+def _state_named(svc: ReviewService, start: str) -> Optional[danger.State]:
+    """The rebase or cherry-pick state whose id begins with ``start``, unless
+    a waiting Git command has such an id too."""
+    if not re.fullmatch(r"[0-9a-f]{4,32}", start or ""):
+        return None
+    state = svc.states.find(start)
+    if state and any(d["id"].startswith(start) for d in approval.records(svc.guard_dir)):
+        return None
+    return state
+
+
+def _print_commits(doc: dict) -> None:
+    show = gitlayout._printable
+    print(f"\nCommits already made by this {doc['op'] or 'operation'}:")
+    for line in doc["commits"].rstrip("\n").split("\n") if doc["commits"] else ["(none yet)"]:
+        print("  " + show(line.replace("\t", "        ")))
+    if doc["remark"]:
+        print(f"  {doc['remark']}")
+
+
+def _print_programs(doc: dict) -> None:
+    print("\n" + _loud("Programs this would run on this machine, from files a Container can write:"
+                       if doc["findings"] else approval.NO_PROGRAMS))
+    for finding in doc["findings"]:
+        for line in finding.split("\n"):
+            print("  " + gitlayout._printable(line))
+    print()
 
 
 def _print_request(doc: dict) -> None:
@@ -233,17 +285,8 @@ def _print_request(doc: dict) -> None:
     if doc["down"]:
         print(f"Docker does not answer ({show(doc['down'])}), so nothing can be paused. A Container "
               "that still runs\ncould change the state while Git reads it.")
-    print(f"\nCommits already made by this {doc['op'] or 'operation'}:")
-    for line in doc["commits"].rstrip("\n").split("\n") if doc["commits"] else ["(none yet)"]:
-        print("  " + show(line.replace("\t", "        ")))
-    if doc["remark"]:
-        print(f"  {doc['remark']}")
-    print("\n" + _loud("Programs this would run on this machine, from files a Container can write:"
-                       if doc["findings"] else approval.NO_PROGRAMS))
-    for finding in doc["findings"]:
-        for line in finding.split("\n"):
-            print("  " + show(line))
-    print()
+    _print_commits(doc)
+    _print_programs(doc)
 
 
 _QUESTIONS = {
@@ -288,6 +331,69 @@ def cmd_request(svc: ReviewService, action: str, req_id: str) -> int:
     if nxt:
         print(f"  boxa review show {approval.short(nxt)}")
     return 0 if good else 1
+
+
+_STATE_QUESTIONS = {
+    "remove": "Remove these lines and settings and leave the {op} in progress? Type yes, anything "
+              "else changes nothing: ",
+    "abort": "Abort: run `git {op} --abort`? Type yes, anything else changes nothing: ",
+    "keep": "Keep them: change nothing and announce this state again only when it changes? Type "
+            "yes, anything else decides nothing: "}
+_NO_PAUSE_QUESTION = "Do it without the pause? Type yes, anything else changes nothing: "
+
+
+def _print_state(doc: dict) -> None:
+    show = gitlayout._printable
+    print(f"Operation:   {doc['op']} in {show(doc['where'])}\nProject:     {show(doc['key'])}")
+    _print_commits(doc)
+    if doc["loss"]:
+        print(f"\n`git {doc['op']} --abort` would lose:")
+        for line in danger.loss_text(doc):
+            print("  " + show(line))
+    _print_programs(doc)
+    if doc["problem"]:
+        print(f"Boxa changes nothing here, because the state cannot be read: {show(doc['problem'])}.\n"
+              f"Look at the files in {show(doc['where'])} yourself before you continue the {doc['op']}.")
+    if doc["kept"]:
+        print("You keep this state. It is not announced until it changes.")
+
+
+def cmd_state(svc: ReviewService, action: str, state: danger.State) -> int:
+    """``show``, ``remove``, ``abort`` and ``keep`` of a state that would run
+    a program."""
+    doc = svc.states.view(state)
+    short, possible = approval.short(state.id), danger.possible(doc)
+    _print_state(doc)
+    if action == "show":
+        for name, text in (("remove", f"take them out, the {state.op} stays in progress"),
+                           ("abort", f"git {state.op} --abort, runs none of them"),
+                           ("keep", "change nothing, announce it again when it changes")):
+            if name in possible:
+                print(f"  boxa review {name} {short}".ljust(34) + text)
+        if doc["no_abort"]:
+            print(f"Boxa offers no Abort here: {gitlayout._printable(doc['no_abort'])}.")
+        return 0
+    if action not in possible:
+        return _err(f"{action} is not possible here. "
+                    + (gitlayout._printable(doc["no_abort"]) + ". " if action == "abort" else "")
+                    + "Nothing was changed.")
+    sys.stdout.flush()
+    answer = guard.ask("", _STATE_QUESTIONS[action].format(op=state.op))
+    if answer is None:
+        return _err("there is no terminal to confirm on, so nothing was decided")
+    if not answer:
+        print("Nothing was changed.")
+        return 1
+    result = svc.states.decide(state, action, doc["digest"])
+    if result["phase"] == "down":
+        if not guard.ask(gitlayout._printable(result["text"]), _NO_PAUSE_QUESTION):
+            print("Nothing was changed.")
+            return 1
+        result = svc.states.decide(state, action, doc["digest"], no_pause=True)
+    print(gitlayout._printable(result["text"]))
+    if result["phase"] == "changed":
+        print(f"  boxa review show {short}")
+    return 0 if result["good"] else 1
 
 
 def cmd_channel(svc: ReviewService, project_path: str) -> int:
@@ -337,10 +443,13 @@ def _print_danger(items: list) -> None:
     for item in items:
         print(f"  {item}")
     print("Do NOT continue or skip until you have read every line above.")
-    print("  A to-do line you did not write yourself:  git rebase --edit-todo   (remove it)")
-    print("  A merge strategy you did not choose:      remove the file or setting named above")
-    print("  A rebase you did not start:               git rebase --abort")
-    print("  A cherry-pick you did not start:          git cherry-pick --abort")
+    print("In the browser (the notification or `boxa review open` opens the page) or here. ID is in "
+          "`boxa review list`:")
+    print("  See everything, with the commits made:    boxa review show ID")
+    print("  Take out what is listed above:            boxa review remove ID")
+    print("  An operation you did not start:           boxa review abort ID")
+    print("  Lines you know, such as your own --exec:  boxa review keep ID")
+    print("With Git alone: git rebase --edit-todo, git rebase --abort, git cherry-pick --abort.")
     print("  `git rebase --abort` and `git cherry-pick --abort` run none of these programs.")
     if guardhost.guarded():
         print("The Git guard is installed: plain `git rebase --continue` or `--skip` (and the same "
@@ -423,10 +532,12 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     p_serve.add_argument("--idle-interval", type=float, default=None, help=argparse.SUPPRESS)
     sub.add_parser("status", help="show whether the review server runs")
     sub.add_parser("list", help="list pending proposals and waiting Git commands")
-    for name, text in (("show", "print a waiting Git command in full"),
+    for name, text in (("show", "print a waiting Git command or a dangerous rebase state in full"),
+                       ("remove", "take the program lines out of a rebase or cherry-pick state"),
+                       ("keep", "do not announce a rebase or cherry-pick state until it changes"),
                        ("agree", "let it run the programs shown and go on"),
                        ("reject", "end it; nothing runs and the rebase stays in progress"),
-                       ("abort", "end it and run git rebase --abort or cherry-pick --abort")):
+                       ("abort", "run git rebase --abort or cherry-pick --abort")):
         sub.add_parser(name, help=text).add_argument("request")
     p_open = sub.add_parser("open", help="open a fresh authorized browser session")
     p_open.add_argument("proposal", nargs="?")
@@ -459,6 +570,15 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
             return cmd_list(svc)
         if args.cmd == "open":
             return cmd_open(svc, args.proposal, platform)
+        if args.cmd in ("show", *danger.ACTIONS):
+            svc.load_policy()
+            svc.store.ensure()
+            state = _state_named(svc, args.request)
+            if state is not None:
+                return cmd_state(svc, args.cmd, state)
+        if args.cmd in ("remove", "keep"):
+            return _err("there is no such rebase or cherry-pick state (any more); see: boxa review "
+                        "list")
         if args.cmd in ("show", *approval.ACTIONS):
             return cmd_request(svc, args.cmd, args.request)
         if args.cmd == "channel":

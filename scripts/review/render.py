@@ -14,11 +14,12 @@ import unicodedata
 from html import escape
 from typing import Optional
 
-from . import approval
+from . import approval, danger
 from .policy import SCOPE_TEXT
 
 __all__ = ["page", "unauthorized", "message", "index", "proposal", "history", "record",
-           "restore_page", "git_command", "git_command_result"]
+           "restore_page", "git_command", "git_command_result", "state", "state_result",
+           "spent_link"]
 
 _CSS = """
 body{font:14px/1.45 system-ui,sans-serif;margin:0 auto;max-width:72rem;padding:1rem 1.5rem;color:#1b1f24}
@@ -60,7 +61,19 @@ def unauthorized(nonce: str) -> bytes:
         "<p>Opening a link never approves anything. To review pending changes, run this in a "
         "host terminal (not inside a Container):</p><pre>boxa review open</pre>"
         "<p>While a Git command waits for your decision, a new notification with a working link "
-        "comes within a minute.</p>"), nonce)
+        "comes within a minute. The notification of a rebase that would run a program gets a "
+        "working link again as well.</p>"), nonce)
+
+
+def spent_link(sentences: list, nonce: str) -> bytes:
+    """A launch link that opens nothing any more: why, and the way on."""
+    return page("Boxa review", "<h1>Boxa review</h1>"
+                f"<p class=\"warn\">{escape(sentences[0])}</p>"
+                + "".join(f"<p>{escape(s)}</p>" for s in sentences[1:])
+                + "<p><a href=\"/\">See what waits now</a>, when this browser still has a review "
+                "session. Otherwise run this in a host terminal:</p>"
+                "<pre>boxa review open    opens the overview in this browser\n"
+                "boxa review list    prints it</pre>", nonce)
 
 
 def message(title: str, text: str, nonce: str, css: str = "warn") -> bytes:
@@ -168,7 +181,7 @@ def _note(rec: dict) -> str:
             f"<div class=\"note\">{escape(rec['note'])}</div>")
 
 
-def index(pending: list, nonce: str, commands: list = ()) -> bytes:
+def index(pending: list, nonce: str, commands: list = (), states: list = ()) -> bytes:
     waiting = "".join(
         f"<li><a href=\"/g/{escape(d['id'])}\"><code>{_visible(d['command'])}</code></a> in "
         f"{_visible(', '.join(os.path.basename(p) for p in d['projects']))}</li>"
@@ -176,6 +189,13 @@ def index(pending: list, nonce: str, commands: list = ()) -> bytes:
     if waiting:
         waiting = ("<h1>Git commands that wait for you</h1>"
                    f"<ul class=\"list\">{waiting}</ul>")
+    if states:
+        items = "".join(
+            f"<li><a href=\"/s/{escape(s.id)}\">{escape(s.op)} in "
+            f"{_visible(os.path.basename(s.key))}</a>, {_visible(s.where)}: {s.programs} "
+            f"program(s){', kept' if kept else ''}</li>" for s, kept in states)
+        waiting += ("<h1>Rebase or cherry-pick state that would run a program</h1>"
+                    f"<ul class=\"list\">{items}</ul>")
     if pending:
         items = "".join(
             f"<li><a href=\"/p/{escape(r['id'])}\">{escape(r['effect'])}</a> &mdash; "
@@ -276,14 +296,41 @@ def _rows(text: str, marks: bool = False) -> str:
     return "<pre class=\"diff\">" + "".join(out) + "</pre>"
 
 
+def _table(rows: list) -> str:
+    return "<table class=\"meta\">" + "".join(
+        f"<tr><td>{escape(k)}</td><td>{_visible(v)}</td></tr>" for k, v in rows) + "</table>"
+
+
+def _programs(doc: dict) -> str:
+    head = "<h2>Programs this would run on this machine</h2>"
+    if not doc["findings"]:
+        return head + f"<p>{escape(approval.NO_PROGRAMS)}</p>"
+    return head + "<p>They come from files a Container can write.</p>" \
+        + _rows("\n".join(doc["findings"]))
+
+
+def _commits(doc: dict) -> str:
+    out = f"<h2>Commits already made by this {escape(doc['op'] or 'operation')}</h2>"
+    if doc["remark"]:
+        out += f"<p class=\"note\">{escape(doc['remark'])}</p>"
+    if doc["commits"]:
+        return out + _rows(doc["commits"].rstrip("\n"), marks=True)
+    return out + ("" if doc["remark"] else "<p>None yet.</p>")
+
+
+def _button(action: str, hidden: str, name: str, css: str, label: str) -> str:
+    return (f"<form method=\"post\" action=\"{action}\">{hidden}"
+            f"<input type=\"hidden\" name=\"action\" value=\"{name}\">"
+            f"<button class=\"{css}\" type=\"submit\">{label}</button></form>")
+
+
 def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
     """The page of a Git command that waits (:mod:`review.approval`)."""
     good, text = approval.describe(doc)
     rows = [("Command", doc["command"]), ("Project", ", ".join(doc["projects"])),
             ("Started in", doc["directory"]), ("Started", _ts(doc["created"])),
             ("Containers", ", ".join(doc["containers"]) or "none that can write this is running")]
-    parts = ["<h1>Git waits for your decision</h1>", "<table class=\"meta\">" + "".join(
-        f"<tr><td>{escape(k)}</td><td>{_visible(v)}</td></tr>" for k, v in rows) + "</table>"]
+    parts = ["<h1>Git waits for your decision</h1>", _table(rows)]
     if not approval.is_waiting(doc):
         parts.append(f"<p class=\"{'ok' if good else 'warn'}\">{escape(text)}</p>")
         parts.append(_next(doc))
@@ -291,21 +338,14 @@ def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
         parts.append("<p class=\"warn\">Docker does not answer, so nothing can be paused. A "
                      "Container that still runs could change the state while Git reads it. "
                      f"({_visible(doc['down'])})</p>")
-    parts.append("<h2>Programs this would run on this machine</h2>")
-    if doc["findings"]:
-        parts.append("<p>They come from files a Container can write.</p>")
-        parts.append(_rows("\n".join(doc["findings"])))
-    else:
-        parts.append(f"<p>{escape(approval.NO_PROGRAMS)}</p>")
+    parts.append(_programs(doc))
     if approval.is_waiting(doc):
         hidden = (f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
                   f"<input type=\"hidden\" name=\"digest\" value=\"{escape(doc['digest'])}\">")
         action = f"/g/{escape(doc['id'])}/decide"
 
         def button(name: str, css: str, label: str) -> str:
-            return (f"<form method=\"post\" action=\"{action}\">{hidden}"
-                    f"<input type=\"hidden\" name=\"action\" value=\"{name}\">"
-                    f"<button class=\"{css}\" type=\"submit\">{label}</button></form>")
+            return _button(action, hidden, name, css, label)
         work = escape(doc["op"] or "rebase or cherry-pick")
         parts.append(
             "<h2>Decision</h2><p><b>Agree</b> pauses the Containers, checks that the state is "
@@ -316,11 +356,7 @@ def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
                "shell command, so Boxa cannot tell what to abort.") + "</p>"
             + button("agree", "approve", "Agree and run") + button("reject", "reject", "Reject")
             + (button("abort", "reject", f"Abort the {work}") if doc["op"] else ""))
-    parts.append(f"<h2>Commits already made by this {escape(doc['op'] or 'operation')}</h2>")
-    if doc["remark"]:
-        parts.append(f"<p class=\"note\">{escape(doc['remark'])}</p>")
-    parts.append(_rows(doc["commits"].rstrip("\n"), marks=True) if doc["commits"]
-                 else "" if doc["remark"] else "<p>None yet.</p>")
+    parts.append(_commits(doc))
     parts.append("<p><a href=\"/\">Back to the overview</a></p>")
     return page("Boxa review: Git waits", "".join(parts), nonce)
 
@@ -337,3 +373,67 @@ def git_command_result(doc: dict, good: bool, text: str, nonce: str) -> bytes:
                 f"<p class=\"{'ok' if good else 'warn'}\">{escape(text)}</p>" + _next(doc)
                 + f"<p><a href=\"/g/{escape(doc['id'])}\">Show this request again</a></p>"
                 "<p><a href=\"/\">Back to the overview</a></p>", nonce)
+
+
+def _state_buttons(doc: dict, csrf: str, no_pause: bool = False, only: str = "") -> str:
+    """The forms of a state's page. ``no_pause``: the owner has read that no
+    Container can be paused."""
+    hidden = (f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
+              f"<input type=\"hidden\" name=\"digest\" value=\"{escape(doc['digest'])}\">"
+              + ("<input type=\"hidden\" name=\"nopause\" value=\"1\">" if no_pause else ""))
+    labels = {"remove": ("approve", "Remove the lines"),
+              "abort": ("reject", f"Abort the {escape(doc['op'])}"),
+              "keep": ("reject", "Keep them")}
+    return "".join(_button(f"/s/{escape(doc['id'])}/decide", hidden, name, *labels[name])
+                   for name in danger.possible(doc) if only in ("", name))
+
+
+def state(doc: dict, csrf: str, nonce: str, notice: str = "") -> bytes:
+    """The page of a rebase or cherry-pick state that would run a program
+    (:mod:`review.danger`). ``notice``: why it is shown again."""
+    op = escape(doc["op"])
+    parts = [f"<h1>Do not continue this {op} yet</h1>"]
+    if notice:
+        parts.append(f"<p class=\"warn\">{_visible(notice)}</p>")
+    parts.append(_table([("Operation", doc["op"]), ("Project", doc["key"]),
+                         ("Git directory", doc["where"])]))
+    if doc["kept"]:
+        parts.append("<p class=\"ok\">You keep this state. It is not announced until it "
+                     "changes.</p>")
+    parts.append(_programs(doc))
+    if doc["problem"]:
+        parts.append("<p class=\"warn\">Boxa changes nothing here, because the state cannot be "
+                     f"read: {_visible(doc['problem'])}. Look at the files in the Git directory "
+                     f"yourself before you continue the {op}.</p>")
+    else:
+        parts.append(
+            "<h2>Decision</h2><p><b>Remove</b> takes out what is listed above and leaves the "
+            f"{op} in progress with everything else as it is. <b>Abort</b> runs <code>git {op} "
+            "--abort</code>, which runs none of these programs. Both pause the Containers and "
+            "change nothing when the state is not the one shown here any more. <b>Keep</b> is for "
+            "lines you know: nothing changes, and this state is not announced again until it "
+            f"changes. To continue the {op}, use Git.</p>")
+        if doc["no_abort"]:
+            parts.append(f"<p class=\"note\">Boxa offers no Abort here: {_visible(doc['no_abort'])}."
+                         "</p>")
+        if not doc["complete"]:
+            parts.append("<p class=\"note\">The list above is not complete, so this state cannot be "
+                         "kept. Remove takes out the lines that are not shown, too.</p>")
+        parts.append(_state_buttons(doc, csrf))
+        parts.append(f"<h2>What Abort would lose</h2>{_rows(chr(10).join(danger.loss_text(doc)))}")
+    parts.append(_commits(doc))
+    parts.append("<p><a href=\"/\">Back to the overview</a></p>")
+    return page(f"Boxa review: {doc['op']}", "".join(parts), nonce)
+
+
+def state_result(doc_id: str, good: bool, text: str, nonce: str, ask: str = "") -> bytes:
+    return page("Boxa review", "<h1>Boxa review</h1>"
+                f"<p class=\"{'ok' if good else 'warn'}\">{_visible(text)}</p>{ask}"
+                f"<p><a href=\"/s/{escape(doc_id)}\">Look at this state again</a></p>"
+                "<p><a href=\"/\">Back to the overview</a></p>", nonce)
+
+
+def state_without_pause(doc: dict, action: str, csrf: str, text: str, nonce: str) -> bytes:
+    """Docker does not answer: the same decision once more, without a pause."""
+    return state_result(doc["id"], False, text, nonce, "<p>Do it without the pause?</p>"
+                        + _state_buttons(doc, csrf, no_pause=True, only=action))

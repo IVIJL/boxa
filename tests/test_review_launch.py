@@ -230,7 +230,7 @@ sys.path.insert(0, sys.argv[1])
 from review.launch import main
 from review.platform import Platform
 class Marker(Platform):
-    def warn(self, title, body):
+    def warn(self, title, body, tag="", quiet=False):
         open(sys.argv[2], "a").write(title + "\n")
         return True
 sys.exit(main(sys.argv[3:], platform=Marker()))
@@ -255,7 +255,7 @@ class RebaseWarningAtStart(Base):
         self.assertEqual(len(rec.warnings), 1)
         title, body = rec.warnings[0]["title"], rec.warnings[0]["body"]
         self.assertEqual(title, "DANGER: do NOT continue the rebase yet")
-        self.assertIn("boxa review git-layout check", body)
+        self.assertIn("In a terminal on this machine: boxa review show ", body)
         self.assertNotIn("AGENT-TEXT", title + body)
         self.assertIn("DANGER", err.getvalue())
 

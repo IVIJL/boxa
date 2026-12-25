@@ -23,7 +23,11 @@ Authorization model:
   cookies (a T3 session, any other loopback app) are ignored.
 * A waiting Git command (issue 18, :mod:`review.approval`) has a page and a
   decision under the same rules. Its notification carries a launch ticket for
-  that page, valid as long as the command waits.
+  that page, valid as long as the command waits. The same holds for a rebase
+  or cherry-pick state that would run a program (issue 20,
+  :mod:`review.danger`), as long as the state is there.
+* A launch link that was used, or whose page has ended, says so. It tells
+  nothing else to a browser without a session.
 * Decisions and restores are POST only, need a per-proposal anti-forgery
   token derived from the session and the displayed digest, and need
   ``Origin: http://127.0.0.1:<port>``.
@@ -64,6 +68,7 @@ _ROUTES_GET = (
     ("index", re.compile(r"^/$")),
     ("proposal", re.compile(rf"^/p/({_ID})$")),
     ("git-command", re.compile(rf"^/g/({_ID})$")),
+    ("state", re.compile(rf"^/s/({_ID})$")),
     ("history", re.compile(r"^/history$")),
     ("record", re.compile(rf"^/h/({_ID})$")),
     ("restore-view", re.compile(rf"^/h/({_ID})/restore$")),
@@ -73,8 +78,9 @@ _ROUTES_POST = (
     ("decide", re.compile(rf"^/p/({_ID})/decide$")),
     ("restore", re.compile(rf"^/h/({_ID})/restore$")),
     ("git-command-decide", re.compile(rf"^/g/({_ID})/decide$")),
+    ("state-decide", re.compile(rf"^/s/({_ID})/decide$")),
 )
-_NEXT_RE = re.compile(rf"^/([pg]/{_ID})?$")
+_NEXT_RE = re.compile(rf"^/([pgs]/{_ID})?$")
 
 
 class ReviewServer:
@@ -249,7 +255,11 @@ class ReviewServer:
                 svc = server.service
                 if name == "index":
                     return self._send(200, render.index(svc.store.pending(), nonce,
-                                                        approval.waiting(svc.guard_dir)), nonce)
+                                                        approval.waiting(svc.guard_dir),
+                                                        [(s, svc.states.is_kept(s)) for s in
+                                                         svc.states.found()[0]]), nonce)
+                if name == "state":
+                    return self._show_state(session, arg)
                 if name == "git-command":
                     doc = approval.load(svc.guard_dir, arg)
                     if doc is None:
@@ -286,12 +296,86 @@ class ReviewServer:
                     return self._send(200, render.restore_page(view, token, nonce), nonce)
                 return self._plain(404, "Not found.")
 
+            def _show_state(self, session: str, state_id: str, notice: str = "") -> None:
+                svc = server.service
+                state = svc.states.find(state_id)
+                doc = svc.states.view(state) if state else {"findings": []}
+                nonce = secrets.token_urlsafe(16)
+                if not doc["findings"]:
+                    return self._send(200 if notice else 404, render.message(
+                        "Boxa review", (notice or "This is over: the rebase or cherry-pick is "
+                                        "gone, or it does not run a program any more. There is "
+                                        "nothing to decide."), nonce), nonce)
+                token = server.csrf(session, "state", state_id, doc["digest"])
+                return self._send(409 if notice else 200,
+                                  render.state(doc, token, nonce, notice), nonce)
+
+            def _decide_state(self, session: str, state_id: str, digest: str,
+                              form: dict) -> None:
+                # The token of the second question is another one, so nobody
+                # goes on without the pause who has not read that there is none.
+                no_pause = form.get("nopause") == "1"
+                expected = server.csrf(session, "state-nopause" if no_pause else "state",
+                                       state_id, digest)
+                if not hmac.compare_digest(form.get("csrf", ""), expected):
+                    return self._plain(403, "Invalid anti-forgery token. Nothing was changed.")
+                states, action = server.service.states, form.get("action", "")
+                state = states.find(state_id)
+                if state is None:
+                    return self._show_state(session, state_id)
+                result = states.decide(state, action, digest, no_pause)
+                if result["phase"] == "changed":
+                    return self._show_state(session, state_id, result["text"])
+                nonce = secrets.token_urlsafe(16)
+                if result["phase"] == "down":
+                    doc = states.view(state)
+                    if doc["digest"] != digest:
+                        return self._show_state(session, state_id, "The state changed after it was "
+                                                "shown, so nothing was changed. This is the new "
+                                                "state.")
+                    token = server.csrf(session, "state-nopause", state_id, digest)
+                    return self._send(409, render.state_without_pause(
+                        doc, action, token, result["text"], nonce), nonce)
+                return self._send(200 if result["good"] else 409, render.state_result(
+                    state_id, result["good"], result["text"], nonce), nonce)
+
+            def _spent(self, secret: str) -> None:
+                """A link that starts no session: used, ended or unknown."""
+                svc = server.service
+                nxt = svc.store.spent_ticket(secret, server.instance)
+                if nxt and _NEXT_RE.match(nxt) and server.session_for(self.headers.get("Cookie")):
+                    # This browser has its session already, so only the page counts.
+                    nonce = secrets.token_urlsafe(16)
+                    return self._send(303, render.message("Boxa review", "Go on.", nonce, "ok"),
+                                      nonce, {"Location": server.root + nxt})
+                again = "A launch link works once, and this one was used already."
+                if nxt is None:
+                    said = ["Boxa does not know this launch link any more. It was used already, is "
+                            "older than two minutes, or an earlier review server made it."]
+                elif nxt.startswith("/g/"):
+                    doc = approval.load(svc.guard_dir, nxt[3:])
+                    said = [again, "The Git command still waits. A new notification with a new "
+                            "link comes within a minute."] if doc and approval.is_waiting(doc) \
+                        else ["This request has ended: the Git command does not wait any more, so "
+                              "there is nothing to decide. This is not a fault."]
+                elif nxt.startswith("/s/"):
+                    state = svc.states.find(nxt[3:])
+                    said = [again, "The rebase or cherry-pick is still there and would run a "
+                            "program. " + ("You keep it, so it is not announced until it changes."
+                                           if svc.states.is_kept(state) else
+                                           "Its notification gets a new link within a minute.")] \
+                        if state else \
+                        ["This is over: the rebase or cherry-pick is gone, or it does not run a "
+                         "program any more. There is nothing to decide."]
+                else:
+                    said = [again]
+                nonce = secrets.token_urlsafe(16)
+                self._send(403, render.spent_link(said, nonce), nonce)
+
             def _auth(self, secret: str) -> None:
                 nxt = server.service.store.consume_ticket(secret, server.instance)
                 if nxt is None:
-                    return self._plain(403, "This launch link is invalid, expired or already "
-                                            "used. Run boxa review open on the host. While a "
-                                            "Git command waits, a new notification comes.")
+                    return self._spent(secret)
                 if not _NEXT_RE.match(nxt):
                     nxt = "/"
                 value = server.new_session()
@@ -350,6 +434,8 @@ class ReviewServer:
                         "ok"), nonce)
                 if name == "git-command-decide":
                     return self._decide_git_command(session, arg, digest, form)
+                if name == "state-decide":
+                    return self._decide_state(session, arg, digest, form)
                 expected = server.csrf(session, "restore", arg, digest)
                 if not hmac.compare_digest(form.get("csrf", ""), expected):
                     return self._plain(403, "Invalid anti-forgery token. Nothing was changed.")

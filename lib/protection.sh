@@ -144,9 +144,10 @@ protection::after_start() {
         protection::ensure_server
         return 0
     fi
+    # The server first: a click on the danger notification opens its page.
+    protection::ensure_server
     # The rebase check of issue 12. It reports and never blocks the start.
     protection::review_py rebase-warning "$project" || true
-    protection::ensure_server
     out="$(docker exec -u node -w "$project" "$name" sh -c \
         'command -v boxa-review >/dev/null 2>&1 || exit 127; exec boxa-review git status' 2>&1)" \
         || rc=$?

@@ -861,7 +861,8 @@ class Pause(Base):
         self.assert_released()
 
     def keeper_pid(self):
-        path = os.path.join(self.fx.state, os.listdir(self.fx.state)[0])
+        path = os.path.join(self.fx.state, next(
+            n for n in os.listdir(self.fx.state) if not n.startswith("project-")))
         with open(path) as fh:
             return json.load(fh)["keeper"]
 

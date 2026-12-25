@@ -46,19 +46,24 @@ class Recorder(Platform):
         self.notifications = []
         self.warnings = []
         self.opened = []
+        self.cleared = []
 
-    def notify(self, title, body, url, proposal_id, hint=""):
+    def notify(self, title, body, url, proposal_id, hint="", danger=False, quiet=False):
         self.notifications.append({"title": title, "body": body, "url": url,
-                                   "proposal": proposal_id, "hint": hint})
+                                   "proposal": proposal_id, "hint": hint, "danger": danger,
+                                   "quiet": quiet})
         return True
 
     def open_url(self, url):
         self.opened.append(url)
         return True
 
-    def warn(self, title, body):
-        self.warnings.append({"title": title, "body": body})
+    def warn(self, title, body, tag="", quiet=False):
+        self.warnings.append({"title": title, "body": body, "tag": tag, "quiet": quiet})
         return True
+
+    def clear(self, tags):
+        self.cleared.append(list(tags))
 
 
 class Fixture:

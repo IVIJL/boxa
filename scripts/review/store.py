@@ -9,6 +9,11 @@ Layout under the state directory (mode 0700, never mounted anywhere)::
     blobs/<sha256>          content snapshots (base and proposed bytes)
     journal/<op-id>.json    an activation in flight (see :mod:`review.apply`)
     tickets/<sha256>        single-use browser launch tickets (hash only)
+    tickets/<sha256>.used   what a link of the running server led to, after it
+                            was used or its page ended: it only explains
+    danger.json             which rebase or cherry-pick states were announced
+                            and which the owner keeps (see :mod:`review.danger`)
+    danger.lock             held while one of them is announced or changed
 
 A record keeps ``base_sha256`` and ``new_sha256``; the bytes live in
 ``blobs``. Records and blobs are deleted :data:`RETENTION_SECONDS` after the
@@ -267,7 +272,8 @@ class Store:
         """Exchange a launch secret once. Returns its ``next`` path or None.
 
         The unlink is the consumption: of two concurrent exchanges only one
-        removes the file, so a replay always fails.
+        removes the file, so a replay always fails. What stays is a note of
+        where the link led, which opens nothing.
         """
         if not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
             return None
@@ -282,6 +288,7 @@ class Store:
                 return None
             if not fsops.unlink_at(dfd, name):
                 return None
+            fsops.write_atomic_at(dfd, name + ".used", raw)
         finally:
             os.close(dfd)
         try:
@@ -298,10 +305,19 @@ class Store:
         return os.path.exists(os.path.join(self._p("tickets"), secret_hash))
 
     def drop_ticket(self, secret_hash: str) -> None:
+        path = os.path.join(self._p("tickets"), secret_hash)
         try:
-            os.unlink(os.path.join(self._p("tickets"), secret_hash))
+            os.rename(path, path + ".used")
         except FileNotFoundError:
             pass
+
+    def spent_ticket(self, secret: str, instance: str) -> Optional[str]:
+        """Where a link that opens nothing any more led; None when unknown."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
+            return None
+        doc = self._read_json(self._p("tickets", sha256(secret.encode()) + ".used")) or {}
+        nxt = doc.get("next")
+        return nxt if doc.get("instance") == instance and isinstance(nxt, str) else None
 
     def prune_tickets(self) -> None:
         tdir = self._p("tickets")
@@ -311,8 +327,10 @@ class Store:
             try:
                 if self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS:
                     doc = self._read_json(path) or {}
-                    # One without an end belongs to a request of the running server.
-                    if doc.get("expires", 0) is not None or doc.get("instance") != instance:
+                    # One without an end belongs to a request of the running
+                    # server, and a spent one explains itself until it ends.
+                    if doc.get("instance") != instance or (
+                            doc.get("expires", 0) is not None and not name.endswith(".used")):
                         os.unlink(path)
             except FileNotFoundError:
                 pass

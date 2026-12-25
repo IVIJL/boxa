@@ -31,7 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import git_support as gs  # noqa: E402
 import guard_support as gd  # noqa: E402
 import review_support as rs  # noqa: E402
-from review import cli, guard, guardhost, launch, service  # noqa: E402
+from review import cli, danger, guard, guardhost, launch  # noqa: E402
+from review.paths import default_paths  # noqa: E402
 
 SUDO = r"""
 #include <stdio.h>
@@ -600,17 +601,22 @@ class Checks(unittest.TestCase):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     cli._print_danger(["m"])
-                title, body = service.rebase_alert("/home/me/app", [finding])
+                state = danger.State("/home/me/app", ".git", "/home/me/app/.git", "rebase",
+                                     [finding])
+                title, body = danger.alert(state)
                 err = io.StringIO()
-                with mock.patch.object(launch.gitlayout, "rebase_findings",
-                                       return_value=[finding]), contextlib.redirect_stderr(err):
-                    launch.rebase_warning("/home/me/app", rs.Recorder(), terminal=False)
+                with tempfile.TemporaryDirectory() as home, \
+                        mock.patch.object(danger, "states_of", return_value=[state]), \
+                        mock.patch.object(danger.States, "announce", return_value=[]), \
+                        contextlib.redirect_stderr(err):
+                    launch.rebase_warning("/home/me/app", rs.Recorder(), terminal=False,
+                                          paths=default_paths({"HOME": home}))
             self.assertIn(wanted, err.getvalue())
             self.assertIn(wanted, out.getvalue())
             self.assertNotIn(absent, out.getvalue())
             self.assertIn("is installed" if guarded else "is not installed", body)
             if guarded:  # both ways to decide
-                for text in (out.getvalue(), err.getvalue(), body):
+                for text in (out.getvalue(), err.getvalue()):
                     self.assertIn("terminal", text)
                     self.assertIn("browser", text)
             self.assertIn("git rebase --continue", body)

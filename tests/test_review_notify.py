@@ -213,6 +213,58 @@ class RealPlatformArgv(unittest.TestCase):
         self.assertNotIn("-A", shown)
         self.assertNotIn("boxa review open", "\n".join(shown))
 
+    def test_wsl_toasts_replace_and_remove_each_other_by_the_id(self):
+        """Issue 20: a link must not outlive the server it leads to."""
+        self.stub("powershell.exe", f'env | grep -E "^BOXA_TOAST" | sort > {self.rec}/env\n'
+                                    f'printf "%s\\n" "$@" | tail -n 1 | base64 -d | tr -d "\\0" '
+                                    f'> {self.rec}/script\n')
+        review_platform._is_wsl = lambda: True
+        plat, uid = review_platform.RealPlatform(["/unused"]), "0123456789abcdef" * 2
+        url = "http://127.0.0.1:5/r/0123456789abcdef/auth/" + "a" * 43
+
+        def last(name):
+            with open(os.path.join(self.rec, name)) as fh:
+                return fh.read()
+        self.assertTrue(plat.notify("T", "B", url, uid, danger=True))
+        env = last("env")
+        self.assertIn("BOXA_TOAST_TAG=0123456789abcdef\n", env)
+        self.assertIn("BOXA_TOAST_GROUP=boxa-review\n", env)
+        self.assertIn(f"BOXA_TOAST_LAUNCH={url}\n", env)
+        self.assertIn("BOXA_TOAST_ICON=", env)
+        self.assertNotIn("BOXA_TOAST_QUIET", env)
+        self.assertRegex(last("script"), r"\$toast\.Tag = \$env:BOXA_TOAST_TAG\n"
+                                         r"\$toast\.Group = \$env:BOXA_TOAST_GROUP\n"
+                                         r"if \(\$env:BOXA_TOAST_QUIET\) .*SuppressPopup")
+        self.assertTrue(plat.warn("T", "B", uid, quiet=True))
+        self.assertIn("BOXA_TOAST_TAG=0123456789abcdef\n", last("env"))
+        self.assertIn("BOXA_TOAST_QUIET=1\n", last("env"))
+        self.assertNotIn("BOXA_TOAST_LAUNCH", last("env"))
+        plat.clear([uid, "danger-summary"])
+        self.assertIn("BOXA_TOAST_TAGS=0123456789abcdef danger-summary\n", last("env"))
+        self.assertIn("$history.Remove($tag, $env:BOXA_TOAST_GROUP, $env:BOXA_TOAST_APPID)",
+                      last("script"))
+        plat.clear([])
+        self.assertIn("BOXA_TOAST_TAGS=\n", last("env"))
+        self.assertIn("$history.RemoveGroup(", last("script"))
+
+    def test_linux_danger_click_opens_the_state_or_says_why_not(self):
+        self.stub("notify-send", f'n=$(ls {self.rec} | wc -l)\n'
+                                 f'printf "%s\\n" "$@" > {self.rec}/notify$n\necho default\n')
+        opener = self.stub("fake-open", 'echo "no review server is running"; exit 1\n')
+        review_platform._is_wsl = lambda: False
+        os.environ["DISPLAY"] = ":99"
+        plat = review_platform.RealPlatform([opener, "open"])
+        url = "http://127.0.0.1:5/r/0123456789abcdef/auth/" + "a" * 43
+        self.assertTrue(plat.notify("T", "B", url, "c" * 32, danger=True, quiet=True))
+        threading.Event().wait(0.3)
+        self.assertEqual(os.listdir(self.rec), [], "the old one still works")
+        self.assertTrue(plat.notify("T", "B", url, "c" * 32, danger=True))
+        shown = self.wait_for(os.path.join(self.rec, "notify0"))
+        self.assertIn("-u\ncritical\n", shown)
+        self.assertNotIn("/auth/", shown)
+        why = self.wait_for(os.path.join(self.rec, "notify1"))
+        self.assertIn("no page opened\nno review server is running\n", why)
+
     def test_unsafe_url_is_never_handed_to_the_desktop(self):
         self.stub("powershell.exe", f"touch {self.rec}/ran\n")
         review_platform._is_wsl = lambda: True

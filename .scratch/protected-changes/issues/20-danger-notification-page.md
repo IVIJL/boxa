@@ -1,6 +1,6 @@
 # 20 — Open the found rebase lines from the DANGER notification and resolve them there
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
@@ -36,16 +36,20 @@ command and the guard.
 
 ## Acceptance criteria
 
-- [ ] A click on the DANGER notification opens the page of that Project's state without a terminal step, also when the browser has no review session.
-- [ ] The page shows the operation, the Project, every program line and strategy with the file it is in, and the commits already made. Text a Container wrote is escaped, with control characters replaced.
-- [ ] Remove and Abort hold every Container that writes the Project, compare the state with what was shown, and change nothing when it differs; the page then shows the new state. No path leaves a Container paused.
-- [ ] Remove leaves all other lines of the to-do, and Git can go on with them. Prove it with host Git 2.43.0.
-- [ ] Keep holds for exactly the state that was shown. The same state is not announced again, also after a restart of the review server. Any change is.
-- [ ] Everything also works with a terminal alone through `boxa review`, with a confirmation on the terminal.
+- [x] A click on the DANGER notification opens the page of that Project's state without a terminal step, also when the browser has no review session.
+- [x] The page shows the operation, the Project, every program line and strategy with the file it is in, and the commits already made. Text a Container wrote is escaped, with control characters replaced.
+- [x] Remove and Abort hold every Container that writes the Project, compare the state with what was shown, and change nothing when it differs; the page then shows the new state. No path leaves a Container paused.
+  Exception: this engine has no freezer, so the tests use `SIGSTOP` in place of `docker pause`. The real pause is step 1 of the host guide.
+- [x] Remove leaves all other lines of the to-do, and Git can go on with them. Prove it with host Git 2.43.0.
+  Proven with Ubuntu's `git 1:2.43.0-1ubuntu7.5` in a container, not on the host itself.
+- [x] Keep holds for exactly the state that was shown. The same state is not announced again, also after a restart of the review server. Any change is.
+- [x] Everything also works with a terminal alone through `boxa review`, with a confirmation on the terminal.
 - [ ] A click on an old notification does not end in a browser connection error without an explanation. Decide how: remove the notification when its state or server ends, or use an address that can always explain.
-- [ ] The notification sent by the launcher when a Container starts without a terminal opens the same page.
-- [ ] One state gives one notification. In host test 13 the launcher and the newly started review server both announced the same state.
+  Built and tested as far as possible here: removed when the state or the server ends, explained when used or ended. Open: that Windows really removes the toasts (host guide, step 4), and the known limit of a killed server, see the comment.
+- [x] The notification sent by the launcher when a Container starts without a terminal opens the same page.
+- [x] One state gives one notification. In host test 13 the launcher and the newly started review server both announced the same state.
 - [ ] Host run on WSL2 with the real notification: Remove, Abort and Keep, each from the click.
+  Open. Guide: `.scratch/tmp/handoffs/host-test-20.md`.
 
 ## Blocked by
 
@@ -60,3 +64,17 @@ None. Shares the page and the fingerprint with issue [18](18-rebase-approval.md)
 - The page for a used or ended link ("This launch link is invalid, expired or already used ... a new notification comes") does not say which case it is, so the owner took it for a fault during host test 18. It should say that the request has ended, and offer the way to what waits now.
 
 **2026-12-25, owner:** Ordered issues 20, 21 and 22 as one AFK batch with native Opus 5.6.
+
+**2026-12-25, implementation (not reviewed):** Description and limits are in `docs/protected-git.md`, "Resolving the state before anybody continues it", and `docs/review.md`, "Old notifications".
+
+- Built: `scripts/review/danger.py` finds, announces and resolves states; page `/s/<id>`; `boxa review show|remove|abort|keep|open <id>`, and a line in `boxa review list` and on the overview. A state is one operation in one gitdir. The guard is not needed; its finder, fingerprint and keeper are reused, not copied.
+- Remove and Abort run in a process of their own, so killing the server or the terminal leaves nothing paused. When that process and its keeper are killed at once, the server unpauses by the guard's record within 30 seconds.
+- A decision and a guarded Git command exclude each other by a lock per Project in the guard's state directory. An installed guard from before this commit does not take that lock; the look for a running Git and for `index.lock` still covers it.
+- A decision also binds what Abort would lose, because a planted state can name any commit as its start.
+- Docker does not answer: nothing changes at first; a second question offers to go on without the pause. A stopped Container is not looked at.
+- Old notifications: removal, not a permanent address, because that would need a permanent service. **Limit:** a server that is killed removes nothing. Until the next one starts, a click on its toast ends in the browser's connection error; the toast itself says "If no page opens, or in a terminal: boxa review show ID". On Linux a click does not depend on the server, but the launcher's warning without a server has no click.
+- A restart, or a used link without a session, replaces the notification without a new alert. Three or more states at once give one summary. A notification that failed is tried again after a minute.
+- Keep compares everything the guard compares. So a staged file is a change, and each step of an agent's running `rebase --exec` announces a kept state again. A state that ended and comes back is announced again: it is a new operation.
+- **Deviation:** no Abort in a linked worktree, in a submodule that is not converted and in a Project whose protection is not intact. A Container can write the Git pointers or configuration there, so host Git would run what it names. The page says so; Remove works.
+- Measured, the same with Git 2.47.3 and 2.43.0: without a strategy Git passes over strategy options it does not know, so they stay. An empty to-do is refused only while `done` is missing; then Remove writes `noop`. Git's to-do has no line continuation, and nothing after a NUL byte runs.
+- Tests: 58 new (56 in `test_review_danger.py`, 2 in `test_review_notify.py`), each failed under at least one mutation. All review tests and `test_host_python.py`: 520, 0 skipped. `test_review_danger.py` also with Git 2.43.0 and with Python 3.11, there without its 5 Container tests; `test_review_guard.py` with Python 3.9.25, without its Container tests. `tests/test_provisioning.sh` 72 pass; shellcheck clean. The toast scripts parse in PowerShell, but no Windows ran them.

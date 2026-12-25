@@ -17,7 +17,7 @@ import sys
 import time
 from typing import Callable, Optional
 
-from . import approval, fsops, gitlayout, gitops, guardhost
+from . import approval, danger, fsops, gitlayout, gitops
 from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
 from .gitcheck import MemberError, check_member, member_mode, parse_member
@@ -43,41 +43,6 @@ class DecisionError(Exception):
         self.status = status
 
 
-REBASE_ALERT_TITLE = "DANGER: do NOT continue the rebase yet"
-
-
-def danger_ops(findings: list) -> list:
-    """The operations of ``rebase_findings`` not to continue, in a fixed order."""
-    ops = {f.get("op", "rebase") for f in findings}
-    return [op for op in gitlayout.CONTINUE_COMMANDS if op in ops]
-
-
-def danger_scope(findings: list) -> str:
-    """:func:`danger_ops` for a sentence: "rebase", "cherry-pick" or
-    "rebase or cherry-pick"."""
-    return " or ".join(danger_ops(findings))
-
-
-def rebase_alert(key: str, findings: list) -> tuple:
-    """``(title, body)`` of the danger notification for ``rebase_findings``.
-
-    Names the Project and the count only: the lines and strategy names are
-    the agent's text."""
-    count = sum(len(f["lines"]) or 1 for f in findings)
-    scope = danger_scope(findings)
-    commands = " or ".join(gitlayout.CONTINUE_COMMANDS[op] for op in danger_ops(findings))
-    body = (f"Project {os.path.basename(key)}: the {scope} in progress has {count} line(s) "
-            "or setting(s) that run a program on this machine. The Container can write them "
-            "and Boxa cannot block it.\n"
-            + (f"The Git guard is installed: plain {commands} shows them and asks first, "
-               "in a terminal there and from an editor in the browser. " if guardhost.guarded() else
-               f"Do not run {commands}: the Git guard is not installed. ")
-            + f"In a terminal on this machine run: boxa review git-layout check {key} - it lists "
-            f"them and how to remove them or abort the {scope}.")
-    title = REBASE_ALERT_TITLE if scope == "rebase" else f"DANGER: do NOT continue the {scope} yet"
-    return title, body
-
-
 def _log(msg: str) -> None:
     print(f"boxa-review: {msg}", file=sys.stderr, flush=True)
 
@@ -89,9 +54,13 @@ class ReviewService:
         self.paths = paths
         self.clock = clock
         self.store = Store(paths, clock)
-        self._rebase_announced: dict = {}  # Project key -> digest of the announced lines
+        self.states = danger.States(paths, self.store, lambda: list(self.load_policy().projects),
+                                    self.log)
+        self._rebase_failed = False  # said in the log that a rebase warning was not delivered
+        self._proposals_shown: set = set()  # what this server's notifications of proposals name
         self.guard_dir = approval.state_dir_for(paths)
         self._requests_announced: dict = {}  # id of a waiting Git command -> its ticket's hash
+        self._requests_looked = False
 
     # --- setup --------------------------------------------------------------
 
@@ -343,6 +312,17 @@ class ReviewService:
         """Pending records not yet announced by this server instance."""
         return [r for r in self.store.pending() if r.get("notified_instance") != instance]
 
+    def _clear_decided(self, platform) -> None:
+        """Take back the notifications of proposals that are decided, and the
+        summary (named "") with the last one."""
+        if not self._proposals_shown:
+            return
+        pending = {r["id"] for r in self.store.pending()}
+        ended = self._proposals_shown - pending - ({""} if pending else set())
+        if ended:
+            self._proposals_shown -= ended
+            platform.clear(sorted(ended))
+
     def notify(self, platform, instance: str, base_url: str) -> int:
         """One notification per new pending proposal; many at once coalesce.
 
@@ -350,6 +330,7 @@ class ReviewService:
         It never contains the attribution note, content or a credential.
         Returns the number of notifications sent.
         """
+        self._clear_decided(platform)
         with self.store.lock():
             due = self.notifications_due(instance)
             if not due:
@@ -366,6 +347,7 @@ class ReviewService:
             for rec in due:
                 rec["notified_instance"] = instance
                 self.store.save(rec)
+        self._proposals_shown |= {rec_id or "" for _, _, _, rec_id in messages}
         failed = sum(1 for title, body, url, rec_id in messages
                      if platform.notify(title, body, url, rec_id) is False)
         if failed:
@@ -375,45 +357,17 @@ class ReviewService:
                      "desktop notification backend. See them with: boxa review list")
         return len(messages)
 
-    def rebase_alerts(self) -> list:
-        """Projects whose rebase or cherry-pick state gained lines or
-        settings that run a program (``gitlayout.rebase_findings``).
-
-        One ``(title, body)`` per Project and distinct set of lines; the
-        same set is not announced twice by this instance. The text names
-        the Project and the count only. The lines themselves are written
-        by the agent, so they are shown by ``boxa review git-layout check``
-        in a terminal and never in a notification."""
-        alerts = []
-        for key in self.load_policy().projects:
-            try:
-                findings = gitlayout.rebase_findings(key)
-            except (gitlayout.LayoutError, OSError):
-                continue
-            if not findings:
-                self._rebase_announced.pop(key, None)
-                continue
-            digest = hashlib.sha256(json.dumps(
-                [[f["where"], f["lines"]] for f in findings]).encode()).hexdigest()
-            if self._rebase_announced.get(key) == digest:
-                continue
-            self._rebase_announced[key] = digest
-            scope = danger_scope(findings)
-            self.log(f"DANGER: {scope} state that runs a program in {key}; do not continue the "
-                     f"{scope} before: boxa review git-layout check {key}")
-            alerts.append(rebase_alert(key, findings))
-        return alerts
-
-    def notify_rebase(self, platform) -> int:
-        """Send :meth:`rebase_alerts` as danger notifications; returns how
-        many were due. They have no click action: the review page cannot
-        act on a rebase."""
-        alerts = self.rebase_alerts()
-        failed = sum(1 for title, body in alerts if platform.warn(title, body) is False)
-        if failed:
+    def notify_rebase(self, platform, instance: str = "", base_url: str = "",
+                      has_session: Callable[[], bool] = lambda: True) -> int:
+        """Announce the rebase and cherry-pick states that would run a program
+        (:meth:`review.danger.States.announce`); returns how many were due."""
+        sent = self.states.announce(platform, instance, base_url, has_session)
+        failed = sum(1 for _, delivered in sent if not delivered)
+        if failed and not self._rebase_failed:
             self.log(f"notification not delivered for {failed} rebase warning(s): no working "
-                     "desktop notification backend")
-        return len(alerts)
+                     "desktop notification backend. See them with: boxa review list")
+        self._rebase_failed = bool(failed) or (self._rebase_failed and not sent)
+        return len(sent)
 
     # --- waiting Git commands (issue 18) ----------------------------------------
 
@@ -442,7 +396,14 @@ class ReviewService:
         for the request's page, once, as ``boxa review open`` would, because
         the owner must get from the click to the decision without a terminal.
         The text holds nothing the agent wrote."""
+        before = set(self._requests_announced)
+        if not self._requests_looked:  # those of a server that was killed
+            self._requests_looked = True
+            before |= {d["id"] for d in approval.records(self.guard_dir)}
         due = self.requests_due(has_session)
+        ended = before - set(self._requests_announced)
+        if ended:
+            platform.clear(sorted(ended))
         for doc in due:
             secret = self.store.create_ticket(instance, f"/g/{doc['id']}", None)
             self._requests_announced[doc["id"]] = hashlib.sha256(secret.encode()).hexdigest()

@@ -639,7 +639,8 @@ def _is_paused(info: dict) -> bool:
 
 class _Record:
     """The locked record of one Container: who may unpause it. Empty while
-    nobody paused it; the lock is held as long as a guard relies on it."""
+    nobody paused it; the lock is held as long as a guard relies on it. The
+    record of a Project (:class:`_Claim`) is a lock and stays empty."""
 
     def __init__(self, cfg: Config, cid: str) -> None:
         self.path = os.path.join(cfg.state_dir, cid)
@@ -647,9 +648,9 @@ class _Record:
         if os.geteuid() == 0:
             os.fchown(self.fd, cfg.uid, -1)
 
-    def lock(self) -> bool:
+    def lock(self, shared: bool = False) -> bool:
         try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(self.fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EACCES):
                 return False
@@ -678,8 +679,34 @@ def _state_dir(cfg: Config) -> None:
         raise GuardError(f"{cfg.state_dir} must be a directory only you can write")
 
 
-def orphans(cfg: Config) -> list:
-    """Names of Containers a dead guard left paused (for ``boxa doctor``)."""
+class _Claim:
+    """Who works with the rebase state of the Projects now. Guarded Git
+    commands share it. A decision on the DANGER page (:mod:`review.danger`)
+    holds it ``alone``, because it changes the files such a command compared a
+    moment ago. It works without Docker and without a running Container, and
+    the kernel ends it with the process."""
+
+    def __init__(self, cfg: Config, keys: list, alone: bool) -> None:
+        _state_dir(cfg)
+        self.records: list = []
+        deadline = time.monotonic() + LOCK_WAIT
+        for key in sorted({os.path.realpath(k) for k in keys}):
+            name = "project-" + hashlib.sha256(os.fsencode(key)).hexdigest()[:32]
+            self.records.append(_Record(cfg, name))
+            while not self.records[-1].lock(shared=not alone):
+                if time.monotonic() > deadline:
+                    self.close()
+                    raise GuardError(f"another guarded Git command or decision works in {key}")
+                time.sleep(0.05)
+
+    def close(self) -> None:
+        while self.records:
+            self.records.pop().close()
+
+
+def orphans(cfg: Config, release: bool = False) -> list:
+    """Names of Containers a dead guard left paused (for ``boxa doctor``).
+    ``release`` unpauses them, and only those that resist are named."""
     left = []
     try:
         names = os.listdir(cfg.state_dir)
@@ -695,7 +722,10 @@ def orphans(cfg: Config) -> list:
             shown = _docker(cfg, "inspect", "--type", "container", cid)
             info = json.loads(shown.stdout or "[]") if shown.returncode == 0 else []
             if info and _is_paused(info[0]):
-                left.append(_name(info[0]))
+                if release and _docker(cfg, "unpause", cid).returncode == 0:
+                    record.mark("")
+                else:
+                    left.append(_name(info[0]))
             elif time.time() - os.fstat(record.fd).st_mtime > 2 * DOCKER_TIMEOUT:
                 # Unpaused by hand: a later pause by someone is not the guard's.
                 record.mark("")
@@ -1179,10 +1209,14 @@ def _in_progress(job: Job) -> bool:
                for _, path in job.gitdirs() for name in wanted)
 
 
-def _commits(cfg: Config, gitdir: str) -> tuple:
+_STARTS = {"rebase": ("rebase-merge/onto", "rebase-apply/onto"), "cherry-pick": ("sequencer/head",)}
+
+
+def _commits(cfg: Config, gitdir: str, op: str = "") -> tuple:
     """``(text, remark)``: the commits the operation made so far, with their
-    changes. The start is what the state says, so it is only a help."""
-    for name in ("rebase-merge/onto", "rebase-apply/onto", "sequencer/head"):
+    changes. The start is what the state says, so it is only a help. Without
+    ``op`` it is the operation that is found first."""
+    for name in _STARTS.get(op) or _STARTS["rebase"] + _STARTS["cherry-pick"]:
         data = fsops.read_regular(os.path.join(gitdir, name), 200)
         if data is not None:
             break
@@ -1212,15 +1246,14 @@ def _commits(cfg: Config, gitdir: str) -> tuple:
     return out.decode("utf-8", "replace"), remark
 
 
-def _snapshot(job: Job) -> dict:
+def snapshot(cfg: Config, gitdirs: list, place: Place, op: str = "") -> dict:
     """What would run, and the fingerprint of exactly this state. Without a
     pause a Container may write in between, so the value is taken twice."""
-    gitdirs = job.gitdirs()
     for _ in range(5):
-        before = fingerprint(job.cfg, gitdirs, job.place)
+        before = fingerprint(cfg, gitdirs, place)
         findings = gitlayout.gitdir_findings(gitdirs)
-        commits, remark = _commits(job.cfg, job.place.gitdir)
-        if fingerprint(job.cfg, gitdirs, job.place) == before:
+        commits, remark = _commits(cfg, place.gitdir, op)
+        if fingerprint(cfg, gitdirs, place) == before:
             return {"fingerprint": before, "findings": findings, "commits": commits,
                     "remark": remark}
     raise GuardError("the state changes while it is read")
@@ -1378,10 +1411,13 @@ class _Hold:
     """The pause of one command, which can take it more than once. ``out``
     says what goes wrong with it before the command has an outcome."""
 
-    def __init__(self, cfg: Config, keys: list, out) -> None:
-        self.cfg, self.keys, self.out, self.keeper = cfg, keys, out, None
+    def __init__(self, cfg: Config, keys: list, out, alone: bool = False) -> None:
+        self.cfg, self.keys, self.out, self.alone = cfg, keys, out, alone
+        self.keeper: Optional[Keeper] = None
+        self.claim: Optional[_Claim] = None
 
     def take(self) -> dict:
+        self.claim = _Claim(self.cfg, self.keys, self.alone)
         # Blocked, so that no signal falls between the fork and the assignment.
         signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
         try:
@@ -1396,6 +1432,9 @@ class _Hold:
             if self.keeper is not None:
                 self.keeper.release(out)
                 self.keeper = None
+            if self.claim is not None:
+                self.claim.close()
+                self.claim = None
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
 
@@ -1491,7 +1530,7 @@ def _guarded(job: Job) -> int:
             elif not _in_progress(job):
                 raise GuardError(f"no {job.command or 'rebase or cherry-pick'} is in progress "
                                  "any more")
-            snap = _snapshot(job)
+            snap = snapshot(cfg, job.gitdirs(), job.place)
             if decided:
                 check_channel(cfg, not down)
                 if snap["fingerprint"] == request.doc["fingerprint"] \

@@ -24,11 +24,15 @@ boxa review serve [--port N] [--no-notify] [--until-idle]
                                              run the review service (foreground)
 boxa review status                           does the server run, how many protected
                                              Containers run, how many proposals wait
-boxa review list                             list pending proposals and waiting Git commands
+boxa review list                             list pending proposals, waiting Git commands and
+                                             rebase states that would run a program
 boxa review open [ID]                        authorize a fresh browser session and open the
-                                             list, a proposal or a waiting Git command
-boxa review show ID                          print a waiting Git command in full
-boxa review agree|reject|abort ID            decide it, after a `yes` on the terminal
+                                             list, a proposal, a waiting Git command or a rebase
+                                             state
+boxa review show ID                          print a waiting Git command or a rebase state in full
+boxa review agree|reject|abort ID            decide a waiting Git command, after a `yes` on the
+                                             terminal
+boxa review remove|abort|keep ID             the same for a rebase state
 boxa review channel PROJECT_PATH             create and print a Project's outbox directory
 boxa review check                            validate the policy and state location
 boxa review git-layout ACTION PROJECT_PATH   convert, check, revert or print the mounts
@@ -65,6 +69,14 @@ no server. What each does, what is compared and how a request ends are in
 
 This is not a proposal: nothing is kept in History, and the agent has no part
 in it.
+
+## A rebase state that would run a program
+
+A Container can write rebase or cherry-pick state that runs a program when you
+continue. The server finds it before anybody does (issue 20). Its page and
+`boxa review show` list everything that would run. Remove, Abort and Keep are
+in both, see
+[protected-git.md](protected-git.md#resolving-the-state-before-anybody-continues-it).
 
 ## When the server runs
 
@@ -148,7 +160,7 @@ writable, never a symlink:
 | Path | Content | Visible to a Container |
 | --- | --- | --- |
 | `~/.config/boxa/review/policy.json` | policy | no |
-| `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets, server lock and log | no |
+| `~/.local/state/boxa/review/` (0700) | proposals, snapshots, history, apply journals, launch tickets, server lock and log, which rebase states were announced and are kept (`danger.json`) | no |
 | `~/.local/state/boxa/review-inbox/<channel>/` | one Project's outbox and status files | yes, that Project's only (mounted for a Project with a `git-store` target) |
 
 The channel name is derived from the Project key. The host takes the Project
@@ -198,17 +210,46 @@ of your user, with the same exposure as a launch URL
 - **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
   the notification cannot be clicked.
 
-The server also warns when the rebase to-do of a Project in the policy
-contains lines that run a program, or its rebase or cherry-pick state names
-a merge strategy that runs a program, because the Container can write that
-state and host Git runs them on `git rebase --continue` or
+The server also sends a DANGER notification when the rebase to-do of a
+Project in the policy contains lines that run a program, or its rebase or
+cherry-pick state names a merge strategy that runs a program, because the
+Container can write that state and host Git runs them on `git rebase --continue` or
 `git cherry-pick --continue`. See
-[Rebase state](protected-git.md#rebase-state-reported-not-blocked). The text
-also says whether plain `git` is guarded on this host, see
-[The Git guard](protected-git.md#the-git-guard).
+[Rebase state](protected-git.md#rebase-state-reported-not-blocked). Its link is a
+launch link like that of a waiting Git command, valid as long as the state is
+there, and opens the page of that state. The text also says whether plain
+`git` is guarded on this host, see [The Git guard](protected-git.md#the-git-guard).
 
 If no backend can deliver a notification, the server logs that and points to
 `boxa review list`.
+
+### Old notifications
+
+A link leads to one running server, so Boxa takes notifications back when they
+lead nowhere:
+
+- **WSL2**: a toast goes away when its proposal, Git command or rebase state is
+  decided or gone, and all of them when the server ends. A rebase state that is
+  still there then keeps a notification without a click that names the terminal
+  command. A new toast for the same thing takes the place of the old one.
+- **Linux**: a click asks for the server that runs then, so it does not depend
+  on the old one. When it cannot open the page, a second notification says why.
+  Old notifications are not removed. The warning the launcher sends when no
+  server runs has no click.
+- **macOS** with `terminal-notifier`: replaced and removed one by one, not all
+  at the end of the server.
+
+The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
+removes nothing. Until the next server starts, a click on such a toast ends in
+the browser's connection error. That is why the last line of a DANGER
+notification says "If no page opens, or in a terminal:" and the command. The
+next server replaces the notifications of what is still there and removes those
+of rebase states and Git commands that ended. An address that can always answer
+would need a permanent service, and there is none.
+
+A link that was used or has ended opens a page that says which it is, and
+leads to what waits now. In a browser that still has its session a used link
+opens its page again.
 
 When no notification can be clicked, `boxa review list` and
 `boxa review open` reach every pending proposal. Opening a page never
@@ -219,13 +260,14 @@ approves anything. Pending proposals survive a restart of
 click, the default-browser launch, and Approve, Restore and Reject in a
 Firefox-based browser and in Edge.
 
-The launcher sends the same rebase warning when a protected Container
-starts without a terminal (T3); on a terminal it prints the `DANGER` block.
+The launcher sends the same DANGER notification when a protected Container
+starts without a terminal (T3), unless the server did, and it opens the same
+page; on a terminal it prints the `DANGER` block.
 
 **Not verified:** WSL mirrored mode, native Linux with `notify-send`, macOS,
-a real boxa Container with a mounted outbox, the start warning on a real
-desktop, the server started by the launcher on a host (from `boxa` and from
-T3, racing launchers, a crash, the end with the last Container), and
+a real boxa Container with a mounted outbox, the page of a rebase state from
+a real notification, replacing and removing toasts, the server started by the
+launcher on a host (from `boxa` and from T3, racing launchers, a crash, the end with the last Container), and
 `wslpath` with a changed automount root on a real WSL. These are tested in
 a Container only, with real processes and a stand-in for the host engine
 and for `wslpath`.
@@ -237,16 +279,18 @@ and for `wslpath`.
 - `boxa review open` writes the hash of a single-use secret into the state
   directory and opens `http://127.0.0.1:<port>/auth/<secret>`. The secret is
   valid for two minutes, once, and only for the running server instance. It
-  is never printed or logged. The notification of a waiting Git command holds
-  such a secret for that command's page, valid as long as it waits.
+  is never printed or logged. The notification of a waiting Git command or of a
+  rebase state holds such a secret for that page, valid as long as the command
+  waits or the state is there. The hash of a used one stays, with the page it
+  led to, until the server ends. It opens nothing.
 - Every page lives below a random root per server instance,
   `/r/<16 hex>/`. The server answers the launch with a session cookie:
   `HttpOnly`, `SameSite=Strict`, named after the server instance, with
   `Path` set to that root. Sessions live in memory: idle 30 minutes, at most
   8 hours, gone on restart.
-- Approve, reject, restore and the decision on a waiting Git command are POST
-  only. Each needs an anti-forgery token bound to the session, the proposal or
-  request and the displayed digest, and
+- Approve, reject, restore and the decisions on a waiting Git command and on a
+  rebase state are POST only. Each needs an anti-forgery token bound to the
+  session, the proposal, request or state and the displayed digest, and
   `Origin: http://127.0.0.1:<port>`.
 - Pages are server-rendered with every value escaped, no script and no
   external resource, `Content-Security-Policy: default-src 'none'` with a

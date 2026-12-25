@@ -247,15 +247,15 @@ included) does this:
    stops the Container; the launcher shows the reason from its log. The MCP
    broker's namespace then repeats the step for its own view; a failure there
    stops only the broker.
-4. After the start the launcher runs the rebase check: on a terminal it
-   prints the `!!! DANGER` block, without one (T3) it sends the danger
-   notification. It never blocks the start. Then it runs
+4. After the start the launcher starts `boxa review serve` when none runs; see
+   [When the server runs](review.md#when-the-server-runs). Then it runs the
+   rebase check: on a terminal it prints the `!!! DANGER` block, without one
+   (T3) it sends the danger notification, whose click opens the page of that
+   server. It never blocks the start. Then it runs
    `boxa-review git status` as `node` and prints its first line. An image
    built before the protection has no `boxa-review`: the Container starts
    and the launcher reports that the protection is NOT in effect. A newer
-   image whose view does not verify is not attached. It also starts
-   `boxa review serve` when none runs; see
-   [When the server runs](review.md#when-the-server-runs).
+   image whose view does not verify is not attached.
 5. A stopped Container without these mounts is removed and created again
    ("Recreating container to add the Git protection mounts"). A running one
    is never stopped or recreated: the launcher refuses to attach to it (the
@@ -405,8 +405,10 @@ the report is made hard to miss:
   every program line of the to-do and every merge strategy that Git does
   not carry out itself (R8–R10; the program name and whether it comes from
   `PATH` or from the work tree) for `.git`, each submodule gitdir and each
-  linked worktree, then the ways out: `git rebase --edit-todo`, removing
-  the strategy file or setting, `git rebase --abort` and
+  linked worktree, then the ways out:
+  `boxa review show`, `remove`, `abort` and `keep`
+  ([below](#resolving-the-state-before-anybody-continues-it)) and Git's own
+  `git rebase --edit-todo`, `git rebase --abort` and
   `git cherry-pick --abort`. The last line of the output repeats the
   warning and the command exits with 3. Every program line and name is
   printed in full, one per row, with control characters replaced. Past 500
@@ -417,17 +419,19 @@ the report is made hard to miss:
   findings have their own key, `danger`, apart from `unprotected`.
 - `boxa review serve` looks at every Project in the policy once per second
   and sends one notification titled "DANGER: do NOT continue the rebase
-  yet" (or "the cherry-pick", or "the rebase or cherry-pick") when such
-  lines or strategies appear or change. It names the Project and the
-  count, says that Boxa cannot block them, tells you not to continue and
-  gives the check command, which lists them and the ways out. It never
-  shows the lines or names, because the agent writes them. The
-  notification has a red warning icon (Windows toast; `notify-send -u
-  critical` on Linux) and no click action: nothing waits yet. A Git command
-  that waits has [its own notification](#deciding-without-the-terminal-of-the-command). The server also logs the event, also with `--no-notify`.
+  yet" (or "the cherry-pick") when such lines or strategies appear or
+  change. It names the Project and the count, says that Boxa cannot block
+  them and tells you not to continue. It never shows the lines or names,
+  because the agent writes them. It has a red warning icon (Windows toast;
+  `notify-send -u critical` on Linux). A click opens
+  [the page of that state](#resolving-the-state-before-anybody-continues-it),
+  and the text names the terminal command for the same. A Git command that
+  waits has [its own notification](#deciding-without-the-terminal-of-the-command).
+  The server also logs the event, also with `--no-notify`.
 - At each start of a protected Container the launcher runs the same check:
   the `!!! DANGER` block on a terminal, the same notification without one
-  (T3). The Container starts anyway.
+  (T3), unless the server has sent it already. It is silent about a state you
+  keep. The Container starts anyway.
 
 A signing request (R14) is not reported. It runs only the host's own
 signer, and `commit.gpgSign` writes it into every rebase, so a warning
@@ -451,6 +455,79 @@ waits in the to-do for more than a second is reported. Without a running
 `boxa review serve` there is no notification; the launcher starts it with
 the first protected Container and the next launcher run starts it again
 after a crash or a WSL restart.
+
+### Resolving the state before anybody continues it
+
+The DANGER notification opens a page for the state (issue 20). It needs no
+waiting Git command and no guard. One state is one operation (rebase or
+cherry-pick) in one gitdir: the Project's, a submodule's or a linked
+worktree's. The page shows the operation, the Project, every program line and
+strategy with its file, what Abort would lose, and the commits already made.
+`boxa review` does the same with a terminal alone:
+
+```
+boxa review list             has a line for every such state
+boxa review show 1a2b3c4d    everything the page shows
+boxa review remove 1a2b3c4d  shows it, asks for `yes`, then acts
+boxa review abort 1a2b3c4d
+boxa review keep 1a2b3c4d
+```
+
+| You choose | Result |
+| --- | --- |
+| Remove | The `exec` lines go out of the to-do and a strategy that is not Git's own out of `rebase-merge/strategy` or `sequencer/opts`. Every other byte of the to-do stays, also comments, and the file keeps its mode and owner. The operation stays in progress and Git can go on with it. |
+| Abort | `git rebase --abort` or `git cherry-pick --abort`. It runs none of the programs (R6, R11). |
+| Keep | Nothing changes. This state is not announced again until anything in it changes. |
+
+Continuing is not one of them: that is a Git command, and the guard asks then.
+
+- **What a decision binds.** The [comparison](#deciding-without-the-terminal-of-the-command)
+  of a waiting command, and what Abort would lose. When either differs from
+  what was shown, nothing changes and the page shows the new state.
+- **The pause.** Remove and Abort pause every running Container that can write
+  the Project, as the guard does, then compare, act, look again and release.
+  A process of its own does this, and another one unpauses. So killing the
+  server, the terminal or either of them leaves nothing paused. When all are
+  killed at once, the review server unpauses within 30 seconds by the guard's
+  record, or the next guarded command does.
+- **Docker does not answer.** The first answer changes nothing and says that no
+  Container can be paused. You can then do it without the pause. That is a
+  second question of its own. A Container that is not running is not looked
+  at: it cannot write.
+- **A Git command that works there.** Boxa changes nothing while a Git process
+  of yours runs in the Project, except commands that cannot change the state
+  (`status`, `log`, `fetch` and the like), or while
+  `index.lock` or `HEAD.lock` exists. A guarded command and such a decision
+  exclude each other. A guarded command that only waits for you does not
+  count: after Remove or Abort its request ends as changed.
+- **What Abort loses** comes from the state, so a planted state can name any
+  starting point. Read it before you abort. It lists the commits that would be
+  in no branch and no tag (at most 50), and says that uncommitted changes in
+  tracked files are lost.
+- **Where Abort is not offered.** Git reads its configuration and hooks where
+  it runs. In a linked worktree, a submodule that is not converted, or a
+  Project whose protection is not intact, a Container can write those or the
+  pointers to them, so Boxa runs no Git there. Remove still works.
+- **After Remove** a strategy's options stay in `strategy_opts` or
+  `strategy-option`. Git gives them to its own strategy and passes over those
+  it does not know (measured with 2.47.3 and 2.43.0). When no command is left
+  and none ran yet, the to-do gets a `noop`, because Git refuses an empty one.
+- **A state that cannot be read** (a link, a pipe, a to-do over 4 MiB, an
+  `opts` that is not configuration) is shown as such and nothing is offered. A list
+  of more than 500 lines can be removed but not kept.
+- **Keep** is stored in the review state directory, outside every Container.
+  It holds after a restart. A staged file or a new commit is a change too, so
+  each step of an agent's own `rebase --exec` that is still running announces
+  again. When the state ends and the same one appears later, it is announced
+  again: it is a new operation.
+
+**One state, one notification.** The server and the launcher use one record,
+whoever finds the state first. A notification that could not be sent is tried
+again after a minute. Three or more states at once give one summary. When the
+server restarts, or the link was used and no browser session is left, the
+notification is replaced without a new alert, so its click works again. What
+happens to old notifications is in
+[review.md](review.md#old-notifications).
 
 Still unverified: `git bisect visualize` with `gitk` (not installed where
 this was measured; Git passes the names after `--`, as to `git log`).
@@ -795,7 +872,9 @@ not.
   pins them (issue 11). New nested repositories and gitlinks are not
   protected by the filesystem (issue 01: A19, S02).
 - **Rebase state.** Reported, not blocked by the layout. See
-  [Rebase state](#rebase-state-reported-not-blocked). On the host, the
+  [Rebase state](#rebase-state-reported-not-blocked). The page of a state has
+  no host run yet: the tests use a stand-in for the freezer behind
+  `docker pause` and for the desktop. On the host, the
   optional [Git guard](#the-git-guard) asks before a program runs.
 - **The Git guard on a host.** One host run on WSL2, 2026-12-25 (Docker
   Desktop 29.10.1, Git 2.43.0): installed with the real `sudo`, a real

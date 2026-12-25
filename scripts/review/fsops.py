@@ -23,6 +23,7 @@ __all__ = [
     "read_regular",
     "write_atomic_at",
     "write_atomic",
+    "replace_regular_at",
     "fsync_dir",
     "unlink_at",
 ]
@@ -166,6 +167,25 @@ def write_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
         write_atomic_at(dfd, name, data, mode)
     finally:
         os.close(dfd)
+
+
+def replace_regular_at(dir_fd: int, name: str, data: bytes) -> None:
+    """:func:`write_atomic_at` for a regular file that exists: the new one has
+    its permissions, owner and group, or nothing is changed."""
+    _check_name(name)
+    old = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISREG(old.st_mode):
+        raise NotRegular("not a regular file")
+    tmp = create_temp_at(dir_fd, data, old.st_mode & 0o777)
+    try:
+        new = os.stat(tmp, dir_fd=dir_fd, follow_symlinks=False)
+        if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+            os.chown(tmp, old.st_uid, old.st_gid, dir_fd=dir_fd, follow_symlinks=False)
+        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        unlink_at(dir_fd, tmp)
+        raise
+    os.fsync(dir_fd)
 
 
 def unlink_at(dir_fd: int, name: str) -> bool:

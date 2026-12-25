@@ -12,16 +12,25 @@ Click behavior:
 * **WSL2** — the toast's protocol launch opens the credential-free diff URL
   in the Windows default browser. It shows the diff when that browser holds
   a live review session; otherwise it says to run ``boxa review open``. The
-  notification of a waiting Git command (issue 18) carries a single-use
-  launch link instead, so its click always opens the page.
+  notifications of a waiting Git command (issue 18) and of a dangerous rebase
+  state (issue 20) carry a single-use launch link instead, so their click
+  always opens the page.
 * **Linux** — the default action runs ``boxa review open <id>`` on the host,
-  which authorizes a fresh session and opens the diff.
+  which authorizes a fresh session and opens the page. When it cannot, a
+  second notification says why.
 * **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
   cannot be clicked, the body names ``boxa review open``.
 
-:meth:`Platform.warn` is the danger notification (rebase state): the same
-backends with a warning icon (WSL2 toast, ``notify-send -u critical``), no
-click action and no review hint, because the review page cannot act on it.
+``danger`` adds a warning icon (WSL2 toast, ``notify-send -u critical``).
+:meth:`Platform.warn` is such a notification without a click, for when no
+review server runs that could show a page.
+
+**An old notification.** A link leads to one running server, so a notification
+must not outlive it. On WSL2 every toast has the id of what it announces as its
+tag: a new one with that tag takes the place of the old one, also silently
+(``quiet``), and :meth:`Platform.clear` removes it. Nothing removes the toasts
+of a server that was killed until the next one replaces them. On Linux nothing
+has to be removed: a click asks for the server that runs then.
 
 Values reach PowerShell through environment variables, never through string
 interpolation. Not verified in this repository: see
@@ -43,6 +52,7 @@ __all__ = ["Platform", "RealPlatform", "safe_review_url"]
 _URL_RE = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$")
 OPEN_HINT = "Or run on the host: boxa review open"
 _WSL_APP_ID = "Boxa.AllowFor"  # provisioned by ensure-allow-for-host-state.sh
+_WSL_GROUP = "boxa-review"
 _DANGER_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "danger.png")
 
 
@@ -53,17 +63,28 @@ def safe_review_url(url: str) -> bool:
 
 class Platform:
     def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
-               hint: str = OPEN_HINT) -> bool:
-        """``hint`` is the last line: how to do the same in a terminal."""
+               hint: str = OPEN_HINT, danger: bool = False, quiet: bool = False) -> bool:
+        """``hint`` is the last line: how to do the same in a terminal.
+        ``quiet`` replaces the notification with the same ``proposal_id``
+        without a new alert."""
         raise NotImplementedError
 
     def open_url(self, url: str) -> bool:
         raise NotImplementedError
 
-    def warn(self, title: str, body: str) -> bool:
-        """A danger notification: warning icon where the backend has one,
-        no click action and no review hint."""
+    def warn(self, title: str, body: str, tag: str = "", quiet: bool = False) -> bool:
+        """A danger notification without a click action: warning icon where
+        the backend has one."""
         raise NotImplementedError
+
+    def clear(self, tags: list) -> None:
+        """Remove the notifications with these ids, or all of them for an
+        empty list. A backend that cannot does nothing."""
+
+
+def _tag(proposal_id: Optional[str]) -> str:
+    """Windows before 1703 takes 16 characters."""
+    return (proposal_id or "summary")[:16]
 
 
 def _is_wsl() -> bool:
@@ -109,7 +130,23 @@ $xml = "$open<visual><binding template='ToastGeneric'><text>$title</text>$bodyXm
 $doc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]::new()
 $doc.LoadXml($xml)
 $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($doc)
+$toast.Tag = $env:BOXA_TOAST_TAG
+$toast.Group = $env:BOXA_TOAST_GROUP
+if ($env:BOXA_TOAST_QUIET) { $toast.SuppressPopup = $true }
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]::CreateToastNotifier($env:BOXA_TOAST_APPID).Show($toast)
+"""
+
+_CLEAR_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+$history = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]::History
+if ($env:BOXA_TOAST_TAGS) {
+    foreach ($tag in ($env:BOXA_TOAST_TAGS -split ' ')) {
+        $history.Remove($tag, $env:BOXA_TOAST_GROUP, $env:BOXA_TOAST_APPID)
+    }
+} else {
+    $history.RemoveGroup($env:BOXA_TOAST_GROUP, $env:BOXA_TOAST_APPID)
+}
 """
 
 _OPEN_PS = "Start-Process -FilePath $env:BOXA_REVIEW_URL"
@@ -152,7 +189,7 @@ class RealPlatform(Platform):
     def __init__(self, open_command: list) -> None:
         self.open_command = list(open_command)
 
-    def _ps(self, script: str, env_vars: dict) -> bool:
+    def _ps(self, script: str, env_vars: dict, timeout: float = 30) -> bool:
         exe = _powershell()
         if not exe:
             return False
@@ -164,46 +201,74 @@ class RealPlatform(Platform):
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
             proc = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=30, check=False)
+                                  stderr=subprocess.DEVNULL, timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired):
             return False
         return proc.returncode == 0
 
+    def _toast(self, title: str, body: str, url: str, tag: Optional[str], danger: bool,
+               quiet: bool) -> bool:
+        values = {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
+                  "BOXA_TOAST_BODY": body}
+        if url:
+            values["BOXA_TOAST_LAUNCH"] = url
+        if danger:
+            with open(_DANGER_ICON, "rb") as fh:
+                values["BOXA_TOAST_ICON"] = base64.b64encode(fh.read()).decode("ascii")
+        values.update(BOXA_TOAST_TAG=_tag(tag), BOXA_TOAST_GROUP=_WSL_GROUP)
+        if quiet:
+            values["BOXA_TOAST_QUIET"] = "1"
+        return self._ps(_TOAST_PS, values)
+
     def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
-               hint: str = OPEN_HINT) -> bool:
+               hint: str = OPEN_HINT, danger: bool = False, quiet: bool = False) -> bool:
         if not safe_review_url(url):
             return False
         if _is_wsl() and _powershell():
-            return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
-                                        "BOXA_TOAST_BODY": f"{body}\n{hint}",
-                                        "BOXA_TOAST_LAUNCH": url})
+            return self._toast(title, f"{body}\n{hint}", url, proposal_id, danger, quiet)
         if sys.platform == "darwin":
             if shutil.which("terminal-notifier"):
                 return _detach(["terminal-notifier", "-title", title, "-message",
-                                f"{body}\n{hint}", "-open", url])
+                                f"{body}\n{hint}", "-group", _tag(proposal_id), "-open", url])
+            if quiet:
+                return True
             if shutil.which("osascript"):
                 script = ("on run argv\ndisplay notification (item 2 of argv) with title "
                           "(item 1 of argv)\nend run")
                 return _detach(["osascript", "-e", script, title, f"{body} — {hint}"])
             return False
         if shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            open_argv = self.open_command + ([proposal_id] if proposal_id else [])
+            if quiet:
+                return True  # a click does not depend on the server that sent it
+            open_argv = self.open_command + (
+                [proposal_id] if re.fullmatch(r"[0-9a-f]{32}", proposal_id or "") else [])
             # The listener waits for the click detached; argv goes positionally,
             # so nothing is interpolated into the shell text.
-            listener = ('a=$(notify-send -t 0 -a boxa -A "default=Open review" "$1" "$2" '
-                        '2>/dev/null); shift 2; [ "$a" = default ] && exec "$@"')
-            return _detach(["sh", "-c", listener, "sh", title, f"{body}\n{hint}"] + open_argv)
+            listener = ('a=$(notify-send -t 0 -u "$3" -a boxa -A "default=Open review" "$1" "$2" '
+                        '2>/dev/null); shift 3; [ "$a" = default ] || exit 0; '
+                        'why=$("$@" 2>&1) || notify-send -a boxa "Boxa review: no page opened" '
+                        '"$why"')
+            return _detach(["sh", "-c", listener, "sh", title, f"{body}\n{hint}",
+                            "critical" if danger else "normal"] + open_argv)
         return False
 
-    def warn(self, title: str, body: str) -> bool:
+    def clear(self, tags: list) -> None:
         if _is_wsl() and _powershell():
-            with open(_DANGER_ICON, "rb") as fh:
-                icon = base64.b64encode(fh.read()).decode("ascii")
-            return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
-                                        "BOXA_TOAST_BODY": body, "BOXA_TOAST_ICON": icon})
+            self._ps(_CLEAR_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_GROUP": _WSL_GROUP,
+                                 "BOXA_TOAST_TAGS": " ".join(map(_tag, tags))}, timeout=10)
+        elif sys.platform == "darwin" and shutil.which("terminal-notifier"):
+            for tag in map(_tag, tags):
+                _detach(["terminal-notifier", "-remove", tag])
+
+    def warn(self, title: str, body: str, tag: str = "", quiet: bool = False) -> bool:
+        if _is_wsl() and _powershell():
+            return self._toast(title, body, "", tag, True, quiet)
+        if quiet and not (sys.platform == "darwin" and shutil.which("terminal-notifier")):
+            return True
         if sys.platform == "darwin":
             if shutil.which("terminal-notifier"):
-                return _detach(["terminal-notifier", "-title", title, "-message", body])
+                return _detach(["terminal-notifier", "-title", title, "-message", body,
+                                "-group", _tag(tag)])
             if shutil.which("osascript"):
                 script = ("on run argv\ndisplay notification (item 2 of argv) with title "
                           "(item 1 of argv)\nend run")

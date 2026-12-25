@@ -701,7 +701,7 @@ class RebaseState(Base):
         self.assertIn("abort the rebase", note["body"])
         self.assertIn("DANGER", note["title"])
         self.assertIn("cannot block", note["body"])
-        self.assertIn("git-layout check " + self.fx.project, note["body"])
+        self.assertIn("boxa review show " + svc.states.found()[0][0].id[:8], note["body"])
         self.assertTrue(any("DANGER: rebase state" in line for line in self.fx.log), self.fx.log)
         with open(self.todo, "a") as fh:
             fh.write("exec echo more\n")
