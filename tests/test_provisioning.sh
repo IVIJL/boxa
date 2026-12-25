@@ -113,6 +113,17 @@ esac
 EOF
 chmod +x "$tmp/scripts/ensure-git-guard.sh"
 
+cat > "$tmp/scripts/ensure-host-python.sh" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    probe) cat "$BOXA_DIR/_host_python_state" 2>/dev/null || printf 'ok\n' ;;
+    enable)
+        [ -f "$BOXA_DIR/_host_python_refused" ] && exit 1
+        printf 'ok\n' > "$BOXA_DIR/_host_python_state" ;;
+esac
+EOF
+chmod +x "$tmp/scripts/ensure-host-python.sh"
+
 # shellcheck source=../lib/provisioning.sh disable=SC1091
 source "$REPO_DIR/lib/provisioning.sh"
 
@@ -122,8 +133,8 @@ check "field id"       "allow-for-host-state" "$(boxa::provisioning_field "$entr
 check "field script"   "scripts/ensure-allow-for-host-state.sh" "$(boxa::provisioning_field "$entry" script)"
 check "field category" "A" "$(boxa::provisioning_field "$entry" category)"
 
-# --- Registry: 9 category-A + 8 category-B + 6 category-C steps ---------------
-check "registry size" "24" "${#BOXA_PROVISIONING_STEPS[@]}"
+# --- Registry: 9 category-A + 9 category-B + 6 category-C steps ---------------
+check "registry size" "25" "${#BOXA_PROVISIONING_STEPS[@]}"
 check "lab requires opt-in" "declined" "$(HOME="$tmp" boxa::provisioning_probe t3-lab)"
 check "web requires opt-in" "declined" "$(HOME="$tmp" XDG_STATE_HOME="$tmp/state" boxa::provisioning_probe t3-web)"
 mkdir -p "$tmp/state/boxa/t3"
@@ -144,6 +155,18 @@ check "run2 ok count"        "9" "${#BOXA_PROVISIONING_OK[@]}"
 # --- Id filter restricts the run to named steps ------------------------------
 boxa::run_provisioning repair-a boxa-skill >/dev/null
 check "filter ok" "boxa-skill" "${BOXA_PROVISIONING_OK[*]}"
+
+# --- Python of the host commands: a decline stays, a named step asks again ----
+printf 'declined\n' > "$tmp/_host_python_state"
+check "host-python declined" "declined" "$(boxa::provisioning_probe host-python)"
+touch "$tmp/_host_python_refused"
+boxa::run_provisioning fix host-python >/dev/null
+check "host-python refused again" "host-python" "${BOXA_PROVISIONING_FAILED[*]}"
+rm "$tmp/_host_python_refused"
+HOST_PYTHON=/the/old/one
+boxa::run_provisioning fix host-python >/dev/null
+check "host-python repaired" "host-python" "${BOXA_PROVISIONING_REPAIRED[*]}"
+check "later steps look for the new one" "" "$HOST_PYTHON"
 
 # --- Unknown mode is rejected ------------------------------------------------
 boxa::run_provisioning bogus >/dev/null 2>&1
@@ -316,7 +339,7 @@ check "doctor missing jq prints actionable remedy" \
 # Stub the MCP Python core so the mcp-onboarding probe is DETERMINISTIC,
 # independent of any ambient `mcp` package in site-packages: shouldOffer=true
 # (missing) until a marker file appears, then profileExists=true (ok). The
-# probe runs `python3 -m mcp.cli onboarding-status` with PYTHONPATH prefixed by
+# probe runs `host_python -m mcp.cli onboarding-status` with PYTHONPATH prefixed by
 # BOXA_DIR/scripts, so this stub shadows any real install; BOXA_DIR is
 # exported, so the subprocess sees the marker path.
 mkdir -p "$tmp/scripts/mcp"

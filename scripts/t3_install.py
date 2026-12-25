@@ -252,15 +252,13 @@ def install(argv):
         parser.error("--desktop and --browser require --lab with shortcuts")
     if args.desktop and t3.is_wsl():
         parser.error("WSL already creates a Windows desktop shortcut. Omit --desktop.")
-    if sys.version_info < (3, 9):  # noqa: UP036 - give older hosts an install hint
-        raise RuntimeError("Install Python 3.9 or newer.")
     if os.geteuid() == 0:
         raise RuntimeError("Run 'boxa t3 install' as your normal Boxa user without sudo.")
     missing = [exe for exe in ("curl", "tar", "docker") if not shutil.which(exe)]
     if missing:
         raise RuntimeError("Missing host commands: " + ", ".join(missing))
     if args.lab:
-        prepare = [sys.executable, "-I", t3.ROOT / "scripts/t3-host-lab/launch.py", "--prepare"]
+        prepare = [*t3.PYTHON, t3.ROOT / "scripts/t3-host-lab/launch.py", "--prepare"]
         if not args.no_shortcut:
             prepare.extend(["--browser", args.browser or "auto"])
         sp.run(prepare,check=True)
@@ -374,7 +372,7 @@ def uninstall():
             if marker.resolve()!=marker:
                 failures.append(option)
                 stopped = False
-            elif not attempt(option,sp.run,[sys.executable,"-I",t3.ROOT/"scripts/t3.py",option],
+            elif not attempt(option,sp.run,[*t3.PYTHON,t3.ROOT/"scripts/t3.py",option],
                              stdin=sp.DEVNULL,timeout=25,check=True):
                 stopped = False
     for is_lab in (False,True):

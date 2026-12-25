@@ -39,6 +39,8 @@ source "$BOXA_DIR/lib/host-platform.sh"
 source "$BOXA_DIR/lib/picker.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/allowlist.sh disable=SC1091
 source "$BOXA_DIR/lib/allowlist.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/host-python.sh disable=SC1091
+source "$BOXA_DIR/lib/host-python.sh"
 
 # --- Constants ---------------------------------------------------------------
 
@@ -311,6 +313,19 @@ _chown_agent_state() {
         || stat -c %U -- "$target" 2>/dev/null || true)"
     [ "$cur" = "$_AGENT_STATE_OWNER" ] && return 0
     sudo chown "${_AGENT_STATE_OWNER}:" "$target"
+}
+
+# Sets AGENT_PYTHON for the helpers that run as the agent OS user. boxa-agent
+# cannot read a Python in the developer's home, so when Boxa uses its own, the
+# helpers run with the root-owned copy next to them (issue 21).
+AGENT_PYTHON=""
+_agent_python() {
+    host_python::resolve || return 1
+    AGENT_PYTHON="$HOST_PYTHON"
+    if [ "$_AGENT_IS_DARWIN" = 0 ] && [ "$HOST_PYTHON" != "$HOST_PYTHON_SYSTEM" ]; then
+        AGENT_PYTHON="$AGENT_HELPERS_STAGE_DIR/python/bin/python3"
+    fi
+    [ -x "$AGENT_PYTHON" ]
 }
 
 # --- Logging -----------------------------------------------------------------
@@ -689,7 +704,7 @@ _pick_free_port() {
     local attempt=0 port skipped=0
     while [ "$attempt" -lt "$AGENT_PORT_PICK_ATTEMPTS" ]; do
         attempt=$((attempt + 1))
-        port="$(python3 - <<'PY'
+        port="$(host_python - <<'PY'
 import socket
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
@@ -732,7 +747,7 @@ _fit_chrome_window_to_work_area() {
     local cdp_port="$1" work_area="$2" bottom_margin="${AGENT_BROWSER_WSLG_WORKAREA_MARGIN:-24}"
     [ -n "$cdp_port" ] && [ -n "$work_area" ] || return 1
 
-    python3 - "$cdp_port" "$work_area" "$bottom_margin" <<'PY'
+    host_python - "$cdp_port" "$work_area" "$bottom_margin" <<'PY'
 import base64
 import http.client
 import json
@@ -3144,7 +3159,8 @@ _start_proxy() {
     local profile_dir="$1" proxy_port="$2" launch_log="${3:-/dev/null}"
     [ -n "$profile_dir" ] || return 1
     [ -n "$proxy_port" ] || return 1
-    [ -x "$AGENT_PROXY_BIN" ] || _die "agent-browser-proxy.py not executable at ${AGENT_PROXY_BIN}."
+    [ -r "$AGENT_PROXY_BIN" ] || _die "agent-browser-proxy.py not readable at ${AGENT_PROXY_BIN}."
+    _agent_python || _die "the copy of Boxa's Python for boxa-agent is missing. Run: boxa doctor"
     local proxy_log_live="${profile_dir}/proxy.log"
     local staged_allowlist="${profile_dir}/allowed-domains.conf"
     local staged_mode="${profile_dir}/active-mode"
@@ -3183,7 +3199,7 @@ _start_proxy() {
     # SESSIONS_DIR. We do not want a privileged redirect here.
     # shellcheck disable=SC2024,SC2016
     "${_AGENT_RUN[@]}" "${_DETACH_CMD[@]}" sh -c '
-        exec "$1" \
+        exec "$7" "$1" \
             --listen "127.0.0.1:$2" \
             --allowlist "$3" \
             --mode-file "$4" \
@@ -3191,7 +3207,7 @@ _start_proxy() {
             </dev/null \
             >"$6/proxy.stdout.log" \
             2>"$6/proxy.stderr.log"
-    ' agent-browser-proxy "$AGENT_PROXY_BIN" "$proxy_port" "$staged_allowlist" "$staged_mode" "$proxy_log_live" "$profile_dir" </dev/null >"$launch_log" 2>&1 &
+    ' agent-browser-proxy "$AGENT_PROXY_BIN" "$proxy_port" "$staged_allowlist" "$staged_mode" "$proxy_log_live" "$profile_dir" "$AGENT_PYTHON" </dev/null >"$launch_log" 2>&1 &
     disown 2>/dev/null || true
     # The proxy is launched in the broker's MAIN shell — exactly like the
     # Chrome and relay launches in cmd_full_start — and its PID is reconciled
@@ -4526,13 +4542,13 @@ _write_mode_file_pair() {
 }
 
 # Update active_network_window inside the session-state JSON. Uses
-# python3 (already a host dependency per mkcert / dns-install) so we
+# Python (the host's chosen one, lib/host-python.sh) so we
 # avoid a jq dependency the broker explicitly tolerates the absence of.
 # `state_file` is rewritten atomically via tmp + rename.
 _state_set_network_window() {
     local state_file="$1" mode="$2" started_at="${3:-}" expires_at="${4:-}" timer_pid="${5:-}" harvest_log="${6:-}"
     [ -f "$state_file" ] || return 1
-    python3 - "$state_file" "$mode" "$started_at" "$expires_at" "$timer_pid" "$harvest_log" <<'PY'
+    host_python - "$state_file" "$mode" "$started_at" "$expires_at" "$timer_pid" "$harvest_log" <<'PY'
 import json
 import os
 import sys
@@ -4569,7 +4585,7 @@ PY
 
 # Read the nested timer_pid from active_network_window. Returns empty
 # when the window is closed or jq is missing AND the python fallback
-# fails (defensive — python3 is a documented host dep). Errors are
+# fails (defensive). Errors are
 # silenced because every call site treats empty as "no timer to kill".
 _state_get_window_timer_pid() {
     local state_file="$1"
@@ -4578,7 +4594,7 @@ _state_get_window_timer_pid() {
         jq -r '.active_network_window.timer_pid // empty' "$state_file" 2>/dev/null
         return 0
     fi
-    python3 - "$state_file" <<'PY' 2>/dev/null || true
+    host_python - "$state_file" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -4754,6 +4770,7 @@ _start_window_timer() {
         || _die "Refusing to spawn timer with profile_dir outside managed parent."
 
     local mode_default_json
+    host_python::resolve || true
     _detach_cmd
     mode_default_json="$(_mode_file_json default)"
 
@@ -4800,7 +4817,7 @@ _start_window_timer() {
             # and reset-clock paths do not try to kill a dead timer
             # via its stale recorded pid.
             if [ -n "$7" ] && [ -f "$7" ]; then
-                python3 - "$7" <<"PYEOF" 2>/dev/null || true
+                "${11}" - "$7" <<"PYEOF" 2>/dev/null || true
 import json, os, sys
 state_path = sys.argv[1]
 try:
@@ -4884,7 +4901,7 @@ PYEOF
                 fi
             fi
         fi
-    ' agent-browser-window-timer "$seconds" "$mode_default_json" "$profile_dir" "$proxy_pid" "$proxy_marker" "$AGENT_PROXY_MODE_FILE" "$state_file" "$container" "$AGENT_PENDING_DIR" "$AGENT_DELIVER_BIN" \
+    ' agent-browser-window-timer "$seconds" "$mode_default_json" "$profile_dir" "$proxy_pid" "$proxy_marker" "$AGENT_PROXY_MODE_FILE" "$state_file" "$container" "$AGENT_PENDING_DIR" "$AGENT_DELIVER_BIN" "$HOST_PYTHON" \
         </dev/null \
         >/dev/null 2>&1 &
     local timer_pid=$!
@@ -5278,8 +5295,8 @@ _live_proxy_log_for() {
 # Read denied hosts from a JSONL proxy log, dedup by host. Live logs sit
 # under boxa-agent-owned profile dirs (0700) that the developer can't
 # traverse, so we shell out via sudo when the file isn't directly
-# readable. jq is preferred for the JSON parse; python3 is the fallback
-# (mirrors `_state_get`'s jq/python3 cascade).
+# readable. jq is preferred for the JSON parse; Python is the fallback
+# (mirrors `_state_get`'s jq/Python cascade).
 _denied_hosts_from_log() {
     local log_path="$1"
     [ -n "$log_path" ] || return 0
@@ -5295,9 +5312,9 @@ _denied_hosts_from_log() {
             | awk 'NF && !seen[$0]++'
     else
         # Heredoc-into-stdin would shadow the pipe, so pass the script
-        # via -c and let python3 inherit the piped stdin directly.
+        # via -c and let Python inherit the piped stdin directly.
         "${reader[@]}" 2>/dev/null \
-            | python3 -c '
+            | host_python -c '
 import json, sys
 seen = set()
 for line in sys.stdin:
@@ -5649,7 +5666,7 @@ cmd_allow_for() {
     if command -v jq >/dev/null 2>&1; then
         existing_started="$(jq -r '.active_network_window.started_at // empty' "$state_file" 2>/dev/null || true)"
     else
-        existing_started="$(python3 - "$state_file" <<'PY' 2>/dev/null || true
+        existing_started="$(host_python - "$state_file" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -5725,7 +5742,7 @@ cmd_allow_for_stop() {
     if command -v jq >/dev/null 2>&1; then
         existing_started="$(jq -r '.active_network_window.started_at // empty' "$state_file" 2>/dev/null || true)"
     else
-        existing_started="$(python3 - "$state_file" <<'PY' 2>/dev/null || true
+        existing_started="$(host_python - "$state_file" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -5898,7 +5915,7 @@ cmd_stop() {
     if command -v jq >/dev/null 2>&1; then
         window_started_at="$(jq -r '.active_network_window.started_at // empty' "$state_file" 2>/dev/null || true)"
     else
-        window_started_at="$(python3 - "$state_file" <<'PY' 2>/dev/null || true
+        window_started_at="$(host_python - "$state_file" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -6098,8 +6115,8 @@ PY
     # optional: a session that crashed before either log was written
     # still gets a summary noting that no logs were captured. Summary
     # failure is non-fatal; the broker's stop path keeps going so a
-    # malformed netlog or a missing python3 cannot block teardown.
-    if [ -f "$AGENT_SUMMARIZE_BIN" ]; then
+    # malformed netlog or a missing Python cannot block teardown.
+    if [ -f "$AGENT_SUMMARIZE_BIN" ] && _agent_python; then
         local summary_ts_suffix summary_path session_ended_at
         summary_ts_suffix=""
         if [ -n "$profile_dir" ] && [ "$profile_dir" != "null" ]; then
@@ -6110,7 +6127,7 @@ PY
         summary_path="${AGENT_NETLOG_ARCHIVE_DIR}/${container}-${summary_ts_suffix}.summary.md"
         if _is_managed_path "$summary_path" "$AGENT_NETLOG_ARCHIVE_DIR" "${container}-"; then
             session_ended_at="$(_iso_utc_now)"
-            local summary_cmd=("${_AGENT_RUN[@]}" python3 "$AGENT_SUMMARIZE_BIN"
+            local summary_cmd=("${_AGENT_RUN[@]}" "$AGENT_PYTHON" "$AGENT_SUMMARIZE_BIN"
                 "--output" "$summary_path"
                 "--session-start" "${session_created_at:-unknown}"
                 "--session-end" "$session_ended_at"
@@ -6144,7 +6161,7 @@ PY
             _warn "Refusing to write summary to suspicious path ${summary_path}."
         fi
     else
-        _warn "Summary generator missing at ${AGENT_SUMMARIZE_BIN}; skipping."
+        _warn "Summary generator or its Python missing (${AGENT_SUMMARIZE_BIN}); skipping."
     fi
 
     # Retention sweep after the new session's triple is fully in place.
@@ -6357,7 +6374,7 @@ _open_url_via_cdp() {
     if command -v jq >/dev/null 2>&1; then
         encoded="$(jq -rn --arg u "$url" '$u|@uri')"
     else
-        encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$url")"
+        encoded="$(host_python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$url")"
     fi
     curl -sS -X PUT \
         -H "Host: localhost" \
@@ -6371,13 +6388,13 @@ _open_url_via_cdp() {
 # the session, one per line. Auto-open reuses the first of these as the tab to
 # navigate to the project URL (via `_navigate_tab_via_cdp`), so Chrome is not
 # left with a leftover blank tab beside the project. The list fetch is HTTP +
-# python3 only (no jq hard-dep), mirroring `_open_url_via_cdp`.
+# Python only (no jq hard-dep), mirroring `_open_url_via_cdp`.
 _list_blank_tab_ids() {
     local cdp_port="$1"
     [ -n "$cdp_port" ] || return 0
     curl -sS -H "Host: localhost" --max-time 5 \
         "http://127.0.0.1:${cdp_port}/json/list" 2>/dev/null \
-        | python3 -c '
+        | host_python -c '
 import sys, json
 try:
     targets = json.load(sys.stdin)
@@ -6406,7 +6423,7 @@ _navigate_tab_via_cdp() {
     [ -n "$cdp_port" ]  || return 2
     [ -n "$target_id" ] || return 2
     [ -n "$url" ]       || return 2
-    python3 - "$cdp_port" "$target_id" "$url" <<'PY'
+    host_python - "$cdp_port" "$target_id" "$url" <<'PY'
 import base64
 import http.client
 import json
@@ -6662,7 +6679,7 @@ _insert_text_via_cdp() {
     # `3<&0` duplicates the incoming pipe onto fd 3 BEFORE the heredoc takes
     # stdin over for the program text — redirections apply left to right, so
     # the clipboard survives on fd 3 for the script to read.
-    python3 - "$cdp_port" 3<&0 <<'PY'
+    host_python - "$cdp_port" 3<&0 <<'PY'
 import base64
 import http.client
 import json
@@ -7019,7 +7036,7 @@ EOF
 
     # Network window (slice 05). Only printed when the state file
     # records an active window — silent otherwise to keep `status` short
-    # for the common no-window case. python3 is the canonical parser
+    # for the common no-window case. Python is the canonical parser
     # for the nested object; the jq path is a faster shortcut when
     # available.
     local window_block=""
@@ -7032,7 +7049,7 @@ EOF
             end
         ' "$state_file" 2>/dev/null || true)"
     else
-        window_block="$(python3 - "$state_file" <<'PY' 2>/dev/null || true
+        window_block="$(host_python - "$state_file" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -7056,6 +7073,9 @@ main() {
     local sub="${1:-}"
     [ -n "$sub" ] || { _usage >&2; exit 2; }
     shift
+    case "$sub" in
+        start|open|paste|allow-for) host_python::require "boxa agent-browser" || exit 1 ;;
+    esac
     case "$sub" in
         start)     cmd_start       "$@" ;;
         stop)      cmd_stop        "$@" ;;

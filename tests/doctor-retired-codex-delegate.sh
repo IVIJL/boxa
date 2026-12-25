@@ -50,7 +50,7 @@ extract_function() {
 extracted="$_TMPROOT/report_retired_codex_delegate_entries.sh"
 extract_function report_retired_codex_delegate_entries "$extracted"
 assert_contains "doctor step is extractable from docker-run.sh" \
-    "python3 -m mcp.cli retired-codex-delegate-text" "$(< "$extracted")"
+    "host_python -m mcp.cli retired-codex-delegate-text" "$(< "$extracted")"
 # Static guard: the step is actually wired into the `boxa doctor` mode block
 # (between its MODE guard and its healthy exit), not just defined.
 doctor_block="$(awk '
@@ -62,6 +62,8 @@ assert_contains "boxa doctor runs the check-only step" \
     "report_retired_codex_delegate_entries" "$doctor_block"
 # shellcheck source=/dev/null
 source "$extracted"
+# shellcheck source=../lib/host-python.sh disable=SC1091
+source "$BOXA_DIR/lib/host-python.sh"
 
 export HOME="$_TMPROOT/home"
 export XDG_CONFIG_HOME="$HOME/.config"
@@ -99,10 +101,12 @@ print(",".join(e["name"] for e in catalog.entries_sorted(catalog.load_catalog())
 ')"
 assert_eq "doctor leaves the catalog entry in place" "my-codex" "$names"
 
-# A host without python3 must not fail the doctor run: the step is
+# A host without a fitting Python must not fail the doctor run: the step is
 # best-effort, so an unreachable interpreter yields no output and no error.
-assert_eq "doctor step degrades silently without python3" "" \
-    "$(PATH=/nonexistent report_retired_codex_delegate_entries 2>/dev/null)"
+# shellcheck disable=SC2034 # read by lib/host-python.sh
+HOST_PYTHON="" HOST_PYTHON_SYSTEM=/nonexistent
+assert_eq "doctor step degrades silently without Python" "" \
+    "$(report_retired_codex_delegate_entries 2>/dev/null)"
 
 echo ""
 if [ "$fail_count" -eq 0 ]; then

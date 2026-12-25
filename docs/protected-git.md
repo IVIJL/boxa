@@ -637,10 +637,14 @@ Otherwise the click could end in "run `boxa review open` in a terminal".
 the policy, the Project registry, the review inbox and state, and the Boxa
 scripts that start the review server) are root-owned files in `/usr/local/bin/git` and
 `/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` (through
-`/usr/bin/env -S`, see below) and `/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
-of the user. That Python has to be 3.9 or newer. The installation asks it, not
+`/usr/bin/env -S`, see below) and Python with `-I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
+of the user. That Python is `/usr/bin/python3` when it is 3.9 or newer. The installation asks it, not
 the first `python3` in `PATH`, and names its path, its version and what it lacks
-when it does not fit; `boxa doctor` does the same later. `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and
+when it does not fit. It then offers a copy of [Boxa's own Python](host-python.md)
+in `/usr/local/lib/boxa-git-guard/python/`, in the same `sudo`: root checks the
+SHA-256 of the archive after you cannot change it any more. Every file of that
+copy belongs to root, and `boxa doctor` checks it. A Python in your home, also
+one from `uv`, never runs the guard. `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and
 `BOXA_REVIEW_*` and `XDG_*` of the caller do not influence it; they reach the
 real Git only. One exception decides nothing: a review server that the guard
 starts gets `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`,

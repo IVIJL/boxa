@@ -82,6 +82,12 @@ or **3)** none (pure bash). The choice is saved to
 `~/.config/boxa/dotfiles.conf` and applied on every container start. A
 non-interactive install (`--yes` / piped) takes the default without prompting.
 
+**Python and Windows.** Some host commands need Python 3.11+. Without a fitting
+one the installer offers Boxa's own, installs no system package and leaves
+`PATH` alone; `--yes` accepts it. On WSL2 Boxa needs neither Python nor Git
+installed in Windows and never asks for them; VS Code needs its WSL extension
+instead. See [docs/host-python.md](docs/host-python.md).
+
 ## How it works
 
 Each project gets its own container (`boxa-<project>`), Docker volume, and shell
@@ -124,6 +130,7 @@ Per-feature guides:
 - [Jobs](docs/jobs.md) — `boxa-job` inside a Container: external Codex CLI runs and commands that must outlive a shell or agent session; states, keys, concurrency ack, retention.
 - [Networking & port routing](docs/networking.md) — local `.test` DNS, sslip.io fallback, HTTPS via mkcert, cross-boxa `connect`.
 - [SSH](docs/ssh.md) — opt-in SSH gate, Key picker, Boxa SSH config, WSL2 keychain.
+- [Python on the host](docs/host-python.md) — which Python the host commands use, Boxa's own build, Windows.
 - [Docker-in-Docker](docs/docker-in-docker.md) — rootless DinD, persistence, graceful shutdown.
 - [Memory limits](docs/memory.md) — per-project Memory limit and swap semantics, `resources.conf`, OOM archive, `boxa mem`, troubleshooting.
 - [Keep-awake](docs/keep-awake.md) — elective host daemon, autostart, lease API, and agent-hook example.

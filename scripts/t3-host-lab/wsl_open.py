@@ -1,4 +1,3 @@
-#!/usr/bin/python3 -I
 """Narrow Windows launchers for the local T3 server's Open in editor menu."""
 import base64
 import hashlib
@@ -51,10 +50,15 @@ def discover():
     return {name: (str(program), distro) for name, program in apps.items()}
 
 
+def shebang():
+    """First line of an adapter that Linux starts as a program."""
+    return b"#!" + os.fsencode(sys.executable) + b" -I\n"
+
+
 def install(folder):
     """Pin paths when starting the server. No imports from a checkout on click."""
     apps = discover()
-    source = Path(__file__).read_bytes()
+    source = shebang() + Path(__file__).read_bytes()
     for name in NAMES:
         launcher = folder/name
         if name not in apps:

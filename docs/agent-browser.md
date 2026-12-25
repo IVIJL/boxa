@@ -139,7 +139,8 @@ Setup checklist:
    ```
 2. Run `bash install.sh` (or `boxa update` if upgrading) — this creates the
    `boxa-agent` OS user + group, adds you to that group, and stages the Python
-   helpers under `/usr/local/lib/boxa/agent-browser/`.
+   helpers under `/usr/local/lib/boxa/agent-browser/`, with a copy of Python
+   when Boxa uses [its own](host-python.md).
 3. **Re-login (or `newgrp boxa-agent`)** so the group membership applies in your
    current shell. Without this, you cannot read `summary.md` / netlog / proxy
    log artefacts at `/var/log/boxa/agent-browser/` (mode `0640`, group-readable

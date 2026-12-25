@@ -1,4 +1,3 @@
-#!/usr/bin/python3 -I
 """The one WSL PowerShell invocation used by T3 0.1.16, never a general shell."""
 import os
 import sys

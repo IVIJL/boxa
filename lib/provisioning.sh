@@ -41,6 +41,9 @@
 [ -n "${_BOXA_PROVISIONING_SH:-}" ] && return 0
 _BOXA_PROVISIONING_SH=1
 
+# shellcheck source=lib/host-python.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/host-python.sh"
+
 # --- Registry ----------------------------------------------------------------
 # Ordered list of provisioning steps. Each entry is `id|script|category`,
 # where `script` is a path relative to the boxa repo root. Order is
@@ -50,6 +53,7 @@ _BOXA_PROVISIONING_SH=1
 # array is read by sourcing scripts.
 # shellcheck disable=SC2034
 BOXA_PROVISIONING_STEPS=(
+    "host-python|scripts/ensure-host-python.sh|B"
     "mkcert|scripts/ensure-mkcert.sh|A"
     "allow-for-host-state|scripts/ensure-allow-for-host-state.sh|A"
     "agent-browser-helpers|scripts/ensure-agent-browser-helpers.sh|A"
@@ -106,7 +110,7 @@ boxa::provisioning_probe() {
             local web="${XDG_STATE_HOME:-$HOME/.local/state}/boxa/t3"
             if [ ! -f "$web/web-installed" ] && [ ! -f "$web/web.key" ]; then
                 printf 'declined'
-            elif python3 -IB "$BOXA_DIR/scripts/t3_install.py" --check-web >/dev/null 2>&1; then
+            elif host_python -IB "$BOXA_DIR/scripts/t3_install.py" --check-web >/dev/null 2>&1; then
                 printf 'ok'
             else
                 printf 'missing'
@@ -117,7 +121,7 @@ boxa::provisioning_probe() {
             local lab="$HOME/.local/state/boxa/t3-host-lab"
             if [ ! -f "$lab/preferences.json" ]; then
                 printf 'declined'
-            elif python3 -IB "$BOXA_DIR/scripts/t3-host-lab/launch.py" --check-install >/dev/null 2>&1; then
+            elif host_python -IB "$BOXA_DIR/scripts/t3-host-lab/launch.py" --check-install >/dev/null 2>&1; then
                 printf 'ok'
             else
                 printf 'missing'
@@ -160,11 +164,11 @@ boxa::provisioning_probe() {
             # shared with ensure-mcp-onboarding.sh). profileExists -> ok;
             # seen/dismissed -> declined; otherwise (shouldOffer) -> missing.
             local status_json should_offer profile_exists
-            if ! command -v python3 >/dev/null 2>&1; then
+            if ! host_python::resolve; then
                 printf 'missing'; return 0
             fi
             status_json="$(PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-                python3 -m mcp.cli onboarding-status 2>/dev/null || true)"
+                host_python -m mcp.cli onboarding-status 2>/dev/null || true)"
             if [ -z "$status_json" ]; then printf 'missing'; return 0; fi
             should_offer="$(_boxa::json_bool "$status_json" shouldOffer)"
             profile_exists="$(_boxa::json_bool "$status_json" profileExists)"
@@ -198,6 +202,15 @@ boxa::provisioning_probe() {
                 printf 'missing'
             else
                 "$ssh_gate_script" probe
+            fi
+            ;;
+        host-python)
+            # Declined: the owner refused the build that this version brings.
+            local host_python_script="$BOXA_DIR/scripts/ensure-host-python.sh"
+            if [ ! -x "$host_python_script" ]; then
+                printf 'missing'
+            else
+                "$host_python_script" probe
             fi
             ;;
         git-guard)
@@ -238,10 +251,12 @@ boxa::repair_elective() {
     local id="$1"
     case "$id" in
         t3-web)
-            python3 -I "$BOXA_DIR/scripts/t3.py" install --no-shortcut
+            host_python::require T3 || return 1
+            host_python -I "$BOXA_DIR/scripts/t3.py" install --no-shortcut
             ;;
         t3-lab)
-            python3 -I "$BOXA_DIR/scripts/t3.py" install --lab --no-shortcut
+            host_python::require T3 || return 1
+            host_python -I "$BOXA_DIR/scripts/t3.py" install --lab --no-shortcut
             ;;
         https)
             if declare -F _boxa::run_https_upgrade >/dev/null 2>&1; then
@@ -256,9 +271,9 @@ boxa::repair_elective() {
             # the one-time seen marker first, then run the offer. A no-op when
             # nothing was dismissed (a missing onboarding has no marker), and
             # profile_exists() still suppresses an offer over a real profile.
-            if command -v python3 >/dev/null 2>&1; then
+            if host_python::resolve; then
                 PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-                    python3 -m mcp.cli onboarding-rearm >/dev/null 2>&1 || true
+                    host_python -m mcp.cli onboarding-rearm >/dev/null 2>&1 || true
             fi
             "$BOXA_DIR/scripts/ensure-mcp-onboarding.sh"
             ;;
@@ -270,6 +285,12 @@ boxa::repair_elective() {
             ;;
         ssh-gate)
             "$BOXA_DIR/scripts/ensure-ssh-gate.sh" enable
+            ;;
+        host-python)
+            # Says what is downloaded and asks. The steps after this one in the
+            # same run already use the result.
+            "$BOXA_DIR/scripts/ensure-host-python.sh" enable || return 1
+            HOST_PYTHON=""
             ;;
         git-guard)
             # Shows what it installs and asks before the one sudo.

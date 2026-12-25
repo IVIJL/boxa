@@ -45,6 +45,10 @@ BOXA_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 # PYTHONPATH lets `python3 -m mcp.cli` resolve `import mcp`.
 MCP_PY_DIR="$BOXA_DIR/scripts"
 
+# The host's chosen Python, never the first python3 in PATH.
+# shellcheck source-path=SCRIPTDIR source=../lib/host-python.sh disable=SC1091
+. "$BOXA_DIR/lib/host-python.sh"
+
 # Naming helpers (boxa::sanitize) — used to match a bare `--project <name>`
 # token against Claude's absolute-path record keys via ADR 0005 sanitized
 # basenames. Sourced read-only; defines no globals we mutate here.
@@ -252,7 +256,7 @@ EOF
 # Run the Python core with scripts/ on PYTHONPATH. All JSON serialization of
 # the candidate model lives there (single source of truth).
 _run_py() {
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m mcp.cli "$@"
+    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" host_python -m mcp.cli "$@"
 }
 
 # --- Project-key resolution --------------------------------------------------
@@ -2691,6 +2695,7 @@ main() {
             exit 0
             ;;
     esac
+    host_python::require "boxa mcp" || exit 1
     shift
     case "$sub" in
         catalog) cmd_catalog "$@" ;;

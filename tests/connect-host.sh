@@ -64,10 +64,6 @@ command() {
         && [ "${1:-}" = -v ] && [ "${2:-}" = socat ]; then
         return 1
     fi
-    if [ "$BOXA_CONNECT_TEST_MISSING_PYTHON" = true ] \
-        && [ "${1:-}" = -v ] && [ "${2:-}" = python3 ]; then
-        return 1
-    fi
     if [ "$BOXA_CONNECT_TEST_MISSING_IP" = true ] \
         && [ "${1:-}" = -v ] && [ "${2:-}" = ip ]; then
         return 1
@@ -79,6 +75,9 @@ command() {
     builtin command "$@"
 }
 export -f command
+
+host_python::resolve() { [ "$BOXA_CONNECT_TEST_MISSING_PYTHON" != true ]; }
+host_python() { python3 "$@"; }
 
 ip() {
     local address
@@ -510,7 +509,7 @@ else
 fi
 assert_eq "undecidable ownership fails instead of guessing" failure "$ownership_unknown_status"
 assert_contains "undecidable ownership suggests optional python" \
-    "Install python3" "$ownership_unknown_output"
+    "boxa doctor --fix host-python" "$ownership_unknown_output"
 BOXA_CONNECT_TEST_MISSING_PYTHON=false
 BOXA_CONNECT_TEST_MISSING_IP=false
 BOXA_CONNECT_TEST_INTERFACE_IPS="127.0.0.1"

@@ -1,6 +1,6 @@
 # 21 — Check the host Python once, and bring Boxa's own when it does not fit
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
@@ -42,18 +42,18 @@ guard, installed with the same confirmation.
 
 ## Acceptance criteria
 
-- [ ] The guard installer checks the interpreter the guard will run with. A `python3` in `PATH` that is old, broken or lacks a function changes nothing about the result.
-- [ ] A refusal names the interpreter's path, its version, what is missing and what to do.
-- [ ] The guard runs on Python 3.9 without `os.pidfd_open`. When the guard is killed, the Containers still stay paused until its Git ends; the test cases for that pass unchanged.
-- [ ] `install.sh` and `boxa update` check Python, and `boxa doctor` reports which one Boxa uses. The minimum version is written in one place and tested against the host scripts.
-- [ ] Without a fitting Python the installer offers Boxa's own and says what is downloaded, from where, how big it is and where it goes. With `--yes` the behaviour is decided and documented.
-- [ ] A download with a wrong checksum is not unpacked and not used. An interrupted install leaves no half-installed Python in use.
-- [ ] Nothing is written into the system Python or a `uv` Python, no system package is installed, and `python3` in the user's shell stays the same one.
-- [ ] No host script of Boxa calls another Python than the chosen one.
-- [ ] The guard refuses an interpreter that is not owned by root all the way up, with either Python.
-- [ ] Uninstall removes Boxa's own Python, both copies. Removing the guard removes the guard's copy.
-- [ ] On WSL2 Boxa needs neither Python nor Git installed in Windows, and the installer never offers or asks for them. The documentation says so, and that VS Code needs its WSL extension instead.
-- [ ] Run on Ubuntu with an old `uv` Python first in `PATH`, on a system without `python3`, and on a clean Omarchy.
+- [x] The guard installer checks the interpreter the guard will run with. A `python3` in `PATH` that is old, broken or lacks a function changes nothing about the result.
+- [x] A refusal names the interpreter's path, its version, what is missing and what to do.
+- [x] The guard runs on Python 3.9 without `os.pidfd_open`. When the guard is killed, the Containers still stay paused until its Git ends; the test cases for that pass unchanged.
+- [x] `install.sh` and `boxa update` check Python, and `boxa doctor` reports which one Boxa uses. The minimum version is written in one place and tested against the host scripts.
+- [x] Without a fitting Python the installer offers Boxa's own and says what is downloaded, from where, how big it is and where it goes. With `--yes` the behaviour is decided and documented.
+- [x] A download with a wrong checksum is not unpacked and not used. An interrupted install leaves no half-installed Python in use.
+- [x] Nothing is written into the system Python or a `uv` Python, no system package is installed, and `python3` in the user's shell stays the same one.
+- [x] No host script of Boxa calls another Python than the chosen one.
+- [x] The guard refuses an interpreter that is not owned by root all the way up, with either Python.
+- [x] Uninstall removes Boxa's own Python, both copies. Removing the guard removes the guard's copy.
+- [x] On WSL2 Boxa needs neither Python nor Git installed in Windows, and the installer never offers or asks for them. The documentation says so, and that VS Code needs its WSL extension instead.
+- [ ] Run on Ubuntu with an old `uv` Python first in `PATH`, on a system without `python3`, and on a clean Omarchy. Guide: `.scratch/tmp/handoffs/host-test-21.md`.
 
 ## Blocked by
 
@@ -83,3 +83,16 @@ The open questions above have no answer from the owner. The host agent proposes 
 - The fixed Python version and its checksums live in one file of the repo. A security update is an ordinary Boxa release, and `boxa update` offers the new build.
 - The guard's own check and the removal of `os.pidfd_open` come first, as a separate commit.
 - `--yes` may install Boxa's own Python for the user. It never installs anything as root for the guard.
+
+**2026-12-25, implementation:** Two commits. The first has the guard's check and Python 3.9 (`bfe02ed`), the second everything else. Design in [ADR 0041](../../../docs/adr/0041-one-python-for-the-host-commands.md) (proposed), user text in `docs/host-python.md`. The four defaults above were used as the host agent's defaults, not as the owner's confirmation.
+
+- **Built:** `lib/host-python.sh` chooses, `lib/host-python.conf` has the minimum versions, the pinned build (CPython 3.13.18+20261215) and four checksums, `scripts/ensure-host-python.sh` is the elective step `host-python` for `install.sh`, `boxa update`, `boxa doctor` and uninstall. The guard's copy is part of `guardhost.py`.
+- **"The system Python"** is `/usr/bin/python3`, never `PATH`. On macOS it counts only when `xcode-select -p` names tools with a `python3`; Boxa does not start the stub. macOS is played by a test with a stand-in `uname`; no Mac was used.
+- **Minimum:** 3.11 for the host commands: `tomllib` in the MCP code, whose suites fail to import on 3.9.25 and 3.10.21 and pass on 3.11.16 and 3.13.5. 3.9 for the guard: its 60 tests pass with the guard on 3.9.25 and on a 3.12.11 without `os.pidfd_open`.
+- **`--yes`** installs Boxa's own Python in the home and nothing for the guard. Without a terminal and without `--yes` nothing is installed.
+- **Inventory of literal `python3`:** host scripts have none left except the constants in `lib/host-python.sh`, `git-guard.sh` and `guard.py`. Run in the Container with the image's Python: `job.sh`, `jobs/`, `hooks/`, `mcp-broker.sh`, `mcp-run.sh`, `stage-mcp-secrets.sh`, `setup-claude.sh`, `git-protection.sh`, `review-submit.sh`, `ensure-glab-config.sh`, and `docker exec` calls in `t3_updates.py` and the T3 Lab. The Lab's own scripts start each other with `sys.executable`. A test compares every host file with that list.
+- **Deviation:** there is a third copy. Agent-browser's helpers run as `boxa-agent`, who cannot read a private home, so on Linux they get a root-owned copy, only while Boxa uses its own Python. Uninstall removes all three.
+- **Proven in disposable containers without a network, with a small stand-in archive:** consent on a real terminal, one `sudo`, owners and modes of every file, an archive swapped after the question, a damaged copy, a raised pin, uninstall, `boxa doctor`, `install.sh`'s step alone, the block of `boxa update` alone. **By hand with the real download** in one container without any `python3` and with another `python3` first in `PATH`: Boxa's own in 3.5 s, then the guard with its copy (it asked before a planted rebase program), the copy for `boxa-agent` with a private home, and removal.
+- **Cost:** the choice adds 8 ms to a host command with the system Python and 13 ms with Boxa's own. The archive stays with the build, so about 130 MB on disk.
+- **Found, not changed:** a signal that reaches a waiting guarded command between `os.close(fd)` and `fd = nxt` in `fsops.open_dir_nofollow` is lost: the cleanup closes the descriptor twice and its `OSError` hides the interruption. The command waits on and runs nothing. It is older than this issue and made `test_a_killed_or_interrupted_command` fail 3 times in repeated runs, all with the guard on 3.9; 17 runs on 3.13 passed, but the cause does not depend on the version.
+- **Not exercised:** a real Mac, ARM64, a whole `install.sh` and `boxa update`, a real `sudo` password, Omarchy.

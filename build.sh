@@ -52,6 +52,8 @@ done
 BOXA_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/brand.sh
 source "$BOXA_DIR/lib/brand.sh"
+# shellcheck source=lib/host-python.sh
+source "$BOXA_DIR/lib/host-python.sh"
 
 IMAGE="$BRAND_IMAGE"
 
@@ -133,8 +135,10 @@ if [ "$UNINSTALL" = true ]; then
     # T3 is optional. A stale PID or unavailable desktop must not prevent
     # the remaining uninstall steps. Clean launchers before removing Boxa.
     t3_stopped=false
-    if [ -f "$SCRIPT_PARENT/scripts/t3_install.py" ]; then
-        if python3 -I "$SCRIPT_PARENT/scripts/t3_install.py" --uninstall; then
+    if ! host_python::resolve; then
+        [ ! -d "$HOME/.local/state/boxa/t3" ] || host_python::require "the T3 cleanup" || true
+    elif [ -f "$SCRIPT_PARENT/scripts/t3_install.py" ]; then
+        if host_python -I "$SCRIPT_PARENT/scripts/t3_install.py" --uninstall; then
             t3_stopped=true
         else
             echo "Warning: incomplete T3 cleanup. Check the messages above." >&2
@@ -194,7 +198,7 @@ if [ "$UNINSTALL" = true ]; then
     if [ "$t3_stopped" = true ]; then
         if remaining=$(docker ps -a --format '{{.Names}}' 2>/dev/null) &&
                 ! grep -Eq "$BOXA_CONTAINER_PATTERN" <<< "$remaining"; then
-            python3 -I "$SCRIPT_PARENT/scripts/t3_install.py" --clean-cache ||
+            host_python -I "$SCRIPT_PARENT/scripts/t3_install.py" --clean-cache ||
                 echo "Warning: incomplete T3 cache cleanup." >&2
         else
             echo "Warning: keeping T3 cache. Container removal was not confirmed." >&2
@@ -225,6 +229,13 @@ if [ "$UNINSTALL" = true ]; then
     if [ -L "/usr/local/bin/boxa" ]; then
         echo "Removing /usr/local/bin/boxa symlink..."
         sudo rm -f /usr/local/bin/boxa
+    fi
+
+    # Boxa's own Python and its copy for Agent-browser. Nothing above needs it
+    # any more. `boxa uninstall` removed the Git guard, and its copy, before.
+    if [ -x "$SCRIPT_PARENT/scripts/ensure-host-python.sh" ]; then
+        "$SCRIPT_PARENT/scripts/ensure-host-python.sh" remove ||
+            echo "Warning: Boxa's own Python was not removed completely." >&2
     fi
 
     # Remove install directory (if installed via install.sh)

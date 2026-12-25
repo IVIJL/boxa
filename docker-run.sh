@@ -141,7 +141,8 @@ show_command_help() {
 
     case "$command" in
         t3)
-            python3 -I "$BOXA_DIR/scripts/t3.py" --help
+            host_python::require T3 || exit 1
+            host_python -I "$BOXA_DIR/scripts/t3.py" --help
             exit 0
             ;;
         agent-browser)
@@ -557,6 +558,9 @@ source "$BOXA_DIR/lib/cert.sh"
 source "$BOXA_DIR/lib/host-platform.sh"
 # shellcheck source=lib/keep-awake-probe.sh
 source "$BOXA_DIR/lib/keep-awake-probe.sh"
+# The one Python of the host commands; found when a command first needs it.
+# shellcheck source=lib/host-python.sh
+source "$BOXA_DIR/lib/host-python.sh"
 # Protection mounts of a Project's Container (ADR 0040, issue 13). Inert
 # without a host review policy file.
 # shellcheck source=lib/protection.sh
@@ -2006,8 +2010,8 @@ terminate_connection_process_group() {
 host_connection_ip_is_host_owned() {
     local host_ip="$1" platform interfaces
 
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$host_ip" <<'PY'
+    if host_python::resolve; then
+        host_python - "$host_ip" <<'PY'
 import socket
 import sys
 
@@ -2051,7 +2055,7 @@ PY
             ;;
     esac
 
-    echo "Could not determine whether Host connection address ${host_ip} is host-owned: python3 is unavailable and the ${platform:-unknown-platform} interface probe could not run. Install python3 and retry." >&2
+    echo "Could not determine whether Host connection address ${host_ip} is host-owned: there is no Python for it and the ${platform:-unknown-platform} interface probe could not run. Run 'boxa doctor --fix host-python' and retry." >&2
     return 2
 }
 
@@ -2162,9 +2166,9 @@ host_connection_repair_command() {
 # lives in the unit-tested Python core (`mcp.catalog`), which prints nothing on
 # a clean catalog so doctor stays silent on a host that never had the entry.
 report_retired_codex_delegate_entries() {
-    command -v python3 >/dev/null 2>&1 || return 0
+    host_python::resolve || return 0
     PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m mcp.cli retired-codex-delegate-text 2>/dev/null || true
+        host_python -m mcp.cli retired-codex-delegate-text 2>/dev/null || true
 }
 
 report_broken_host_connections() {
@@ -3418,8 +3422,13 @@ _boxa::remove_recorded_project_path() {
 reevaluate_pending_mcp() {
     local project_path="$1"
     [ -n "$project_path" ] || return 0
+    if ! host_python::resolve; then
+        # Nothing can be pending on a host where MCP was never used.
+        [ ! -d "$HOME/.config/boxa/mcp" ] || host_python::require "the MCP check at Container start" || true
+        return 0
+    fi
     if ! PYTHONPATH="$BOXA_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -m mcp.cli reevaluate-pending --project "$project_path"; then
+        host_python -m mcp.cli reevaluate-pending --project "$project_path"; then
         echo "boxa: WARNING: pending MCP activations could not be re-evaluated; they remain excluded from new sessions." >&2
     fi
 }
@@ -3936,7 +3945,8 @@ fi
 # attach/restart path; every other running user Container is checked here.
 if [ "${1:-}" = t3 ]; then
     shift
-    exec python3 -I "$BOXA_DIR/scripts/t3.py" "$@"
+    host_python::require T3 || exit 1
+    host_python::exec -I "$BOXA_DIR/scripts/t3.py" "$@"
 fi
 # Host review of Protected changes (ADR 0040, issue 03). Host-only and inert:
 # nothing is created until the user runs one of its commands, and no
@@ -5061,6 +5071,12 @@ if [ "$MODE" = "update" ]; then
     # / update / `boxa doctor` from drifting (the bug ADR 0017 fixes).
     # shellcheck source=lib/provisioning.sh
     source "$BOXA_DIR/lib/provisioning.sh"
+    # First, because the steps below use it: Python for the host commands.
+    # Asks once per build; an update of Boxa that brings a newer one asks again.
+    if [ -x "$BOXA_DIR/scripts/ensure-host-python.sh" ]; then
+        "$BOXA_DIR/scripts/ensure-host-python.sh" offer || true
+        HOST_PYTHON=""
+    fi
     boxa::run_provisioning repair-a || true
     if [ "$(boxa::provisioning_probe t3-lab)" = missing ]; then
         echo "Boxa T3 Lab needs a refresh. Run boxa doctor --fix t3-lab."
@@ -5369,6 +5385,10 @@ if [ "$MODE" = "doctor" ]; then
                 | grep -E '^(Relay target:|Windows firewall rule:|Diagnosis:)' || true
         elif printf '%s\n' "${BOXA_PROVISIONING_MISSING[@]}" | grep -qx keep-awake; then
             "$BOXA_DIR/scripts/ensure-keep-awake.sh" doctor 2>/dev/null || true
+        fi
+        # Which Python the host commands use (issue 21); always one line.
+        if [ -x "$BOXA_DIR/scripts/ensure-host-python.sh" ]; then
+            "$BOXA_DIR/scripts/ensure-host-python.sh" doctor || true
         fi
         # What keeps plain `git` from being guarded (ADR 0040, issue 17);
         # silent while no Project is protected and nothing is installed.

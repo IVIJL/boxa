@@ -93,9 +93,11 @@ What this script does:
   2. Configures SSH agent via keychain (no key scanning)
   3. Adds AddKeysToAgent to ~/.ssh/config
   4. Clones boxa to ~/.local/share/boxa
-  5. Installs mkcert and sets up the .test host resolver + mkcert CA (sudo / Touch ID)
-  6. Checks Docker availability (never installs automatically)
-  7. Installs 'boxa' command to /usr/local/bin
+  5. Checks Python; without a fitting one offers Boxa's own (no system package,
+     PATH unchanged; --yes accepts it)
+  6. Installs mkcert and sets up the .test host resolver + mkcert CA (sudo / Touch ID)
+  7. Checks Docker availability (never installs automatically)
+  8. Installs 'boxa' command to /usr/local/bin
 
 This script NEVER accesses or scans your private SSH keys.
 EOF
@@ -445,6 +447,42 @@ install_xhost() {
     msg "Installing xhost ($pkg)..."
     pkg_install "$pkg"
     INSTALLED+=("xhost ($pkg)")
+}
+
+# --- Python of the host commands (ADR 0041) ----------------------------------
+# The review, the Git guard, MCP, T3 and Agent-browser run Python on the host.
+# Delegates to scripts/ensure-host-python.sh, the step `boxa update` and
+# `boxa doctor --fix host-python` use too: a fitting system Python is used as
+# it is, otherwise Boxa offers its own build in ~/.local/lib/boxa/python.
+# Never installs a system package. `--yes` takes the offer: it installs for
+# this user only. Declining is fine, those features then stay off.
+
+setup_host_python() {
+    info "Checking Python for the host commands..."
+
+    local hook="$BOXA_DIR/scripts/ensure-host-python.sh"
+    if [ ! -x "$hook" ]; then
+        warn "scripts/ensure-host-python.sh missing or non-executable; skipping."
+        SKIPPED+=("Python check (script missing)")
+        return
+    fi
+
+    local before
+    before="$("$hook" probe)"
+    if $AUTO_YES; then
+        "$hook" offer --yes || true
+    else
+        "$hook" offer || true
+    fi
+    case "$before/$("$hook" probe)" in
+        ok/ok)      SKIPPED+=("$("$hook" doctor)") ;;
+        */ok)       INSTALLED+=("$("$hook" doctor)") ;;
+        */declined) SKIPPED+=("Boxa's own Python (declined; run 'boxa doctor --fix host-python' later)") ;;
+        *)
+            SKIPPED+=("Boxa's own Python (not installed; run 'boxa doctor --fix host-python' later)")
+            warn "No fitting Python: the review, MCP, T3 and Agent-browser stay off."
+            ;;
+    esac
 }
 
 # --- mkcert ------------------------------------------------------------------
@@ -1629,20 +1667,21 @@ main() {
         msg "  2. Configure SSH agent via keychain"
         msg "  3. Clone boxa to $BOXA_DIR"
         msg "  4. Choose your dotfiles strategy (boxa bundled starter / your chezmoi repo / none)"
-        msg "  5. Install mkcert v$MKCERT_VERSION + set up the .test host resolver & mkcert CA (sudo / Touch ID prompt)"
-        msg "  6. Set up /var/log/boxa/allow-for (root-owned harvest log dir; sudo prompt)"
-        msg "  7. Create boxa-agent OS user + add $USER to that group (agent-browser feature; sudo prompt)"
-        msg "  8. Harden WSL2 drvfs automount permissions for agent-browser isolation"
-        msg "  9. Stage agent-browser Python helpers to /usr/local/lib/boxa (sudo prompt)"
-        msg " 10. Install upstream vercel-labs/agent-browser skill via 'npx skills add' (network)"
-        msg " 11. Install agent-browser allowlist example to \$HOME/.config/boxa"
-        msg " 12. Install 'boxa' agent skill to \$HOME/.agents/skills/boxa (+ Claude/Codex symlinks)"
-        msg " 13. Offer MCP onboarding (scan existing Claude Code / Codex MCP servers for boxa import)"
-        msg " 14. Install 'boxa' command to $SYMLINK_PATH"
-        msg " 15. Detect your terminal and print the clipboard-image keybinding snippet"
-        msg " 16. Optionally generate Claude Code token for containers"
-        msg " 17. Check Docker availability"
-        msg " 18. Offer the optional keep-awake daemon (platform autostart + global Host connection)"
+        msg "  5. Check Python; without a fitting one offer Boxa's own in ~/.local/lib/boxa/python (asks first)"
+        msg "  6. Install mkcert v$MKCERT_VERSION + set up the .test host resolver & mkcert CA (sudo / Touch ID prompt)"
+        msg "  7. Set up /var/log/boxa/allow-for (root-owned harvest log dir; sudo prompt)"
+        msg "  8. Create boxa-agent OS user + add $USER to that group (agent-browser feature; sudo prompt)"
+        msg "  9. Harden WSL2 drvfs automount permissions for agent-browser isolation"
+        msg " 10. Stage agent-browser Python helpers to /usr/local/lib/boxa (sudo prompt)"
+        msg " 11. Install upstream vercel-labs/agent-browser skill via 'npx skills add' (network)"
+        msg " 12. Install agent-browser allowlist example to \$HOME/.config/boxa"
+        msg " 13. Install 'boxa' agent skill to \$HOME/.agents/skills/boxa (+ Claude/Codex symlinks)"
+        msg " 14. Offer MCP onboarding (scan existing Claude Code / Codex MCP servers for boxa import)"
+        msg " 15. Install 'boxa' command to $SYMLINK_PATH"
+        msg " 16. Detect your terminal and print the clipboard-image keybinding snippet"
+        msg " 17. Optionally generate Claude Code token for containers"
+        msg " 18. Check Docker availability"
+        msg " 19. Offer the optional keep-awake daemon (platform autostart + global Host connection)"
         echo ""
         if ! confirm "Continue?"; then
             msg "Aborted."
@@ -1666,6 +1705,9 @@ main() {
 
     echo ""
     setup_dotfiles
+
+    echo ""
+    setup_host_python
 
     echo ""
     install_mkcert

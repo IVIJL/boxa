@@ -39,11 +39,13 @@ fi
 _boxa_gg_lib=/usr/local/lib/boxa-git-guard
 _boxa_gg_real=/usr/bin/git
 _boxa_gg_policy=
+_boxa_gg_python=/usr/bin/python3
 if [ -r "$_boxa_gg_lib/config" ]; then
     while IFS='=' read -r _boxa_gg_k _boxa_gg_v; do
         case "$_boxa_gg_k" in
             real_git) _boxa_gg_real="$_boxa_gg_v" ;;
             policy)   _boxa_gg_policy="$_boxa_gg_v" ;;
+            python)   _boxa_gg_python="$_boxa_gg_v" ;;
         esac
     done < "$_boxa_gg_lib/config"
 fi
@@ -53,12 +55,13 @@ _boxa_gg_args=("$@")
 _boxa_gg_pass() { exec "$_boxa_gg_real" "${_boxa_gg_args[@]}"; }
 
 _boxa_gg_guard() {
-    if [ ! -r "$_boxa_gg_lib/config" ] || [ ! -r "$_boxa_gg_lib/review/guard.py" ]; then
+    if [ ! -r "$_boxa_gg_lib/config" ] || [ ! -r "$_boxa_gg_lib/review/guard.py" ] \
+            || [ ! -x "$_boxa_gg_python" ]; then
         echo "boxa: the Git guard is incomplete, so this command was not run." >&2
         echo "      Repair it: boxa review git-guard install" >&2
         exit 1
     fi
-    exec /usr/bin/python3 -I -S -B -c \
+    exec "$_boxa_gg_python" -I -S -B -c \
         'import sys; sys.path.insert(0, sys.argv[1]); from review.guard import main; sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))' \
         "$_boxa_gg_lib" "${LC_CTYPE+x$LC_CTYPE}" "${_boxa_gg_args[@]}"
 }

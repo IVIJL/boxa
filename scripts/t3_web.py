@@ -353,7 +353,7 @@ def launch(args):
             return
         if not key:
             prepare_client(t3.runtime() / "client", t3.active_release())
-            proc = sp.Popen([sys.executable, "-I", __file__], stdin=sp.DEVNULL,
+            proc = sp.Popen([*t3.PYTHON, __file__], stdin=sp.DEVNULL,
                             stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
             for _ in range(80):
                 time.sleep(0.1)

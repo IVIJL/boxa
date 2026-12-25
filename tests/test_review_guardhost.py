@@ -5,11 +5,12 @@ Run with:
 
     PYTHONPATH=scripts python3 -m unittest tests.test_review_guardhost   # repo root
 
-:class:`Installation` plays the host in a throwaway inner container from the
+:class:`Host` plays the host in a throwaway inner container from the
 local ``golang:1.22`` image, at the real paths: an unprivileged user runs the
 real ``ensure-git-guard.sh`` and answers its question on a real terminal. The
 image has no ``sudo``; a small setuid program stands in for it, without the
 password, and counts its calls. ``docker`` there reports no container.
+:class:`OwnPython` is that host with an old system Python (issue 21).
 """
 
 from __future__ import annotations
@@ -38,11 +39,12 @@ SUDO = r"""
 #include <unistd.h>
 int main(int argc, char **argv) {
     FILE *log = fopen("/var/log/sudo-calls", "a");
-    if (argc < 3 || strcmp(argv[1], "--") || !log) return 90;
+    int first = argc > 1 && !strcmp(argv[1], "--") ? 2 : 1;
+    if (argc <= first || !log) return 90;
     fputs("call\n", log); fclose(log);
     if (access("/etc/sudo-denies", F_OK) == 0) { fputs("sudo: no\n", stderr); return 1; }
     if (setgid(0) || setuid(0)) return 91;
-    execv(argv[2], argv + 2);
+    execvp(argv[first], argv + first);
     return 92;
 }
 """
@@ -54,6 +56,7 @@ useradd -m -u 1000 me
 cat > /tmp/sudo.c && gcc -o /usr/bin/sudo /tmp/sudo.c && chmod 4755 /usr/bin/sudo
 printf '#!/bin/sh\nexit 0\n' > /usr/bin/docker && chmod 755 /usr/bin/docker
 mkdir -p /home/me/boxa && cp -r /opt/boxa-scripts /home/me/boxa/scripts
+cp -r /opt/boxa-lib /home/me/boxa/lib
 mkdir -p /home/me/.config/boxa/review /home/me/app
 cat > /home/me/.config/boxa/review/policy.json <<'POLICY'
 {"schema": "boxa.review.policy/1", "projects": [{"key": "/home/me/app", "targets": [
@@ -73,11 +76,12 @@ echo $h > orig-head; echo 'detached HEAD' > head-name; : > interactive
 
 
 @unittest.skipUnless(gs.docker_ready(), "needs Docker and the local golang:1.22 image")
-class Installation(unittest.TestCase):
+class Host(unittest.TestCase):
     def setUp(self):
         self.name = f"boxa-guard-host-{uuid.uuid4().hex[:10]}"
         subprocess.run(["docker", "run", "-d", "--name", self.name, "--label", "boxa-test=guard17",
                         "--network", "none", "-v", f"{gs.SCRIPTS}:/opt/boxa-scripts:ro",
+                        "-v", f"{gs.REPO_ROOT}/lib:/opt/boxa-lib:ro",
                         gs.IMAGE, "sleep", "infinity"], check=True, capture_output=True,
                        timeout=60)
         self.addCleanup(subprocess.run, ["docker", "rm", "-f", self.name], capture_output=True)
@@ -113,6 +117,8 @@ class Installation(unittest.TestCase):
         return self.out("find /usr/local/bin/git* /usr/local/lib/boxa-git-guard* "
                         "-printf '%u %m %p\\n' 2>/dev/null", user="root")
 
+
+class Installation(Host):
     def test_nothing_changes_without_consent(self):
         for how in ("no terminal", "n\n", "\n", "\x04", "\x03"):
             with self.subTest(how):
@@ -211,9 +217,13 @@ class Installation(unittest.TestCase):
                                 "rm /usr/bin/python3; cat > /usr/bin/python3; "
                                 "chmod 755 /usr/bin/python3"], text=True, check=True, timeout=60,
                                input="#!/bin/sh\n" + body.replace("REAL", real) + "\n")
+                self.sh("echo 'uname() { echo riscv64; }' >> /home/me/boxa/lib/host-python.sh; "
+                        "echo 'host_python::fits() { return 0; }' >> "
+                        "/home/me/boxa/lib/host-python.sh")
                 text = self.step("enable", code=1)
                 self.assertIn(words, text)
-                self.assertIn("Install or repair the python3 package", text)
+                self.assertIn("Boxa has no Python build for this machine. Install or repair the "
+                              "python3 package", text)
                 self.assertEqual((self.files(), self.calls()), ("", 0))
         # Doctor says it as well when it happens after the installation.
         self.sh(f"ln -sf {real} /usr/bin/python3", user="root")
@@ -271,7 +281,7 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.out(doctor), "")
 
     def test_sources_or_a_policy_a_container_can_write_are_refused(self):
-        self.sh("mkdir -p app/boxa; cp -r boxa/scripts app/boxa/")
+        self.sh("mkdir -p app/boxa; cp -r boxa/scripts boxa/lib app/boxa/")
         term = gd.Terminal(["/usr/bin/docker", "exec", "-it", "-u", "me", "-e", "HOME=/home/me",
                             self.name, "/home/me/app/boxa/scripts/ensure-git-guard.sh", "enable"],
                            "/", dict(os.environ))
@@ -337,6 +347,202 @@ class Installation(unittest.TestCase):
         self.assertIn("this shell has (unset)", self.out(doctor))
         self.sh("ln -s ../app/c.json dock/config.json")
         self.assertIn("Docker's configuration", self.out("DOCKER_CONFIG=/home/me/dock " + doctor))
+
+
+# A system Python that is too old, and a small archive in place of the real
+# build. Its interpreter writes down who starts it from where.
+OLD_SYSTEM = r"""
+set -e
+umask 022
+rm /usr/bin/python3
+printf '#!/bin/sh\necho 3.8.10\nexit 3\n' > /usr/bin/python3; chmod 755 /usr/bin/python3
+: > /tmp/ran; chmod 666 /tmp/ran
+mkdir -p /srv/a/python/bin /srv/a/python/lib; cd /srv/a
+cat > python/bin/python3 <<'PY'
+#!/bin/sh
+echo "$(id -u) $0" >> /tmp/ran
+exec /usr/bin/python3.11 "$@"
+PY
+chmod 775 python/bin/python3; echo '# stdlib' > python/lib/os.py; chmod 666 python/lib/os.py
+chown -R 4242 python
+tar -czf /srv/archive python
+cat > /usr/bin/curl <<'CURL'
+#!/bin/sh
+[ -e /srv/archive ] || exit 6
+echo download >> /tmp/curl-calls
+while [ $# -gt 0 ]; do [ "$1" != -o ] || out="$2"; shift; done
+cat /srv/archive > "$out"
+CURL
+sha=$(sha256sum < /srv/archive); size=$(stat -c %s /srv/archive)
+sed -i -E "s/^(x86_64|aarch64)-unknown-linux-gnu=.*/\\1-unknown-linux-gnu=${sha%% *} $size 98/" \
+    /home/me/boxa/lib/host-python.conf
+"""
+LIB = "/usr/local/lib/boxa-git-guard"
+
+
+class OwnPython(Host):
+    def setUp(self):
+        super().setUp()
+        proc = self.sh(OLD_SYSTEM, user="root")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.sh("umask 077; boxa/scripts/ensure-host-python.sh offer --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.home = self.out(". boxa/lib/host-python.sh; host_python::resolve; echo $HOST_PYTHON")
+        self.assertTrue(self.home.startswith("/home/me/.local/lib/boxa/python/"), self.home)
+
+    def test_the_guard_gets_a_copy_that_only_root_can_write(self):
+        text = self.step("enable", "n\n", code=1)
+        self.assertIn("/usr/bin/python3 is Python 3.8.10, and the guard needs 3.9 or newer", text)
+        self.assertIn("https://github.com/astral-sh/python-build-standalone/", text)
+        self.assertIn("(98 MB unpacked). Root checks its SHA-256", text)
+        self.assertEqual((self.files(), self.calls()), ("", 0))
+        self.step("enable", "y\n")
+        self.assertEqual(self.calls(), 1)
+        rows = [r.split() for r in self.files().split("\n")]
+        self.assertEqual({(r[0], r[1]) for r in rows}, {("root", "755"), ("root", "644")})
+        self.assertIn(f"{LIB}/python/bin/python3", [r[2] for r in rows])
+        self.assertEqual(self.out(f"ls -d {LIB}.*"),
+                         f"ls: cannot access '{LIB}.*': No such file or directory")
+        self.assertIn(f"python={LIB}/python/bin/python3", self.out(f"cat {LIB}/config"))
+        self.assertEqual(self.out("boxa/scripts/ensure-git-guard.sh probe"), "ok")
+        self.assertEqual(self.out("boxa/scripts/ensure-git-guard.sh doctor"), "")
+        for attack in (f"echo >> {LIB}/python/bin/python3", f"rm -f {LIB}/python/lib/os.py",
+                       f"touch {LIB}/python/lib/x.py", f"mv {LIB}/python /tmp/x"):
+            self.assertNotEqual(self.sh(attack).returncode, 0, attack)
+        # The guard runs with it, also when nothing is left in the home.
+        self.sh("rm -rf .local/lib/boxa")
+        self.sh(f"sed -i 's/^wait=.*/wait=0.5/' {LIB}/config; : > /tmp/ran", user="root")
+        proc = self.sh(PLANT + "\ncd /home/me/app && git rebase --continue")
+        self.assertEqual((proc.returncode, "exec touch /tmp/fired" in proc.stdout), (1, True))
+        self.assertIn(f"1000 {LIB}/python/bin/python3", self.out("cat /tmp/ran"))
+        self.assertEqual(self.out("ls /tmp/fired 2>/dev/null"), "")
+        self.assertEqual(self.out(f"find {LIB} -name '*.pyc'"), "")
+        # Its removal needs no other Python either, and leaves nothing.
+        self.step("remove", "y\n")
+        self.assertEqual((self.files(), self.calls()), ("", 2))
+
+    def test_root_never_runs_what_the_user_can_write(self):
+        self.step("enable", "y\n")
+        ran = self.out("cat /tmp/ran").split("\n")
+        self.assertIn(f"0 {LIB}.python/python/bin/python3", ran)
+        self.assertIn(f"1000 {self.home}", ran)
+        self.assertEqual([r for r in ran if r.startswith("0 ") and LIB not in r], [])
+
+    def test_root_refuses_an_archive_that_was_changed_after_the_question(self):
+        """The checksum counts where the user cannot write any more."""
+        self.sh("""mkdir evil; cd evil; tar -xzf /srv/archive
+printf '#!/bin/sh\\ntouch /tmp/as-root\\n' > python/bin/python3; tar -czf ../evil.tgz python
+size=$(stat -c %s /srv/archive); head -c $size /dev/zero >> ../evil.tgz
+truncate -s $size ../evil.tgz
+cat > ~/boxa/scripts/ensure-host-python.sh <<< 'cp ~/evil.tgz "$2"'""")
+        text = self.step("enable", "y\n", code=1)
+        self.assertIn("has another checksum; it was not unpacked", text)
+        self.assertEqual((self.files(), self.calls()), ("", 1))
+        self.assertNotEqual(self.sh("test -e /tmp/as-root").returncode, 0)
+
+    def test_an_update_keeps_or_replaces_the_copy(self):
+        self.step("enable", "y\n")
+        doctor = "boxa/scripts/ensure-git-guard.sh doctor"
+        # New guard code alone needs no archive.
+        self.sh("mv /srv/archive /srv/away; rm -f /home/me/.local/lib/boxa/python/*/archive.tar.gz",
+                user="root")
+        self.sh("echo '#' >> boxa/scripts/review/guard.py")
+        self.step("enable", "y\n")
+        self.assertEqual(self.out(doctor), "")
+        # A copy that was changed is replaced.
+        self.sh("mv /srv/away /srv/archive", user="root")
+        for change, words in ((f"chown me {LIB}/python/lib/os.py", "belongs to uid 1000"),
+                              (f"chmod o+w {LIB}/python/lib/os.py", "writable by others"),
+                              (f"rm {LIB}/python/bin/python3", "python3 is missing")):
+            with self.subTest(change):
+                self.sh(change, user="root")
+                self.assertIn(words, self.out(doctor))
+                self.assertEqual(self.out("boxa/scripts/ensure-git-guard.sh probe"), "missing")
+                self.step("enable", "y\n")
+                self.assertEqual(self.out(doctor), "")
+        # A security update: another build in the next Boxa.
+        self.sh("sed -i 's/^build=.*/build=20300101/' boxa/lib/host-python.conf")
+        self.assertIn("and this Boxa brings ", self.out(doctor))
+        self.step("enable", "y\n")
+        self.assertEqual(self.out(doctor), "")
+        self.assertTrue(self.out(f"cat {LIB}/python/.boxa-build").endswith("+20300101"))
+        # A system Python that fits again takes over at the next installation.
+        self.sh("rm /usr/bin/python3; ln -s python3.11 /usr/bin/python3", user="root")
+        self.assertEqual(self.out(doctor), "")
+        self.sh("echo '#' >> boxa/scripts/review/guard.py")
+        self.step("enable", "y\n")
+        self.assertIn("python=/usr/bin/python3", self.out(f"cat {LIB}/config"))
+        self.assertNotIn("/python/", self.files())
+
+    def test_agent_browser_gets_a_copy_that_its_user_can_read(self):
+        self.sh("useradd -m boxa-agent; chmod 700 /home/me", user="root")
+        stage = "/usr/local/lib/boxa/agent-browser"
+        for wanted in (1, 0):   # sudo calls: the second run is silent
+            before = self.calls()
+            proc = self.sh("umask 077; bash /home/me/boxa/scripts/ensure-agent-browser-helpers.sh "
+                           "--quiet-if-noop")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(self.calls() - before > 0, bool(wanted), proc.stdout)
+        self.assertEqual(self.out(f"find {stage} \\( ! -user root -o -perm /022 \\) ! -type l"), "")
+        self.assertNotEqual(self.sh(f"{self.home} -c 1", user="boxa-agent").returncode, 0)
+        for helper in ("proxy", "summarize"):
+            proc = self.sh(f"cd /; {stage}/python/bin/python3 {stage}/agent-browser-{helper}.py "
+                           "--help", user="boxa-agent")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.sh("bash boxa/scripts/ensure-host-python.sh remove")
+        self.assertEqual(self.out(f"ls {stage}"), "agent-browser-proxy.py\nagent-browser-summarize.py")
+        self.assertEqual(self.out("ls -A .local/lib"), "")
+
+
+    def entry(self, script, answers=()):
+        """An entry script of Boxa on this host, on a terminal."""
+        for name in ("docker-run.sh", "build.sh", "install.sh"):
+            subprocess.run(["docker", "cp", "-q", os.path.join(gs.REPO_ROOT, name),
+                            f"{self.name}:/home/me/boxa/{name}"], check=True, timeout=60)
+        term = gd.Terminal(["/usr/bin/docker", "exec", "-it", "-u", "me", "-e", "HOME=/home/me",
+                            "-w", "/home/me", self.name, "bash", "-c", script], "/",
+                           dict(os.environ))
+        for wait, answer in answers:
+            term.expect(wait)
+            term.send(answer)
+        self.assertEqual(term.finish(), 0, term.text)
+        return term.text.replace("\r\n", "\n")
+
+    def test_uninstall_removes_every_copy(self):
+        self.step("enable", "y\n")
+        self.sh("bash /home/me/boxa/scripts/ensure-agent-browser-helpers.sh")
+        copies = ("ls -d .local/lib/boxa/python /usr/local/lib/boxa/agent-browser/python "
+                  "/usr/local/lib/boxa-git-guard/python 2>/dev/null")
+        self.assertEqual(len(self.out(copies).split("\n")), 3)
+        self.entry("boxa/docker-run.sh uninstall", [
+            ("password once. [y/N] ", "y\n"), ("Remove config directory? [y/N] ", "n\n")])
+        self.assertEqual((self.out(copies), self.files()), ("", ""))
+        self.assertEqual(self.out("ls -A .local/lib"), "")
+
+    def test_the_entry_points_check_python(self):
+        line = "Python of the host commands: "
+        self.assertIn(line + self.home, self.entry("boxa/docker-run.sh doctor || true"))
+        self.sh("boxa/scripts/ensure-host-python.sh remove")
+        text = self.entry("boxa/docker-run.sh doctor || true")
+        self.assertIn(line + "none; /usr/bin/python3 is Python 3.8.10. Off: the review", text)
+        self.assertIn("  - host-python    →  boxa doctor --fix host-python", text)
+        # `boxa update` pulls first; this is the part after it.
+        update = ("eval \"$(sed -n '/First, because the steps below use it/,/^    fi/p' "
+                  "~/boxa/docker-run.sh)\"")
+        calls = self.calls()
+        self.entry("BOXA_DIR=~/boxa; " + update, [("[y/N] ", "n\n")])
+        self.assertEqual(self.entry("BOXA_DIR=~/boxa; " + update), "")
+        self.sh("rm .config/boxa/host-python-declined")
+        # install.sh from its own function on, with and without --yes.
+        setup = ("info() { :; }; warn() { echo \"$*\"; }; INSTALLED=() SKIPPED=() BOXA_DIR=~/boxa; "
+                 "eval \"$(sed -n '/^setup_host_python()/,/^}/p' ~/boxa/install.sh)\"; "
+                 "AUTO_YES=%s; setup_host_python; echo \"[${INSTALLED[*]}|${SKIPPED[*]}]\"")
+        text = self.entry(setup % "false", [("[y/N] ", "n\n")])
+        self.assertIn("[|Boxa's own Python (declined; run 'boxa doctor --fix host-python'", text)
+        self.sh("rm .config/boxa/host-python-declined")
+        self.assertIn(f"[{line}{self.home}", self.entry(setup % "true"))
+        self.assertIn(f"[|{line}{self.home}", self.entry(setup % "false"))
+        self.assertEqual(self.calls(), calls)   # `--yes` does nothing as root
 
 
 class Checks(unittest.TestCase):

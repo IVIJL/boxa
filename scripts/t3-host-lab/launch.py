@@ -1,4 +1,3 @@
-#!/usr/bin/python3 -I
 """Experimental WSL T3 server with selectable Boxa projects and explicit native providers."""
 import argparse
 import fcntl
@@ -96,7 +95,7 @@ def wrappers():
     launchers.mkdir(exist_ok=True)
     for (target, kind), name in {**routing.INSTANCES, ("auto", "terminal"): "terminal"}.items():
         file = launchers / name
-        command = shlex.join(["/usr/bin/python3", "-I", str(HERE / "launch.py"), "--exec", target, kind])
+        command = shlex.join([*t3.PYTHON, str(HERE / "launch.py"), "--exec", target, kind])
         script = '#!/bin/sh\nexec ' + command + ' "$@"\n'
         if not file.is_symlink() and file.is_file() and file.read_text() == script and os.access(file, os.X_OK):
             continue
@@ -197,7 +196,7 @@ def server_environment():
         if any(item != helper and item.name not in wsl_open.NAMES for item in folder.iterdir()):
             raise RuntimeError("Unexpected files in Lab WSL adapter directory")
         with tempfile.NamedTemporaryFile(dir=LAB, delete=False) as out:
-            out.write((HERE / "wsl_keep_awake.py").read_bytes())
+            out.write(wsl_open.shebang() + (HERE / "wsl_keep_awake.py").read_bytes())
         tmp = Path(out.name)
         tmp.chmod(0o700)
         tmp.replace(helper)
@@ -372,7 +371,7 @@ def main():
         recover_history()
         picker.start()
         with (LAB / "exports.log").open("ab") as log:
-            sp.Popen([sys.executable, "-I", str(HERE / "launch.py"), "--watch"],
+            sp.Popen([*t3.PYTHON, str(HERE / "launch.py"), "--watch"],
                      cwd=LAB, stdin=sp.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                      env=routing.trusted_environment())
     if args.json:

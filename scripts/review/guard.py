@@ -73,6 +73,7 @@ PASS, HOLD, CONTINUE = "pass", "hold", "continue"
 CONFIG_KEYS = ("real_git", "policy", "home", "uid", "docker", "docker_host", "docker_context",
                "docker_config", "state_dir", "projects", "inbox", "review_state", "scripts",
                "wait")
+SYSTEM_PYTHON = "/usr/bin/python3"
 DOCKER_TIMEOUT = 30
 LOCK_WAIT = 10.0
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
@@ -108,6 +109,7 @@ class Config:
     review_state: str = ""  # the review server's state, with its launch tickets
     scripts: str = ""       # the Boxa checkout's scripts, to start that server
     wait: float = approval.DEFAULT_LIMIT  # seconds a request waits
+    python: str = SYSTEM_PYTHON  # runs the guard: the system's, or a copy only root can write
 
 
 def read_config(path: str) -> Config:
@@ -125,7 +127,8 @@ def parse_config(text: str, path: str) -> Config:
     if missing:
         raise GuardError(f"{path} lacks {', '.join(missing)}")
     convert = {"uid": int, "wait": float}
-    return Config(**{k: convert.get(k, str)(values[k]) for k in CONFIG_KEYS})
+    return Config(python=values.get("python", SYSTEM_PYTHON),  # not in a configuration of old
+                  **{k: convert.get(k, str)(values[k]) for k in CONFIG_KEYS})
 
 
 def tell(text: str) -> None:
@@ -1259,7 +1262,7 @@ class ServerStart:
                           PATH=os.path.dirname(cfg.docker) + ":/usr/local/bin:/usr/bin:/bin")
         try:
             self.proc = subprocess.Popen(
-                ["/usr/bin/python3", "-I", "-S", "-B", "-c", _ENSURE_SERVER, cfg.scripts],
+                [sys.executable, "-I", "-S", "-B", "-c", _ENSURE_SERVER, cfg.scripts],
                 env=server_env, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, start_new_session=True)
         except OSError as exc:

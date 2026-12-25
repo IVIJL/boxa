@@ -49,7 +49,7 @@ def open_tab(key):
     # Pass only verified identifiers, never a Project path or a command from
     # the browser. The new pane checks the binding again after WSL starts.
     argv = [exe, "start", "--new-tab", "--domain", domain, "--",
-            "/usr/bin/python3", "-I", Path(__file__).resolve(), key, cid]
+            sys.executable, "-I", Path(__file__).resolve(), key, cid]
     try:
         proc = subprocess.Popen(argv, cwd=wsl_open.WINDOWS, env=wsl_open.interop(),
                                 start_new_session=True, stdin=subprocess.DEVNULL,

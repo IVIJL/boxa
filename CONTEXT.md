@@ -742,6 +742,13 @@ the Claude token). Because the user may have deliberately declined it,
 `boxa doctor --fix`.
 _Avoid_: optional step, prompt step
 
+**Host Python**:
+The one interpreter all host commands of Boxa run with: the system's when it
+fits, otherwise Boxa's own pinned build, never the first `python3` in `PATH`
+(ADR 0041). The **Git guard** has a stricter rule: only root can write its
+interpreter.
+_Avoid_: system Python (one of the two choices)
+
 **Environment prerequisite**:
 An external precondition boxa cannot reliably repair on its own — it
 needs a re-login, a package manager, or a running daemon (e.g. the Docker

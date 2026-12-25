@@ -34,6 +34,9 @@ PORT = 38429
 DESCRIPTOR = "/.well-known/t3/environment"
 LABEL = "io.boxa.t3.project"
 ACTIVE = STATE / "release.json"
+# Host processes started from here keep the interpreter that lib/host-python.sh
+# chose, and its -B, with which root leaves nothing in the system Python.
+PYTHON = (sys.executable, "-IB" if sys.dont_write_bytecode else "-I")
 
 
 def output(*args, timeout=30):
@@ -280,7 +283,7 @@ def bridge(name, cid, environment):
         port = sock.getsockname()[1]
         sock.listen(64)
         fd = sock.fileno()
-        proc = sp.Popen([sys.executable, "-I", __file__, "--bridge", str(fd), cid],
+        proc = sp.Popen([*PYTHON, __file__, "--bridge", str(fd), cid],
                         stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
                         start_new_session=True, pass_fds=(fd,))
     if not matches(port, environment):
@@ -443,7 +446,7 @@ def main():
         if args.stop_lab and (args.json or args.pair):
             parser.error("--stop-lab does not take output flags")
         flags = ["--stop"] if args.stop_lab else ["--json"] if args.json else ["--pair"] if args.pair else []
-        os.execv(sys.executable, [sys.executable, "-I", ROOT / "scripts/t3-host-lab/launch.py", *flags])
+        os.execv(sys.executable, [*PYTHON, ROOT / "scripts/t3-host-lab/launch.py", *flags])
     if args.web or args.stop_web:
         sys.path.insert(0, str(ROOT / "scripts"))
         import t3_web

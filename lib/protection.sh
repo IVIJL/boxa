@@ -20,6 +20,9 @@
 # Requires: BOXA_DIR, host_platform::detect (lib/host-platform.sh), jq.
 # =============================================================================
 
+# shellcheck source=lib/host-python.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/host-python.sh"
+
 PROTECTION_PROJECT=""
 PROTECTION_STATE=""           # off | on, for PROTECTION_PROJECT
 PROTECTION_DOCKER_ARGS=()
@@ -29,7 +32,8 @@ PROTECTION_REQUIRED_LABEL=""
 PROTECTION_UNPROTECTED=0
 
 protection::review_py() {
-    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.launch import main; sys.exit(main(sys.argv[2:]))' \
+    host_python::require "the Git protection of Projects" || return 1
+    host_python -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.launch import main; sys.exit(main(sys.argv[2:]))' \
         "$BOXA_DIR/scripts" "$@"
 }
 

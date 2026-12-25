@@ -224,7 +224,7 @@ def start():
     if alive():
         return
     with (LAB / "picker.log").open("ab") as log:
-        proc = sp.Popen([sys.executable, "-I", HERE / "launch.py", "--picker"],
+        proc = sp.Popen([*t3.PYTHON, HERE / "launch.py", "--picker"],
                         cwd=LAB, stdin=sp.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                         env=routing.trusted_environment())
     for _ in range(50):

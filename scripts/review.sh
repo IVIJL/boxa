@@ -12,15 +12,20 @@ set -euo pipefail
 # Python runs isolated (-I): neither the current directory nor PYTHONPATH can
 # put a module in front of the review package, so running this from inside a
 # Project checkout cannot load Project code on the host.
+# It is the host's chosen Python (lib/host-python.sh), never the one in PATH.
 # =============================================================================
 
 REVIEW_PY_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
-# Its result must not depend on the python3 in PATH.
+# The Git guard has its own rule for the Python that runs it.
 if [ "${1:-}" = git-guard ]; then
     shift
     exec "$REVIEW_PY_DIR/ensure-git-guard.sh" "$@"
 fi
 
-exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.cli import main; sys.exit(main(sys.argv[2:]))' \
+# shellcheck source=../lib/host-python.sh disable=SC1091
+source "$REVIEW_PY_DIR/../lib/host-python.sh"
+host_python::require "boxa review" || exit 1
+
+host_python::exec -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.cli import main; sys.exit(main(sys.argv[2:]))' \
     "$REVIEW_PY_DIR" "$@"

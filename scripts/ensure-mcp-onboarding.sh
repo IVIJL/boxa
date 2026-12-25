@@ -33,6 +33,8 @@ set -euo pipefail
 BOXA_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 MCP_PY_DIR="$BOXA_DIR/scripts"
 MCP_CLI="$BOXA_DIR/scripts/mcp-cli.sh"
+# shellcheck source=../lib/host-python.sh disable=SC1091
+source "$BOXA_DIR/lib/host-python.sh"
 
 QUIET_IF_NOOP=false
 FORCE_NONINTERACTIVE=false
@@ -68,7 +70,7 @@ warn() { printf '%s\n' "$*" >&2; }
 # Run the MCP Python core with scripts/ on PYTHONPATH (single source of truth
 # for the candidate model + onboarding state).
 _run_py() {
-    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m mcp.cli "$@"
+    PYTHONPATH="$MCP_PY_DIR${PYTHONPATH:+:$PYTHONPATH}" host_python -m mcp.cli "$@"
 }
 
 # Pull one field out of the onboarding-status JSON without a JSON parser
@@ -84,11 +86,11 @@ _status_field() {
         | sed -E "s/.*\"$field\"[[:space:]]*:[[:space:]]*\"?([^\",]*)\"?.*/\1/"
 }
 
-# python3 is a hard prerequisite of the whole MCP feature; without it the hook
+# Python is a hard prerequisite of the whole MCP feature; without it the hook
 # cannot read eligibility. Fail soft (warn, exit 0) so a missing interpreter
 # never breaks `boxa update`.
-if ! command -v python3 >/dev/null 2>&1; then
-    $QUIET_IF_NOOP || warn "python3 not found; skipping MCP onboarding check."
+if ! host_python::resolve; then
+    $QUIET_IF_NOOP || host_python::require "the MCP onboarding" || true
     exit 0
 fi
 

@@ -87,7 +87,8 @@ class TestInstall(unittest.TestCase):
         stubs = """
 SCRIPT_PARENT="$1"
 BOXA_CONTAINER_PATTERN='^boxa-'
-python3() { echo "$3"; return "$shutdown_status"; }
+host_python() { echo "$3"; return "$shutdown_status"; }
+host_python::resolve() { :; }
 remove_all_boxa_containers() { echo removed; }
 docker() { echo "$remaining_names"; return "$docker_status"; }
 """
