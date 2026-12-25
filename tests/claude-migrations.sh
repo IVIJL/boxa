@@ -172,7 +172,23 @@ if [ -n "\${MV_FAIL:-}" ] && [ "\${!#}" = "\$MV_FAIL" ]; then
 fi
 exec "$real_mv" "\$@"
 EOF
-chmod +x "$start_dir/bin/mv"
+# The cp fails for the source $CP_FAIL after half of the file, like on a full
+# disk. After the copy of $CP_RACE somebody else makes the file $CP_RACE_TO.
+real_cp="$(command -v cp)"
+cat > "$start_dir/bin/cp" <<EOF
+#!/bin/bash
+from="\${*: -2:1}"
+if [ -n "\${CP_FAIL:-}" ] && [ "\$from" = "\$CP_FAIL" ]; then
+    head -c "\$((\$(wc -c < "\$from") / 2))" "\$from" > "\${!#}"
+    echo "cp: error writing: No space left on device" >&2
+    exit 1
+fi
+"$real_cp" "\$@" || exit
+if [ -n "\${CP_RACE:-}" ] && [ "\$from" = "\$CP_RACE" ]; then
+    echo mine > "\$CP_RACE_TO"
+fi
+EOF
+chmod +x "$start_dir/bin/mv" "$start_dir/bin/cp"
 
 # run_start [file whose replacement fails]: sets start_rc, start_steps; the
 # output is in $start_dir/out.
@@ -195,7 +211,8 @@ run_start() {
     start_steps="$(wc -l < "$start_dir/steps" | tr -d ' ')"
 }
 staging_files() {
-    find "$start_target" -name '*.json.*' ! -name '*.lock' -o -name 'agent-awake.sh.*'
+    find "$start_target" -name '*.json.*' ! -name '*.lock' -o -name 'agent-awake.sh.*' \
+        -o -name '.boxa-seed.*'
 }
 tree_digest() {
     (cd "$start_target" && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2)
@@ -289,6 +306,116 @@ kept="$(sed -n 's/^boxa: ERROR: .* its earlier content is in \(.*\)\. Compare.*/
 assert_eq "half-done move ends with 75" 75 "$start_rc"
 assert_eq "half-done move keeps the earlier content and names the file" "$before" \
     "$(cat "${kept:-/nonexistent}" 2>/dev/null)"
+
+# A first start whose copy or move of a default file fails: nothing of the file
+# is there, the failure is said, and the next start copies it.
+default_files=(settings.json statusline-info.sh hooks/agent-awake.sh hooks/other.sh)
+seed_defaults_dir="$start_dir/defaults"
+cp -R "$claude_defaults" "$seed_defaults_dir"
+printf '#!/bin/sh\necho a second default hook\n' > "$seed_defaults_dir/hooks/other.sh"
+chmod 755 "$seed_defaults_dir/hooks/other.sh"
+claude_defaults="$seed_defaults_dir"
+new_home() {
+    start_target="$start_dir/seed"
+    rm -rf "$start_target" "$start_notice"
+    mkdir -p "$start_target/hooks"
+}
+assert_error_said() {    # <label> <file>
+    assert_eq "$1: ends with 75" 75 "$start_rc"
+    assert_eq "$1: says once what failed" 1 \
+        "$(grep 'boxa: ERROR: ' "$start_dir/out" | grep -F "$2" | grep -c 'The next start tries again')"
+    assert_eq "$1: notice for docker logs has the same line" \
+        "$(sed -n 's/^boxa: ERROR: //p' "$start_dir/out")" "$(cat "$start_notice" 2>/dev/null)"
+    assert_eq "$1: later steps still run" 6 "$start_steps"
+    assert_eq "$1: no staging file stays" "" "$(staging_files)"
+}
+for file in "${default_files[@]}"; do
+    for step in copy move; do
+        label="first start, failed $step of $file"
+        new_home
+        if [ "$step" = copy ]; then
+            CP_FAIL="$claude_defaults/$file" run_start
+        else
+            run_start "$start_target/$file"
+        fi
+        assert_error_said "$label" "$start_target/$file"
+        assert_eq "$label: nothing is at the target" false "$(file_exists "$start_target/$file")"
+        for other in "${default_files[@]}"; do
+            [ "$other" != "$file" ] || continue
+            assert_eq "$label: $other is there" true "$(file_exists "$start_target/$other")"
+        done
+        run_start
+        assert_eq "$label: next start ends with 0" 0 "$start_rc"
+        assert_eq "$label: next start copies it" "$(sha256sum < "$claude_defaults/$file")" \
+            "$(sha256sum < "$start_target/$file")"
+    done
+done
+new_home
+rmdir "$start_target/hooks"
+: > "$start_target/hooks"
+run_start
+assert_eq "no hooks directory: ends with 75" 75 "$start_rc"
+assert_eq "no hooks directory: is said" 1 "$(grep -c 'ERROR: The directory .*/hooks could not' "$start_dir/out")"
+assert_eq "no hooks directory: later steps still run" 6 "$start_steps"
+
+# Mode and owner are those of a plain copy.
+for mask in 022 077; do
+    new_home
+    old_mask="$(umask)"
+    umask "$mask"
+    run_start
+    for file in "${default_files[@]}"; do
+        rm -f "$start_dir/plain"
+        cp "$claude_defaults/$file" "$start_dir/plain"
+        assert_eq "umask $mask: mode and owner of $file" "$(stat -c '%a %u %g' "$start_dir/plain")" \
+            "$(stat -c '%a %u %g' "$start_target/$file")"
+    done
+    umask "$old_mask"
+done
+
+# What the user has is not touched: an empty file, a link, a dangling link, and
+# a file that comes up while the default is copied.
+for file in "${default_files[@]}"; do
+    new_home
+    : > "$start_target/$file"
+    run_start
+    assert_eq "empty $file stays, start ends with 0" "0 0" "$start_rc $(wc -c < "$start_target/$file" | tr -d ' ')"
+    new_home
+    cp "$claude_defaults/$file" "$start_dir/own"
+    [ "$file" = settings.json ] || echo mine > "$start_dir/own"
+    before="$(sha256sum < "$start_dir/own")"
+    ln -s "$start_dir/own" "$start_target/$file"
+    run_start
+    assert_eq "link $file stays, start ends with 0" "0 $start_dir/own" "$start_rc $(readlink "$start_target/$file")"
+    assert_eq "link $file: its file is unchanged" "$before" "$(sha256sum < "$start_dir/own")"
+    new_home
+    ln -s "$start_dir/gone" "$start_target/$file"
+    run_start
+    assert_eq "dangling link $file stays, start ends with 0" "0 $start_dir/gone" \
+        "$start_rc $(readlink "$start_target/$file")"
+    assert_eq "dangling link $file: nothing is written through it" false "$(file_exists "$start_dir/gone")"
+    [ "$file" != settings.json ] || continue    # "mine" is no JSON for the migrations
+    new_home
+    CP_RACE="$claude_defaults/$file" CP_RACE_TO="$start_target/$file" run_start
+    assert_eq "$file made meanwhile stays, start ends with 0" "0 mine" "$start_rc $(cat "$start_target/$file")"
+    assert_eq "$file made meanwhile: no staging file stays" "" "$(staging_files)"
+done
+
+# The Project trust starts a missing or corrupt .claude.json from {}: not before
+# the whole new file is ready.
+for content in missing '{"projects": {"/other"' ''; do
+    label="Project trust, .claude.json '$content'"
+    new_home
+    [ "$content" = missing ] || printf '%s' "$content" > "$start_target/.claude.json"
+    run_start "$start_target/.claude.json"
+    assert_error_said "$label" "$start_target/.claude.json is unchanged"
+    assert_eq "$label: failure leaves it as it was" "$content" \
+        "$(cat "$start_target/.claude.json" 2>/dev/null || printf missing)"
+    run_start
+    assert_eq "$label: next start ends with 0" 0 "$start_rc"
+    assert_eq "$label: next start completes it" true "$(project_trusted)"
+    assert_eq "$label: only the user can read it" 600 "$(stat -c %a "$start_target/.claude.json")"
+done
 
 # The launcher: 75 does not stop the start, every other failure still does.
 mkdir -p "$start_dir/launch"

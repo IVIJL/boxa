@@ -50,19 +50,56 @@ replace_shared_file() {
     exit 3
 }
 
+# Copy the default file $1 to $2, unless something is there already: also an
+# empty file, a dangling link or a directory is the user's. The copy is made in
+# a staging directory beside the target and then renamed, so the file is there
+# whole or not at all. A directory, because a new file in it gets the mode and
+# group that a copy straight to the target would get, and mktemp makes 0600.
+seed_file() {
+    local from="$1" to="$2" status=0
+    if [ -e "$to" ] || [ -L "$to" ]; then
+        return 0
+    fi
+    (
+        stage=""
+        trap '[ -z "$stage" ] || rm -rf -- "$stage"' EXIT
+        stage=$(mktemp -d "${to%/*}/.boxa-seed.XXXXXX") || exit 3
+        cp -- "$from" "$stage/new" || exit 3
+        # -n: another Container or the user can have made the file meanwhile.
+        # Its exit code for that differs between versions of mv, so look.
+        mv -nT -- "$stage/new" "$to" || true
+        [ -e "$stage/new" ] || exit 0
+        if [ -e "$to" ] || [ -L "$to" ]; then
+            exit 4
+        fi
+        exit 3
+    ) || status=$?
+
+    if [ "$status" -eq 0 ]; then
+        seeded=$((seeded+1))
+    elif [ "$status" -ne 4 ]; then
+        report_failure "The default file $to could not be copied from the image and is missing. The next start tries again."
+    fi
+}
+
 # First-start. Seed-if-missing — host wins (atomic-rename refresh from host
 # or any container is visible to all instances via the shared bind mount).
 seed_defaults() {
     [ -d "$DEFAULTS" ] || return 0
 
-    [ -f "$TARGET/settings.json" ] || { cp "$DEFAULTS/settings.json" "$TARGET/settings.json"; seeded=$((seeded+1)); }
-    [ -f "$TARGET/statusline-info.sh" ] || { cp "$DEFAULTS/statusline-info.sh" "$TARGET/statusline-info.sh"; seeded=$((seeded+1)); }
+    seed_file "$DEFAULTS/settings.json" "$TARGET/settings.json"
+    seed_file "$DEFAULTS/statusline-info.sh" "$TARGET/statusline-info.sh"
 
-    mkdir -p "$TARGET/hooks"
+    if ! mkdir -p "$TARGET/hooks"; then
+        report_failure "The directory $TARGET/hooks could not be created, so the default hooks are missing. The next start tries again."
+        return 0
+    fi
+    local hook name
     for hook in "$DEFAULTS/hooks/"*.sh; do
-        local name
         name=$(basename "$hook")
-        [ -f "$TARGET/hooks/$name" ] || { cp "$hook" "$TARGET/hooks/$name"; seeded=$((seeded+1)); }
+        # migrate_agent_awake_hooks seeds this one; twice would report twice.
+        [ "$name" != agent-awake.sh ] || continue
+        seed_file "$hook" "$TARGET/hooks/$name"
     done
 }
 
@@ -182,8 +219,7 @@ migrate_agent_awake_hooks() {
         # concurrent Claude event never reads a half-written hook.
         local installed="$TARGET/hooks/agent-awake.sh" staged
         if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
-            cp "$DEFAULTS/hooks/agent-awake.sh" "$installed"
-            seeded=$((seeded+1))
+            seed_file "$DEFAULTS/hooks/agent-awake.sh" "$installed"
         elif [ ! -L "$installed" ] && [ -f "$installed" ] \
             && keep_awake_hook_is_boxa_owned "$installed" \
             && ! cmp -s "$DEFAULTS/hooks/agent-awake.sh" "$installed"; then
@@ -504,12 +540,14 @@ pretrust_workspace_paths() {
     kept=$( (
         flock 9 || exit 3
 
+        # A missing, empty or corrupt file starts again from {}, but only in the
+        # staging file: a failure below leaves what is there now.
+        local start_empty=0 needs_update=0 ws
         if [ ! -s "$TARGET/.claude.json" ] \
            || ! jq -e . "$TARGET/.claude.json" >/dev/null 2>&1; then
-            echo '{}' > "$TARGET/.claude.json" || exit 3
+            start_empty=1
         fi
 
-        local needs_update=0 ws
         for ws in "${paths[@]}"; do
             if ! jq -e --arg ws "$ws" \
                 '.projects[$ws].hasTrustDialogAccepted == true' \
@@ -522,13 +560,19 @@ pretrust_workspace_paths() {
 
         local paths_json source="" tmp=""
         paths_json=$(printf '%s\n' "${paths[@]}" | jq -R . | jq -s .) || exit 3
-        source=$(mktemp "$TARGET/.claude.json.source.XXXXXX") || exit 3
         trap '[ -z "${source:-}" ] || rm -f "$source"; [ -z "${tmp:-}" ] || rm -f "$tmp"' EXIT
+        if [ -e "$TARGET/.claude.json" ]; then
+            source=$(mktemp "$TARGET/.claude.json.source.XXXXXX") || exit 3
+            cp -- "$TARGET/.claude.json" "$source" || exit 3
+        fi
         tmp=$(mktemp "$TARGET/.claude.json.XXXXXX") || exit 3
-        cp -- "$TARGET/.claude.json" "$source" || exit 3
-        jq --argjson paths "$paths_json" \
+        if [ "$start_empty" -eq 1 ]; then
+            echo '{}'
+        else
+            cat -- "$source"
+        fi | jq --argjson paths "$paths_json" \
             'reduce $paths[] as $ws (.; .projects[$ws].hasTrustDialogAccepted = true)' \
-            "$source" > "$tmp" || exit 3
+            > "$tmp" || exit 3
         replace_shared_file "$TARGET/.claude.json"
         tmp=""
         exit 0
