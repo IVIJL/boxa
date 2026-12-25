@@ -59,6 +59,33 @@ The installer offers this elective once. A decline is remembered; plain
 `boxa doctor` reports it without changing the choice. Enable it later with
 `boxa keep-awake enable` or `boxa doctor --fix keep-awake`.
 
+### T3 Lab in terminal mode
+
+The [Lab picker](t3.md#keep-awake-during-work) can start the installed
+daemon without opening WezTerm. It owns only the process it started.
+It reuses an existing service and leaves the tray lifecycle unchanged.
+A helper monitors the picker's input pipe. Confirmed Lab shutdown stops
+the owned daemon after all Boxas stop. If a WezTerm GUI is still open
+in the Windows session or under the Linux user, the helper stays with it.
+After the terminal exits, on a picker crash, or when the T3 preference
+is switched off, the helper waits for remaining leases to expire. A failed
+health check alone never restarts a live daemon while the Lab is running.
+A separate Lab lease is identified by `t3-lab` and a random session.
+
+To change global autostart modes, run `boxa keep-awake disable` first,
+then enable the desired mode. This frees the port even after a terminal
+handoff. Leaving terminal mode also tells a connected Lab helper to stop
+its own daemon immediately.
+
+## Job activity
+
+On new images, the installed Job worker maintains a separate `job` lease
+during the whole process tree, including adopted Jobs. It signals only
+Container loopback every 45 seconds. Finishing, cancellation or loss of the
+worker stops renewal. The lease expires within two minutes. The random
+session carries no command, Project path, credentials or Job key. This
+works independently of T3 when the Host connection is configured.
+
 ## Claude activity hook
 
 Boxa's managed Claude config includes the **Activity hook**, `agent-awake.sh`,

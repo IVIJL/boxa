@@ -25,13 +25,16 @@ class Shutdown(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE orchestration_v2_projection_runs (completed_at);
             CREATE TABLE orchestration_v2_projection_provider_threads (thread_id,payload_json);
-            CREATE TABLE orchestration_v2_projection_threads (thread_id,deleted_at);
+            CREATE TABLE orchestration_v2_projection_threads (thread_id,deleted_at,archived_at);
+            CREATE TABLE orchestration_v2_projection_subagents
+                (thread_id,status,completed_at,updated_at);
         """)
         self.enterContext(patch.object(routing, "open_db", return_value=self.db))
         self.app = self.enterContext(patch.object(exit_lab, "app_close_tag", return_value=None))
         self.check = self.enterContext(patch.object(exit_lab, "verify_server"))
         self.a, self.b = home/"a", home/"b"
         self.live = {self.a:("boxa-a","123"),self.b:("boxa-b","456")}
+        self.job = self.enterContext(patch.object(exit_lab.lab_activity,"has_job",return_value=False))
         self.log = []
         self.enterContext(patch.object(controls, "inventory", side_effect=lambda:(self.live,len(self.live))))
         self.enterContext(patch.object(projects, "paths", return_value={"a":self.a,"b":self.b}))
@@ -57,6 +60,28 @@ class Shutdown(unittest.TestCase):
         self.assertEqual(result, {"stopped":2,"closed":True})
         self.assertEqual(self.log,[self.a,self.b,"lab"])
         self.assertTrue(self.shutdown.closed)
+
+    def test_detached_agent_or_job_blocks_quit_and_keeps_daemon(self):
+        self.shutdown.stop_guard = Mock(side_effect=lambda: self.log.append("guard"))
+        token = self.plan()
+        self.db.execute("INSERT INTO orchestration_v2_projection_threads VALUES ('a',NULL,NULL)")
+        self.db.execute("""INSERT INTO orchestration_v2_projection_subagents
+                         VALUES ('a','running',NULL,datetime('now'))""")
+        with self.assertRaises(controls.ControlError):
+            self.shutdown.request(token)
+        self.db.execute("UPDATE orchestration_v2_projection_subagents SET status='completed'")
+        token = self.plan()
+        self.job.return_value = True
+        with self.assertRaises(controls.ControlError):
+            self.shutdown.request(token)
+        self.job.side_effect = RuntimeError()
+        with self.assertRaises(controls.ControlError):
+            self.plan()
+        self.assertEqual(self.log, [])
+        self.job.side_effect = None
+        self.job.return_value = False
+        self.shutdown.request(self.plan())
+        self.assertEqual(self.log, [self.a,self.b,"lab","guard"])
 
     def test_lab_only(self):
         self.live.clear()

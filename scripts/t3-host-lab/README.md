@@ -196,6 +196,10 @@ An offline Boxa never falls back to running the agent on WSL.
   in `process/externalLauncher.ts` on upgrade. The same private directory
   holds adapters for [Windows editors](../../docs/t3.md#opening-a-project-on-windows).
   No Windows directory joins the trusted executable search path.
+- The picker supplements T3's sleep request for background subagents
+  and live Job workers. Verify the read-only projection in `lab_activity.py`
+  on a T3 upgrade. The fixed Windows helper owns only the daemon process
+  it starts in terminal mode. See [Keep awake during work](../../docs/t3.md#keep-awake-during-work).
 - T3's internal MCP endpoint runs on WSL loopback. The Boxa launcher
   omits the reserved `t3-code` and `t3-code-direct` entries from Codex
   thread start, resume and fork requests and from Claude SDK startup and

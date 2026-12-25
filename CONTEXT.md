@@ -121,6 +121,8 @@ _Avoid_: live lease, keep-awake claim, inhibitor lease
 A hook that translates agent activity into **Awake lease** signals.
 Claude keeps a Project lease busy while a background shell is running.
 The managed Codex hook holds a separate lease per terminal session.
+A Job worker renews its own lease. The T3 Lab picker covers recent
+subagent activity and live Job workers, including older Container images.
 _Avoid_: agent-awake hook, keep-awake hook
 
 ### Agent-browser

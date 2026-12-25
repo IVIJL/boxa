@@ -154,14 +154,24 @@ def private_runtime():
     return dest / "t3"
 
 
+def check_guard():
+    # The user need not enable a global daemon. Verify the bundled picker
+    # helpers during --prepare and --check-install without starting them.
+    import lab_awake  # noqa: F401 - confirm the guard and its dependencies load
+    if t3.is_wsl():
+        (HERE / "lab-keep-awake.ps1").read_text(encoding="ascii")
+
+
 def prepare():
     """Initialize a fresh Lab without rewriting live settings on reinstall or repair."""
+    check_guard()
     private_runtime()
     if not DATA.exists():
         setup(running=False)
 
 
 def check_install():
+    check_guard()
     import web_hooks
     routing.node()
     root = LAB / ("runtime-" + t3.VERSION)

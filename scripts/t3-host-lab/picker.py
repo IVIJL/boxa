@@ -194,16 +194,17 @@ def alive():
 
 def serve():
     import exit_lab
+    import lab_awake
     os.umask(0o077)
     pid = int(PID.read_text())
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server, lab_awake.Guard() as guard:
         KEY.write_bytes(secrets.token_bytes(32))
         # A previous launch ticket must not grant access across picker restarts.
         SESSION.write_bytes(secrets.token_bytes(32))
         server.control = t3_web.Control(KEY.read_bytes())
         server.control.boxes = controls.Manager(server.control.key)
         server.control.sessions = t3_web.sign(SESSION.read_bytes(), "lab-browser")
-        server.control.shutdown = exit_lab.Shutdown(pid, server.control.boxes.stacks)
+        server.control.shutdown = exit_lab.Shutdown(pid, server.control.boxes.stacks, guard.close)
         server.timeout = 0.3
         while True:
             try:

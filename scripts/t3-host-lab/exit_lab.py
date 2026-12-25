@@ -13,6 +13,7 @@ import time
 import controls
 from controls import ControlError
 import launch
+import lab_activity
 import projects
 import routing
 import preferences
@@ -24,7 +25,7 @@ def require_idle():
     # Include HOST runs and pending worker tasks even outside the catalog.
     try:
         with routing.open_db() as db:
-            running = db.execute("""
+            running = lab_activity.subagents(db) or db.execute("""
                 SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
                               WHERE completed_at IS NULL)
                     OR EXISTS(
@@ -38,6 +39,15 @@ def require_idle():
         raise ControlError("Aktivitu T3 nelze ověřit. Zkus to později.") from None
     if running:
         raise ControlError("T3 ještě pracuje nebo čeká na odpověď. Dokonči úlohy a zkus to znovu.")
+
+
+def require_no_job(cid):
+    try:
+        busy = lab_activity.has_job(cid)
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError):
+        raise ControlError("Stav Boxa Jobs nelze ověřit. Zkus to později.") from None
+    if busy:
+        raise ControlError("V Boxě ještě běží Job. Nech ho doběhnout a zkus to znovu.")
 
 
 def verify_server(pid):
@@ -80,7 +90,8 @@ def app_close_tag():
 
 
 class Shutdown:
-    def __init__(self, pid, stacks):
+    def __init__(self, pid, stacks, stop_guard=None):
+        self.stop_guard = stop_guard
         self.pid = pid
         self.stacks = stacks
         self.pending = None
@@ -108,6 +119,8 @@ class Shutdown:
         if total != len(targets):
             raise ControlError("Některé Boxy jsou mimo katalog. Zkontroluj je přes boxa ls.")
         snapshot = [(root, live[root]) for root in targets]
+        for _, (_, cid) in snapshot:
+            require_no_job(cid)
         if not body:
             token = secrets.token_hex(32)
             self.pending = (token, snapshot, time.monotonic() + 120)
@@ -123,12 +136,15 @@ class Shutdown:
             controls.current(root, expected)
         for root, expected in snapshot:
             require_idle()
+            require_no_job(expected[1])
             controls.stop_box(root, expected, strict=True)
         if controls.inventory()[1]:
             raise ControlError("Některá Boxa ještě běží. Zkontroluj seznam.")
         verify_server(self.pid)
         require_idle()
         stop_server()
+        if self.stop_guard:
+            self.stop_guard()
         self.closed = True
         result = {"closed": True, "stopped": len(snapshot)}
         tag = app_close_tag()

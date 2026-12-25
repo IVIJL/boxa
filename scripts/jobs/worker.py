@@ -39,7 +39,9 @@ remembered identity) and the output files. When nothing is left the Job is
 from __future__ import annotations
 
 import ctypes
+import http.client
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -88,6 +90,23 @@ def set_child_subreaper() -> bool:
 
 def _now() -> float:
     return time.time()
+
+
+def _awake_lease(stop: threading.Event) -> None:
+    """Independent of cancellation and reaping, including for adopted Jobs."""
+    session = secrets.token_hex(12)
+    # A worker crash and a normal finish both stop renewal. A 120s TTL
+    # already fits the default idle grace, so no final network wait.
+    while not stop.is_set():
+        conn = http.client.HTTPConnection("127.0.0.1", 17777, timeout=0.5)
+        try:
+            conn.request("GET", f"/v1/busy/job?session={session}&ttl=120&src=worker")
+            conn.getresponse().close()
+        except (OSError, http.client.HTTPException):
+            pass  # The host connection is optional.
+        finally:
+            conn.close()
+        stop.wait(45)
 
 
 class _Monitor(threading.Thread):
@@ -163,6 +182,12 @@ class _Monitor(threading.Thread):
         return procs.terminate_tree(targets)
 
     def run(self) -> None:
+        if (self.store.root == "/home/node/.local/state/boxa/jobs"
+                and os.path.isfile("/etc/boxa/identity.json")):
+            try:
+                threading.Thread(target=_awake_lease, args=(self.stop,), daemon=True).start()
+            except RuntimeError:
+                pass  # Thread capacity must never affect the Job.
         while not self.stop.is_set():
             try:
                 self.store.touch_heartbeat(self.job_id)

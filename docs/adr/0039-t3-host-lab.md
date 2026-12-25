@@ -107,8 +107,28 @@ Execute fixed code with Windows
 PowerShell at a fixed path and acknowledge only a successful sleep request.
 Closing stdin ends the hold. Do not pass through arbitrary scripts or add
 Windows directories to the trusted path. Provider launchers rebuild their
-normal environment. The terminal Keep-awake daemon and its tray stay
-independent. Review the adapter when the pinned T3 release changes.
+normal environment. Review the adapter when the pinned T3 release changes.
+
+T3 0.1.16 can finish a parent run and publish an empty background queue
+while a provider-native subagent continues. Keep the upstream request.
+The single Lab picker supplements it with a read-only check for fresh
+running subagents and an independent check for active Job workers.
+Expire silent subagent records after 15 minutes. A live worker remains
+evidence even then. Check only a fixed argument prefix inside the Container
+as node. No command, source path or prompt crosses into the host response.
+Recheck on confirmed shutdown. Changes to the T3 projection schema and
+the Job worker invocation require a review of these checks.
+
+Respect the T3 preference. Reuse an opted-in Keep-awake daemon and start
+one only in terminal mode. Use a private session and a bounded lease.
+Retain the exact child process handle for cleanup. Never stop a daemon
+using a name, PID file, port owner or client-supplied identity. A private
+helper monitors the picker's input pipe on both WSL and native Linux.
+Confirmed shutdown releases the daemon once the Boxas have stopped.
+Preserve service for an open WezTerm GUI, including one launched later.
+When a terminal closes or the picker disappears, allow leases to drain.
+No change to the server's allowed PowerShell invocations, relay, firewall
+or tray. Keep a direct platform fallback for installs without the daemon.
 
 Use the stock local T3 editor menu. On WSL expose only the detected
 Explorer, VS Code and Zed launchers in the private server directory.
