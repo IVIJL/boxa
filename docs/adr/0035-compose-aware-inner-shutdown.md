@@ -30,6 +30,13 @@ degrade with a visible warning to graceful stop plus removal. If cleanup cannot
 be completed or verified, Boxa still stops and removes every requested outer
 Container, but the command returns non-zero after the batch finishes.
 
+A Container that has already ended (`exited`, `created` or `dead`) has nothing
+running inside, so a failed cleanup there is not an error. Boxa reads the state
+after the failure, so a Container that ends during the cleanup counts too. A
+`paused` or `restarting` Container has not ended: its inner containers are only
+frozen or come back, the cleanup cannot be verified, and the error stays.
+Changed 2026-12-25; before, every ended Container gave an error.
+
 The outer stop uses the Container's configured stop timeout instead of
 overriding it with fifteen seconds. PID 1 remains a simpler emergency fallback:
 on direct SIGTERM it stops running inner containers concurrently but does not

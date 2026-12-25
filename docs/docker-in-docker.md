@@ -107,6 +107,12 @@ container leaves behind for every image `VOLUME` or bare `- /path` Compose
 entry) are removed at the end of the shutdown, so they no longer accumulate in
 the Project's Docker volume across restarts.
 
+A Container that has already ended, for example after `docker stop` or a WSL
+restart, is removed without this cleanup and without an error. The records of
+its inner containers stay in the Project's Docker volume. A paused or restarting
+Container is removed too, but `boxa stop` reports that the cleanup failed and
+ends with 1.
+
 The container also uses `boxa-entrypoint.sh` as PID 1, which traps `SIGTERM` and
 provides a deliberately simpler emergency fallback when the outer Container
 receives a direct signal. It discovers only currently running inner containers,

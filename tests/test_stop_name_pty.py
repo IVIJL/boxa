@@ -1,4 +1,4 @@
-"""Real-PTY coverage: a command that stops something never swaps a named box."""
+"""Real-PTY coverage of `boxa stop`: named boxes and Containers that have ended."""
 
 from __future__ import annotations
 
@@ -15,10 +15,51 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "docker-run.sh")
 
-# Knows two running Containers and one that has ended.
+# Knows two running Containers and one that has ended. A file in
+# $STOP_NAME_STATES changes that: NAME holds the state, NAME.ends-at a part of
+# the `docker exec` call during which the Container ends, NAME.inner what the
+# inner Docker check prints before it fails, and NAME.warning what the helper
+# prints when it succeeds.
 DOCKER = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$STOP_NAME_DOCKER_LOG"
-[ "${1:-}" = ps ] || exit 0
+state_of() {
+    if [ -f "$STOP_NAME_STATES/$1" ]; then
+        cat "$STOP_NAME_STATES/$1"
+    elif [ "$1" = boxa-ended ]; then
+        echo exited
+    else
+        echo running
+    fi
+}
+case "${1:-}" in
+    inspect)
+        [[ "$*" != *.State.Status* ]] || state_of "${@: -1}"
+        exit 0 ;;
+    exec)
+        for name in "$@"; do [[ "$name" != boxa-* ]] || break; done
+        ends_at="$STOP_NAME_STATES/$name.ends-at"
+        if [ -f "$ends_at" ] && [[ "$*" == *"$(cat "$ends_at")"* ]]; then
+            echo exited > "$STOP_NAME_STATES/$name"
+        fi
+        state=$(state_of "$name")
+        case "$state" in
+            running) ;;
+            paused) echo "Error response from daemon: Container $name is paused" >&2; exit 1 ;;
+            restarting) echo "Error response from daemon: Container $name is restarting" >&2; exit 1 ;;
+            *) echo "Error response from daemon: container $name is not running" >&2; exit 1 ;;
+        esac
+        if [[ "$*" == *"docker info"* ]] && [ -f "$STOP_NAME_STATES/$name.inner" ]; then
+            cat "$STOP_NAME_STATES/$name.inner" >&2
+            exit 1
+        fi
+        if [[ "$*" == *" $name /usr/local/bin/boxa-shutdown-inner" ]]; then
+            echo "Stopping Compose project: demo"
+            cat "$STOP_NAME_STATES/$name.warning" >&2 2>/dev/null
+        fi
+        exit 0 ;;
+    ps) ;;
+    *) exit 0 ;;
+esac
 names='boxa-alpha boxa-beta'
 filter=.
 for arg in "$@"; do
@@ -47,7 +88,8 @@ class StopNamePtyTest(unittest.TestCase):
         # The working directory names a Project without a Container.
         self.cwd = os.path.join(self.home, "nowhere")
         fake_bin = os.path.join(self.home, "bin")
-        for path in (self.sessions, self.cwd, fake_bin):
+        self.states = os.path.join(self.home, "states")
+        for path in (self.sessions, self.cwd, fake_bin, self.states):
             os.makedirs(path)
         self._write_bin(fake_bin, "docker", DOCKER)
         for name in ("curl", "sudo", "setsid", "ss", "xhost", "notify-send"):
@@ -64,6 +106,7 @@ class StopNamePtyTest(unittest.TestCase):
             PATH=f"{fake_bin}:{self.env['PATH']}",
             BOXA_PICKER_FZF="0",
             STOP_NAME_DOCKER_LOG=self.docker_log,
+            STOP_NAME_STATES=self.states,
         )
 
     def test_unknown_name_stops_nothing(self) -> None:
@@ -141,6 +184,100 @@ class StopNamePtyTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIn("1) boxa-beta", output)
                 self.assertIn("No Agent-browser session for boxa-nowhere", output)
+
+    def test_ended_container_is_removed_without_an_error(self) -> None:
+        for state in ("exited", "created", "dead"):
+            with self.subTest(state=state):
+                self._set("boxa-ended", state)
+                code, output = self._boxa(["stop", "ended"])
+                self._assert_clean(code, output, ["ended"])
+
+    def test_ended_container_among_running_ones(self) -> None:
+        everyone = ["alpha", "beta", "ended"]
+        for args, answer, names in (
+            (["stop", "--all"], None, everyone),
+            (["stop"], b"a\n", everyone),
+            (["stop"], b"3\n", ["ended"]),
+        ):
+            with self.subTest(args=args, answer=answer):
+                code, output = self._boxa(args, answer)
+                self._assert_clean(code, output, names)
+
+    def test_container_that_ends_during_the_cleanup(self) -> None:
+        # The first check, the look for the helper, and the helper itself.
+        for moment in ("docker info", "test -x", "alpha /usr/local/bin/boxa-shutdown"):
+            for args in (["stop", "alpha"], ["stop", "--all"]):
+                with self.subTest(moment=moment, args=args):
+                    self._set("boxa-alpha", "running")
+                    self._set("boxa-alpha.ends-at", moment)
+                    code, output = self._boxa(args)
+                    names = ["alpha"] if "alpha" in args else ["alpha", "beta", "ended"]
+                    self._assert_clean(code, output, names)
+
+    def test_running_container_without_inner_docker_stays_an_error(self) -> None:
+        reason = "ERROR: inner Docker daemon is unreachable; cleanup cannot be verified."
+        self._set("boxa-alpha.inner", reason)
+        self._assert_cleanup_error(reason)
+
+    def test_paused_and_restarting_containers_stay_an_error(self) -> None:
+        for state in ("paused", "restarting"):
+            with self.subTest(state=state):
+                self._set("boxa-alpha", state)
+                self._assert_cleanup_error(f"Container boxa-alpha is {state}")
+
+    def test_warnings_of_a_successful_cleanup_are_shown(self) -> None:
+        self._set("boxa-alpha.warning", "WARNING: Compose project 'demo' is odd")
+        code, output = self._boxa(["stop", "alpha"])
+        self.assertEqual(code, 0, output)
+        self.assertIn("Stopping Compose project: demo", output)
+        self.assertIn("WARNING: Compose project 'demo' is odd", output)
+
+    def test_browser_session_of_an_ended_container_is_closed(self) -> None:
+        for args in (["stop", "ended"], ["stop", "--all"]):
+            with self.subTest(args=args):
+                state = self._write_session("boxa-ended")
+                code, output = self._boxa(args)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("ERROR", output)
+                self.assertFalse(os.path.exists(state), output)
+
+    def _set(self, name: str, value: str) -> None:
+        with open(os.path.join(self.states, name), "w", encoding="utf-8") as fh:
+            fh.write(f"{value}\n")
+
+    def _assert_removed(self, names: list[str]) -> None:
+        # The all-Container path stops in parallel, so in any order.
+        self.assertEqual(
+            sorted(c for c in self._destructive_calls() if " boxa-" in c),
+            sorted(f"{verb} boxa-{name}" for verb in ("stop", "rm") for name in names),
+        )
+
+    def _assert_clean(self, code: int, output: str, names: list[str]) -> None:
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("error", output.lower())
+        for name in names:
+            self.assertRegex(output, f"Stopped: ?boxa-{name}\n")
+        self._assert_removed(names)
+
+    def _assert_cleanup_error(self, reason: str) -> None:
+        """boxa-alpha fails: named, with --all and through both picker choices."""
+        everyone = ["alpha", "beta", "ended"]
+        one = "ERROR: boxa-alpha had shutdown or inner cleanup errors."
+        many = "ERROR: one or more Containers had shutdown or inner cleanup errors."
+        for args, answer, names, last in (
+            (["stop", "alpha"], None, ["alpha"], one),
+            (["stop"], b"1\n", ["alpha"], one),
+            (["stop", "--all"], None, everyone, many),
+            (["stop"], b"a\n", everyone, many),
+        ):
+            with self.subTest(args=args, answer=answer):
+                code, output = self._boxa(args, answer)
+                self.assertEqual(code, 1, output)
+                self.assertIn(reason, output)
+                self.assertEqual(output.count("inner Docker cleanup failed for"), 1)
+                self.assertIn("inner Docker cleanup failed for boxa-alpha;", output)
+                self.assertIn(last, output)
+                self._assert_removed(names)
 
     def _assert_refused(self, code: int, output: str) -> None:
         self.assertEqual(code, 1, output)

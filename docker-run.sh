@@ -2868,11 +2868,21 @@ run_inner_shutdown() {
     docker exec -i -u node "$name" bash -s < "$checkout_helper"
 }
 
+# True when nothing runs in the Container any more and nothing will by itself.
+# Paused and restarting are not ended: what is inside is only frozen, or it
+# comes back.
+container_has_ended() {
+    case "$(docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null || true)" in
+        exited|created|dead) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Prepare a boxa container for shutdown — close allow-for and Agent-browser
 # state first, then stop Inner containers while the outer Container is
 # still reachable. The caller owns the outer `docker stop` invocation.
 prepare_container_for_stop() {
-    local name="$1"
+    local name="$1" inner_errors="" inner_failed=false
 
     # Close any live allow-for window BEFORE docker stop. Three reasons this
     # has to run here and not in the restart closeout:
@@ -2901,7 +2911,15 @@ prepare_container_for_stop() {
         "$BOXA_DIR/scripts/closeout-agent-browser-on-stop.sh" "$name" || true
     fi
 
-    if ! run_inner_shutdown "$name"; then
+    # An ended Container has no inner Docker to clean up. Its state is read only
+    # after a failure, so one that ends during the cleanup counts too. Until
+    # then its errors are held back; progress on stdout stays live.
+    { inner_errors=$(run_inner_shutdown "$name" 2>&1 1>&3) || inner_failed=true; } 3>&1
+    if [ "$inner_failed" = true ] && container_has_ended "$name"; then
+        return 0
+    fi
+    [ -z "$inner_errors" ] || printf '%s\n' "$inner_errors" >&2
+    if [ "$inner_failed" = true ]; then
         printf 'ERROR: inner Docker cleanup failed for %s; continuing with outer Container shutdown.\n' \
             "$name" >&2
         return 1
