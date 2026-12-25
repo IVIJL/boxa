@@ -80,3 +80,5 @@ Design decisions and deviations:
 - [P2] An empty file that is only announced (`git add -N`) and the same file staged gave one fingerprint, because `ls-files --stage` lists them alike. The intent-to-add flag of every entry now counts.
 - [P2] With `GIT_INDEX_FILE` the fingerprint read the default index, not the one Git goes on with. The guard now asks Git for the index path in the call that already locates the repository, so there is no extra process, and compares that index.
 - Review suite 407 tests. In the full parallel run one test (`test_nothing_the_agent_writes_after_the_pause_reaches_git`) failed once because the `docker pause` stand-in did not answer within 30 s on a loaded machine; the guard asked, as designed. The test alone passed 4 of 4 and the whole class passed again.
+
+**2026-12-25, Codex review of issue 18, round 2 (bbc869f..43770e7):** clean. Open: host tests 17 and 18, and three owner answers (time limit 10 or 30 minutes, the one-time session of the notification link, a request instead of a refusal when Docker is stopped and the state is harmless).
