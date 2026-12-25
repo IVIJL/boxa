@@ -57,7 +57,8 @@ no longer active; the agent must look again and resubmit.
 
 A guarded `git rebase --continue` or `git cherry-pick --continue` without a
 terminal, for example from an editor, waits when the state would run a program
-(issue 18). Its page and `boxa review show` show the same. Agree, Reject and
+(issue 18). It says on standard output how to decide, and on standard error only
+what happened. Its page and `boxa review show` show the same. Agree, Reject and
 Abort are in both, and the terminal way needs no browser, no notification and
 no server. What each does, what is compared and how a request ends are in
 [protected-git.md](protected-git.md#deciding-without-the-terminal-of-the-command).

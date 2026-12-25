@@ -19,7 +19,9 @@ What is load-bearing here:
     comparison;
   * a request has one outcome; one whose command is gone cannot be agreed to;
   * a Container can neither reach the requests nor decide one;
-  * everything works with a terminal alone.
+  * everything works with a terminal alone;
+  * standard error begins with the outcome, because an editor shows one line
+    of it; before the outcome the command speaks on standard output (issue 22).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -67,10 +70,13 @@ class Base(unittest.TestCase):
         self.procs.append(proc)
         return proc
 
-    def ends(self, proc, code):
+    def streams(self, proc, code):
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, code, err)
-        return out + err
+        return out, err
+
+    def ends(self, proc, code):
+        return "".join(self.streams(proc, code))
 
     def browser(self, doc):
         user = rs.Browser(self.fx.server)
@@ -176,7 +182,7 @@ class PlainRebase(Base):
         self.fx.switch("down", False)
         self.fx.install(wait=0.3)
         self.add_line()
-        self.assertIn("runs only after you agree", self.fx.guard("rebase", "--continue").stderr)
+        self.assertIn("runs only after you agree", self.fx.guard("rebase", "--continue").stdout)
         self.assertFalse(self.fx.fired("planted"))
 
     def test_the_settings_are_read_as_git_reads_them(self):
@@ -249,7 +255,6 @@ class Page(Base):
         self.assertIn("Rejected", html)
         text = self.ends(proc, 1)
         self.assertIn("rejected, nothing was run. The rebase is still in progress.", text)
-        self.assertTrue(text.startswith("boxa: `git rebase --continue` runs only after you agree"))
         self.assertTrue(self.in_progress())
         self.assertFalse(self.fx.fired("planted"))
 
@@ -354,6 +359,123 @@ class Page(Base):
         self.click(doc, "reject")
         term.finish()
         self.assertNotIn("Type yes", term.text)
+
+
+REJECTED = "boxa: rejected, nothing was run. The rebase is still in progress.\n"
+ABORTED = "boxa: aborted as you decided: git rebase --abort ran, none of the programs did.\n"
+
+
+class Editor(Base):
+    """What an editor can show. VS Code takes the first line of standard error,
+    or the last one when there was standard output, so the outcome is both."""
+
+    def test_while_it_waits_the_output_says_how_to_decide(self):
+        self.fx.plant()
+        proc = self.start()
+        doc = self.fx.request()
+        text = ""
+        while "exec touch" not in text:
+            ready, _, _ = select.select([proc.stdout, proc.stderr], [], [], 10)
+            self.assertEqual(ready, [proc.stdout], "nothing, or something on standard error")
+            text += os.read(proc.stdout.fileno(), 65536).decode()
+        self.assertTrue(text.startswith("boxa: `git rebase --continue` runs only after you agree"))
+        self.assertIn(f"boxa review show {doc['id'][:8]}\n", text)
+        self.click(doc, "reject")
+        self.assertEqual(self.streams(proc, 1)[1], REJECTED)
+
+    def test_the_outcome_is_all_there_is_on_standard_error(self):
+        for how, code, want in (("reject", 1, REJECTED), ("abort", 1, ABORTED),
+                                (signal.SIGINT, 130, "boxa: interrupted; nothing was run.\n"),
+                                (signal.SIGTERM, 143, "boxa: interrupted; nothing was run.\n")):
+            with self.subTest(how):
+                self.fx.plant()
+                proc = self.start(env=self.fx.env(LC_ALL="xx_XX.UTF-8"))
+                doc = self.fx.request()
+                if isinstance(how, str):
+                    self.click(doc, how)
+                else:
+                    proc.send_signal(how)
+                self.assertEqual(self.streams(proc, code)[1], want)
+
+    def test_after_a_changed_state(self):
+        todo = self.fx.plant()
+        proc = self.start()
+        first = self.fx.request()
+        with open(todo, "a") as fh:
+            fh.write("exec true\n")
+        second = self.fx.request(other_than=(first["id"],))
+        self.click(second, "reject")
+        out, err = self.streams(proc, 1)
+        self.assertIn("the state changed after it was shown, so nothing was run", out)
+        self.assertIn(f"boxa review show {second['id'][:8]}\n", out)
+        self.assertEqual(err, REJECTED)
+        with self.subTest("the rebase is gone"):
+            proc = self.start()
+            self.fx.request()
+            self.fx.guard("rebase", "--abort")
+            self.assertEqual(self.streams(proc, 1)[1], "boxa: REFUSED: nothing was run: no rebase "
+                                                       "is in progress any more\n")
+
+    def test_what_git_says_during_an_abort_comes_after_the_outcome(self):
+        self.fx.git("config", "--global", "rebase.autoStash", "true")
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                self.conflict() if not fails else self.fx.plant()
+                if not fails:
+                    path = os.path.join(self.fx.gitdir, "rebase-merge", "autostash")
+                    with open(path, "w") as fh:
+                        fh.write(self.stash() + "\n")
+                    self.add_line()
+                proc = self.start()
+                doc = self.fx.request()
+                if fails:
+                    open(os.path.join(self.fx.gitdir, "index.lock"), "w").close()
+                self.click(doc, "abort")
+                out, err = self.streams(proc, 128 if fails else 1)
+                if fails:
+                    self.assertTrue(err.startswith("boxa: git rebase --abort failed. None of the "
+                                                   "programs ran.\n"), err)
+                    self.assertIn("index.lock", err)
+                else:
+                    self.assertEqual(err, ABORTED)
+                    self.assertIn("Applied autostash.", out)
+
+    def stash(self):
+        """A stash commit that applies to the branch the abort goes back to."""
+        work = os.path.join(self.fx.tmp, "stash")
+        self.fx.git("worktree", "add", "-q", "--detach", work, "topic")
+        with open(os.path.join(work, "made.txt"), "a") as fh:
+            fh.write("not committed\n")
+        return self.fx.out("stash", "create", cwd=work)
+
+    def test_an_agreed_command_speaks_with_gits_words_only(self):
+        for line, code in (("exec true\n", 0), ("exec exit 7\n", 1)):
+            with self.subTest(line):
+                self.fx.plant(line=line)
+                want = subprocess.run([gd.REAL_GIT, "rebase", "--continue"], text=True,
+                                      cwd=self.fx.project, env=self.fx.env(),
+                                      stdin=subprocess.DEVNULL, capture_output=True)
+                self.fx.plant(line=line)
+                proc = self.start()
+                self.click(self.fx.request(), "agree")
+                out, err = self.streams(proc, code)
+                self.assertEqual((want.returncode, want.stderr), (code, err))
+                self.assertTrue(out.endswith(want.stdout))
+
+    def test_a_closed_standard_output_does_no_harm(self):
+        self.fx.plant()
+        proc = subprocess.Popen(["/bin/sh", "-c", 'exec "$@" >&-', "-", self.fx.layout.bin,
+                                 "rebase", "--continue"], cwd=self.fx.project, env=self.fx.env(),
+                                stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        self.procs.append(proc)
+        doc = self.fx.request()
+        time.sleep(0.5)
+        # The number belongs to the next file the guard opened.
+        folder = os.path.join(self.fx.state, "requests")
+        self.assertEqual(os.path.getsize(os.path.join(folder, doc["id"] + ".lock")), 0)
+        self.click(doc, "reject")
+        self.assertEqual(self.streams(proc, 1)[1], REJECTED)
 
 
 class Session(Base):
@@ -1048,7 +1170,7 @@ class Server(Base):
         for change, words in (({"scripts": inside}, "which a Container can write"),
                               ({"scripts": fx.tmp + "/gone"}, "there is no page")):
             fx.install(wait=2, **change)
-            text = fx.guard("rebase", "--continue").stderr
+            text = fx.guard("rebase", "--continue").stdout
             self.assertIn("the review server cannot be started", text)
             self.assertIn(words, text)
             self.assertIn("boxa review show", text)
@@ -1108,8 +1230,22 @@ class WithContainer(Base):
         self.assertTrue(self.fx.fired("open"))
         self.assertTrue(self.fx.paused(self.name))
         open(self.fx.marker("go"), "w").close()
-        self.assertIn(f"paused while Git runs: {self.name}", self.ends(proc, 0))
+        out, err = self.streams(proc, 0)
+        self.assertIn(f"paused while Git runs: {self.name}", out)
+        self.assertNotIn("boxa:", err)
         self.assert_free()
+
+    def test_without_a_question_the_output_is_gits_own(self):
+        """An editor would show a line about the pause as the reason of the failure."""
+        self.conflict()
+        proc = self.fx.guard("rebase", "--continue")  # nothing is resolved
+        self.assertEqual(self.fx.pauses(self.name), ["pause", "unpause"])
+        real = subprocess.run([gd.REAL_GIT, "rebase", "--continue"], cwd=self.fx.project,
+                              env=self.fx.env(), stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True)
+        self.assertEqual(real.returncode, 1)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                         (real.returncode, real.stdout, real.stderr))
 
     def test_a_line_written_between_the_display_and_agree_does_not_run(self):
         self.fx.plant()
@@ -1145,7 +1281,9 @@ class WithContainer(Base):
         self.assertIn("/late", second["findings"][0])
         self.assertEqual(os.listdir(self.fx.markers), [])
         self.click(second, "abort")
-        self.ends(proc, 1)
+        out, err = self.streams(proc, 1)
+        self.assertIn(f"paused while Git runs: {self.name}", out)
+        self.assertEqual(err, ABORTED)
         self.assertEqual(os.listdir(self.fx.markers), [])
         self.assert_free()
 

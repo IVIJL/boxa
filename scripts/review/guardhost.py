@@ -35,6 +35,7 @@ MODULES = ("__init__.py", "approval.py", "fsops.py", "gitcheck.py", "gitlayout.p
            "paths.py", "policy.py")
 PYTHON = "/usr/bin/python3"
 SHELL = "/bin/bash"
+ENV = "/usr/bin/env"  # starts the shell, see the first line of git-guard.sh
 REAL_GIT = "/usr/bin/git"
 
 
@@ -175,7 +176,7 @@ def problems(layout: Optional[Layout] = None, env: Optional[dict] = None) -> Sta
     except (guard.GuardError, OSError, ValueError) as exc:
         status.broken.append(f"the guard's configuration is unusable ({exc})")
         return status
-    for program in (cfg.real_git, PYTHON, SHELL):
+    for program in (cfg.real_git, PYTHON, SHELL, ENV):
         if not os.access(program, os.X_OK):
             status.broken.append(f"{program} is missing")
         else:
@@ -349,6 +350,22 @@ def _agrees(question: str) -> Optional[bool]:
         return False
 
 
+def _cannot_start(wrapper: bytes) -> str:
+    """Why the first line of the wrapper does not work here; "" when it does.
+    The call is the kernel's, with an empty file as the wrapper. ``env`` knows
+    ``-S`` since coreutils 8.30; without it no Git command would start."""
+    program, _, words = wrapper.split(b"\n", 1)[0][2:].decode().partition(" ")
+    try:
+        proc = subprocess.run([program, words, "/dev/null"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace")
+    except OSError as exc:
+        return f"{program} cannot be started: {exc.strerror}"
+    if proc.returncode == 0 and not proc.stderr:
+        return ""
+    return (f"{program} does not start {SHELL} the way the guard needs (coreutils 8.30 or newer "
+            f"has `env -S`): {(proc.stderr.strip().splitlines() or ['no message'])[0]}")
+
+
 def _is_wsl2() -> bool:
     try:
         with open("/proc/version", encoding="utf-8", errors="replace") as fh:
@@ -381,13 +398,16 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
     except (guard.GuardError, OSError) as exc:
         return _err(f"{exc}. Nothing was changed.")
     blockers = []
-    for program in (REAL_GIT, PYTHON, SHELL):
+    for program in (REAL_GIT, PYTHON, SHELL, ENV):
         blockers += _owned(layout.owner, program) if os.access(program, os.X_OK) \
             else [f"{program} is missing"]
     for target in (os.path.dirname(layout.bin), os.path.dirname(layout.lib)):
         blockers += _owned(layout.owner, target)
     if sys.version_info < (3, 9) or not hasattr(os, "pidfd_open"):
         blockers.append("Python 3.9 or newer is needed")
+    why = _cannot_start(files["git"])
+    if why:
+        blockers.append(why)
     roots = container_roots(env, cfg)
     for what, path in (("the Boxa source", _SCRIPTS_DIR), ("the review policy", cfg.policy),
                        *guard.decision_paths(cfg),

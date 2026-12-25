@@ -20,9 +20,11 @@ of the modules it imports live in a root-owned directory; Python runs with
      paused until it ends.
   4. Without a terminal the state is written into a request
      (:mod:`review.approval`), the Containers are released, and this process
-     waits. The owner decides in the browser or with ``boxa review``. After
-     Agree the Containers are paused again and the state is read again. Git
-     runs only when its fingerprint is the one that was shown.
+     waits. Until there is an outcome it speaks on standard output
+     (:func:`tell_early`). The owner decides in the browser or with
+     ``boxa review``. After Agree the Containers are paused again and the
+     state is read again. Git runs only when its fingerprint is the one that
+     was shown.
 
 The keeper is a separate process in its own session. Only it pauses and
 unpauses. It holds one end of a pipe, so it also unpauses when this process
@@ -54,6 +56,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 from dataclasses import dataclass, replace
@@ -134,6 +137,24 @@ def tell(text: str) -> None:
 
 def say(text: str) -> None:
     tell(f"boxa: {text}")
+
+
+def tell_early(text: str) -> None:
+    """On standard output, for a command without a terminal that has no outcome
+    yet. An editor shows one line of standard error when Git fails, so that
+    stream has to begin with what happened, and it cannot be taken back."""
+    if sys.stdout is None:
+        return  # the caller closed it; the number may be another file by now
+    data = f"{text}\n".encode("utf-8", "backslashreplace")
+    try:
+        while data:
+            data = data[os.write(1, data):]
+    except OSError:
+        pass  # the caller is gone, or wants no output
+
+
+def say_early(text: str) -> None:
+    tell_early(f"boxa: {text}")
 
 
 # --- what the command line asks for ----------------------------------------------------
@@ -837,13 +858,13 @@ class Keeper:
         line, _, self.buffered = self.buffered.partition(b"\n")
         return json.loads(line)
 
-    def wait_paused(self) -> dict:
+    def wait_paused(self, out=say) -> dict:
         doc = self._reply()
         if doc is None:
             raise GuardError("the process that pauses the Containers died")
         if "stuck" in doc:
             self.released = True
-            _report_stuck(doc["stuck"])
+            _report_stuck(doc["stuck"], out)
             raise (EngineDown(doc["down"]) if "down" in doc else GuardError(doc["error"]))
         return doc
 
@@ -855,7 +876,7 @@ class Keeper:
             os.write(self.commands, b"child %d\n" % os.getpid())
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
-    def release(self) -> None:
+    def release(self, out=say) -> None:
         if self.released:
             return
         self.released = True
@@ -875,12 +896,12 @@ class Keeper:
             for name in left:
                 _docker(self.cfg, "unpause", name)
             doc = {"stuck": orphans(self.cfg)}
-        _report_stuck(doc["stuck"])
+        _report_stuck(doc["stuck"], out)
 
 
-def _report_stuck(names: list) -> None:
+def _report_stuck(names: list, out=say) -> None:
     for name in names:
-        say(f"WARNING: {name} is still paused. Unpause it: docker unpause {name}")
+        out(f"WARNING: {name} is still paused. Unpause it: docker unpause {name}")
 
 
 # --- the question ----------------------------------------------------------------------
@@ -1229,8 +1250,8 @@ class ServerStart:
         if self.said:
             return
         self.said = True
-        say(f"there is no page and no notification, because the review server cannot be "
-            f"started: {why}. Decide in a terminal.")
+        say_early(f"there is no page and no notification, because the review server cannot be "
+                  f"started: {why}. Decide in a terminal.")
 
     def look(self) -> None:
         if self.proc is not None and self.proc.poll() is not None:
@@ -1261,22 +1282,21 @@ def _duration(seconds: float) -> str:
 def _announce(job: Job, request: approval.Request, again: bool) -> None:
     doc = request.doc
     if again:
-        say("the state changed after it was shown, so nothing was run. This is the new state.")
+        say_early("the state changed after it was shown, so nothing was run. This is the new "
+                  "state.")
     else:
-        # An editor shows the first line of what a failed Git printed, so it
-        # has to be true before and after the decision.
-        say(f"`{job.shown}` runs only after you agree, because it would run programs from files "
-            "a Container can write." if doc["findings"] or not doc["down"] else
-            f"`{job.shown}` runs only after you agree, because Docker does not answer and no "
-            "Container can be paused.")
-    say(("It waits until you decide" if math.isinf(job.cfg.wait) else
-         f"Decide within {_duration(job.cfg.wait)}")
-        + ": in the browser (a notification opens the page) or in a terminal: "
-        f"boxa review show {approval.short(request.id)}")
+        say_early(f"`{job.shown}` runs only after you agree, because "
+                  + ("it would run programs from files a Container can write."
+                     if doc["findings"] or not doc["down"] else
+                     "Docker does not answer and no Container can be paused."))
+    say_early(("It waits until you decide" if math.isinf(job.cfg.wait) else
+               f"Decide within {_duration(job.cfg.wait)}")
+              + ": in the browser (a notification opens the page) or in a terminal: "
+              f"boxa review show {approval.short(request.id)}")
     if doc["down"]:
-        say(f"no Container could be paused, because Docker does not answer: {doc['down']}")
-    tell("\n".join("  " + row for f in doc["findings"] for row in f.split("\n"))
-         or "  There is no program line in the state.")
+        say_early(f"no Container could be paused, because Docker does not answer: {doc['down']}")
+    tell_early("\n".join("  " + row for f in doc["findings"] for row in f.split("\n"))
+               or "  There is no program line in the state.")
 
 
 def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
@@ -1307,7 +1327,7 @@ def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
         time.sleep(0.5 if now - start > CALM_AFTER else 0.1)
 
 
-def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
+def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper, stderr=None) -> int:
     def before_exec() -> None:
         keeper.announce_child()
         signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
@@ -1319,7 +1339,8 @@ def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
     # unpause while Git runs.
     signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
     try:
-        child = subprocess.Popen([cfg.real_git, *args], env=env, preexec_fn=before_exec)
+        child = subprocess.Popen([cfg.real_git, *args], env=env, stderr=stderr,
+                                 preexec_fn=before_exec)
         # The terminal sends an interrupt to Git as well, and Git decides.
         for sig in (signal.SIGINT, signal.SIGQUIT):
             signal.signal(sig, lambda *_: None)
@@ -1332,10 +1353,11 @@ def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
 
 
 class _Hold:
-    """The pause of one command, which can take it more than once."""
+    """The pause of one command, which can take it more than once. ``out``
+    says what goes wrong with it before the command has an outcome."""
 
-    def __init__(self, cfg: Config, keys: list) -> None:
-        self.cfg, self.keys, self.keeper = cfg, keys, None
+    def __init__(self, cfg: Config, keys: list, out) -> None:
+        self.cfg, self.keys, self.out, self.keeper = cfg, keys, out, None
 
     def take(self) -> dict:
         # Blocked, so that no signal falls between the fork and the assignment.
@@ -1344,40 +1366,51 @@ class _Hold:
             self.keeper = Keeper(self.cfg, self.keys)
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
-        return self.keeper.wait_paused()
+        return self.keeper.wait_paused(self.out)
 
-    def drop(self) -> None:
+    def drop(self, out=say) -> None:
         signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
         try:
             if self.keeper is not None:
-                self.keeper.release()
+                self.keeper.release(out)
                 self.keeper = None
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
 
 
-def _say_held(held: dict) -> None:
+def _say_held(held: dict, out) -> None:
     if held["paused"]:
-        say("paused while Git runs: " + ", ".join(held["paused"]))
+        out("paused while Git runs: " + ", ".join(held["paused"]))
     if held["already"]:
-        say("paused by someone else, stays paused: " + ", ".join(held["already"]))
+        out("paused by someone else, stays paused: " + ", ".join(held["already"]))
 
 
 def _carry_out(job: Job, request: approval.Request, action: str, held: dict,
                keeper: Keeper) -> int:
     """After Agree or Abort, with the Containers paused and the state equal."""
-    _say_held(held)
-    args = job.args
-    if action == "abort":
-        args = [*split_globals(job.args)[0], job.command, "--abort"]
-    request.result("running")
-    code = _run_git(job.cfg, args, job.env, keeper)
-    request.result("done", code=code)
-    if action == "abort":
-        say(f"aborted as you decided: git {job.command} --abort ran, none of the programs did."
-            if code == 0 else f"git {job.command} --abort failed. None of the programs ran.")
-        return code or 1  # the command that was asked for did not run
-    return code
+    _say_held(held, say_early)
+    if action != "abort":
+        request.result("running")
+        code = _run_git(job.cfg, job.args, job.env, keeper)
+        request.result("done", code=code)
+        return code
+    args = [*split_globals(job.args)[0], job.command, "--abort"]
+    # What Git says comes after the outcome, which is known only at its end. A
+    # file, because a pipe could stay open in a process that Git leaves behind.
+    with tempfile.TemporaryFile() as fh:
+        request.result("running")
+        code = _run_git(job.cfg, args, job.env, keeper, stderr=fh)
+        request.result("done", code=code)
+        fh.seek(0)
+        words = fh.read().decode("utf-8", "backslashreplace").rstrip("\n")
+    if code == 0:
+        # Alone on standard error: an editor may show its last line instead.
+        say(f"aborted as you decided: git {job.command} --abort ran, none of the programs did.")
+    else:
+        say(f"git {job.command} --abort failed. None of the programs ran.")
+    if words:
+        (tell if code else tell_early)(words)
+    return code or 1  # the command that was asked for did not run
 
 
 def _guarded(job: Job) -> int:
@@ -1387,9 +1420,10 @@ def _guarded(job: Job) -> int:
     for sig in _SIGNALS:
         signal.signal(sig, interrupt)
     cfg = job.cfg
-    hold = _Hold(cfg, job.keys)
+    terminal = has_terminal()
+    hold = _Hold(cfg, job.keys, say if terminal else say_early)
     # Another user (root) cannot be answered through files of this one.
-    by_request = job.kind == CONTINUE and os.geteuid() == cfg.uid and not has_terminal()
+    by_request = job.kind == CONTINUE and os.geteuid() == cfg.uid and not terminal
     request: Optional[approval.Request] = None
     server: Optional[ServerStart] = None
     decided, changes, filed, why = "", 0, time.monotonic(), ""
@@ -1411,8 +1445,8 @@ def _guarded(job: Job) -> int:
                             + (" There is no terminal to ask on." if answer is None else ""))
                         return 1
             names = sorted(held["paused"] + held["already"])
-            if not by_request:
-                _say_held(held)
+            if terminal:  # an editor would show it as the reason when Git fails
+                _say_held(held, say)
             # Only now nothing can change any more: look again.
             if locate(cfg, job.args, job.env) != job.place:
                 raise GuardError("the repository changed while the Containers were being paused; "
@@ -1429,7 +1463,6 @@ def _guarded(job: Job) -> int:
                     raise GuardError(f"Docker does not answer ({down}) and no "
                                      f"{job.command or 'rebase or cherry-pick'} is in progress")
                 if not found and not down:
-                    _say_held(held)
                     return _run_git(cfg, job.args, job.env, hold.keeper)
                 if not all(f["complete"] for f in found):
                     return _confirm_state(cfg, job.args, found, names, job.where)
@@ -1453,7 +1486,7 @@ def _guarded(job: Job) -> int:
             if changes > MAX_CHANGES:
                 raise GuardError("the state changes again and again, so it cannot be decided")
             check_channel(cfg, not down)
-            hold.drop()  # nothing stands still while the owner thinks
+            hold.drop(hold.out)  # nothing stands still while the owner thinks
             new = _file(job, snap, names, down)
             if request is not None:
                 request.result("changed", next=new.id)
@@ -1500,11 +1533,13 @@ def _guarded(job: Job) -> int:
             request.close()
 
 
-def main(lib: str, ctype_was_set: str, args: list) -> int:
+def main(lib: str, ctype: str, args: list) -> int:
+    """``ctype``: the caller's ``LC_CTYPE`` after an ``x``, "" when not set."""
     caller = Caller()
     env = dict(os.environ)
-    if not ctype_was_set:
-        env.pop("LC_CTYPE", None)  # Python sets it itself in a C locale
+    env.pop("LC_CTYPE", None)  # Python sets it itself in a C locale
+    if ctype:
+        env["LC_CTYPE"] = ctype[1:]
     try:
         cfg = read_config(os.path.join(lib, "config"))
     except (GuardError, OSError, ValueError) as exc:

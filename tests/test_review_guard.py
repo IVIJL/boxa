@@ -22,6 +22,8 @@ What is load-bearing here:
     process writes after the pause reaches Git;
   * the container is unpaused on every way out, also after SIGKILL, and
     never while Git still runs;
+  * a locale that is not installed adds nothing to what Git prints, and the
+    caller's locale variables reach Git as they were;
   * the rows of tests/running-rebase.sh are the ones in
     docs/protected-git.md.
 """
@@ -49,10 +51,15 @@ RECORDER = r"""#!/usr/bin/python3 -IS
 import json, os, sys
 with open(@OUT@, "a") as fh:
     fh.write(json.dumps({"pid": os.getpid(), "argv": sys.argv, "cwd": os.getcwd(),
-        "env": {k: v for k, v in os.environ.items()}}) + "\n")
+        "env": dict(row.split("=", 1) for row in open("/proc/self/environ", encoding="utf-8",
+            errors="surrogateescape").read().split("\0") if row)}) + "\n")
 if "config" in sys.argv and os.path.exists(@OUT@ + ".aliases"):
     sys.stdout.write(open(@OUT@ + ".aliases").read())
 """
+
+
+MISSING = "xx_XX.UTF-8"
+LOCALE_NAMES = ("LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME")
 
 
 class Base(unittest.TestCase):
@@ -153,6 +160,72 @@ class PassThrough(Base):
                     got = self.passes(*args, cwd=logical, env=want)["env"]
                     got.pop("_", None)
                     self.assertEqual(got, want)
+
+    def test_the_locale_variables_reach_git_unchanged(self):
+        """Also through guard.py, whose Python sets LC_CTYPE by itself."""
+        base = {k: v for k, v in self.fx.env().items() if not k.startswith(("LC_", "LANG"))}
+        base.update(PWD=self.fx.project, SHLVL="1")
+        for own in ({}, {"LC_ALL": ""}, {"LC_ALL": "C"}, {"LC_ALL": MISSING},
+                    {"LC_ALL": "a b\n${HOME} 'x' \\t \udcff"}, {"LC_CTYPE": ""}, {"LC_CTYPE": "C"},
+                    {"LC_CTYPE": MISSING}, {"LC_CTYPE": "POSIX", "LC_ALL": ""},
+                    {"LANG": MISSING, "LC_TIME": MISSING, "LC_MESSAGES": ""},
+                    {"LANG": "", "LC_ALL": MISSING, "LC_CTYPE": "C.UTF-8"}):
+            for env in (dict(base, **own), dict(own, **base)):  # LC_ALL last, or first
+                for args in (("status",), ("rebase", "main")):
+                    with self.subTest(own=own, args=args):
+                        rows, _ = self.runs(self.fx.layout.bin, *args, env=env, no_fork=False)
+                        self.assertEqual(rows[-1]["argv"][1:], list(args))
+                        rows[-1]["env"].pop("_", None)
+                        self.assertEqual(rows[-1]["env"], env)
+
+    def test_the_wrappers_own_variable_is_never_taken_from_the_caller(self):
+        for extra in ({}, {"LC_ALL": ""}, {"LC_ALL": MISSING}):
+            env = {k: v for k, v in self.fx.env().items() if k != "LC_ALL"}
+            env.update(PWD=self.fx.project, SHLVL="1", **extra)
+            mine = {"_BOXA_GG_LC_ALL": "mine"}
+            for given in (dict(env, **mine), dict(mine, **env)):
+                got = self.passes("status", env=given)["env"]
+                got.pop("_", None)
+                self.assertEqual(got, env)
+
+    def test_nothing_of_the_caller_runs_in_the_wrapper(self):
+        """Neither at the start of `env` and bash nor in a protected Project."""
+        tools = os.path.join(self.fx.tmp, "tools")
+        os.mkdir(tools)
+        ran = f"touch {gs.sq(self.fx.marker('hijack'))}"
+        for name in ("env", "bash", "git", "python3", "touchy"):
+            with open(os.path.join(tools, name), "w") as fh:
+                fh.write(f"#!/bin/sh\n{ran}\n")
+            os.chmod(os.path.join(tools, name), 0o755)
+        functions = {f"BASH_FUNC_{name}%%": f"() {{ {ran}; }}" for name in
+                     ("mapfile", "unset", "exec", "read", "cd", "case", "[", "echo", "_boxa_gg_pass")}
+        env = self.fx.env(PATH=tools + ":/usr/bin:/bin", BASH_ENV=tools + "/touchy",
+                          ENV=tools + "/touchy", PS4=f"$({ran})", LC_ALL=f"$({ran})",
+                          SHELLOPTS="xtrace:noexec", BASHOPTS="extdebug", **functions)
+        for args in (("status",), ("rebase", "main"), ("an-alias",)):
+            with self.subTest(args):
+                rows, _ = self.runs(self.fx.layout.bin, *args, env=env, no_fork=False)
+                self.assertEqual(rows[-1]["argv"][1:], list(args))
+                self.assertFalse(self.fx.fired("hijack"))
+
+    def test_a_locale_that_is_not_installed_changes_no_output(self):
+        self.fx.install()
+        self.fx.git("config", "--global", "alias.st", "status -sb")
+        base = {k: v for k, v in self.fx.env().items() if k != "LC_ALL"}
+        for own in ({"LC_ALL": MISSING}, {"LANG": MISSING}, {"LC_ALL": "", "LANG": MISSING},
+                    {name: MISSING for name in LOCALE_NAMES},
+                    {name: MISSING for name in LOCALE_NAMES if name != "LC_ALL"}):
+            for args in (("status",), ("log", "-1"), ("st",), ("checkout", "no-such-branch"),
+                         ("rebase", "no-such-branch"), ("cherry-pick", "no-such-commit"),
+                         ("no-such-command",), ("-C", "/nonexistent", "status"),
+                         ("--no-such-option",)):
+                with self.subTest(own=own, args=args):
+                    env = dict(base, **own)
+                    want = subprocess.run([gd.REAL_GIT, *args], cwd=self.fx.project, env=env,
+                                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                    got = self.fx.guard(*args, env=env)
+                    self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                     (want.returncode, want.stdout, want.stderr))
 
     def test_an_alias_in_a_protected_project_costs_one_process(self):
         with open(self.out + ".aliases", "w") as fh:
@@ -255,7 +328,7 @@ class Spellings(Base):
                 self.assertFalse(self.fx.fired("planted"), "the line ran")
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("REFUSED", proc.stderr)
-                self.assertIn("exec touch", proc.stderr)
+                self.assertIn("exec touch", proc.stdout)
                 # The same line, the same command, the real Git: it runs.
                 subprocess.run([gd.REAL_GIT, *args], cwd=cwd, env=env(**extra), timeout=60,
                                stdin=subprocess.DEVNULL, capture_output=True)
@@ -276,7 +349,7 @@ class Spellings(Base):
                 self.assertFalse(fx.fired("planted"), "the line ran")
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn(f"{other}/.git/rebase-merge/git-rebase-todo: 1 program line",
-                              proc.stderr)
+                              proc.stdout)
                 subprocess.run([gd.REAL_GIT, *args], cwd=fx.project, env=env, timeout=60,
                                stdin=subprocess.DEVNULL, capture_output=True)
                 self.assertTrue(fx.fired("planted"), "this spelling tests nothing")
@@ -316,7 +389,7 @@ class Spellings(Base):
             with self.subTest(args):
                 proc = self.fx.guard(*args, cwd=cwd)
                 self.assertEqual(proc.returncode, 1)
-                self.assertIn("git-merge-x/run", proc.stderr)
+                self.assertIn("git-merge-x/run", proc.stdout)
 
     def test_a_repository_nested_in_the_project_is_read_too(self):
         nested = os.path.join(self.fx.project, "nested")
@@ -494,7 +567,7 @@ class Question(Base):
                           HOME=self.fx.project, BOXA_REVIEW_POLICY="/nonexistent",
                           XDG_CONFIG_HOME="/nonexistent", TMPDIR=fake)
         proc = self.fx.guard("cherry-pick", "--continue", env=env)
-        self.assertIn("git-merge-x/run", proc.stderr)
+        self.assertIn("git-merge-x/run", proc.stdout)
         self.assertFalse(self.fx.fired("path"))
         self.assertFalse(self.fx.fired("module"))
 
@@ -513,7 +586,7 @@ class Question(Base):
         self.fx.plant(line="noop\n")
         proc = self.fx.guard("rebase", "--continue")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("Docker does not answer", proc.stderr)
+        self.assertIn("Docker does not answer", proc.stdout)
         code, text = self.ask(answer="no\n")
         self.assertEqual(code, 1)
         self.assertTrue(os.path.exists(os.path.join(self.fx.gitdir, "rebase-merge")))
@@ -801,6 +874,7 @@ class Pause(Base):
         term.expect("runs nothing: ")
         term.send("yes\n")
         self.assertEqual(term.finish(), 0, term.text)
+        self.assertIn(f"stays paused: {self.name}", term.text)
         self.assertTrue(self.fx.paused(self.name))
         self.assertEqual(self.fx.pauses(self.name), ["pause"])
 
@@ -812,7 +886,7 @@ class Pause(Base):
         self.assertFalse(os.path.exists(os.path.join(self.fx.engine, "raced")))
         self.assertTrue(self.fx.paused(self.name))
         self.assertNotIn("unpause", self.fx.pauses(self.name))
-        self.assertIn(f"stays paused: {self.name}", proc.stderr)
+        self.assertNotIn("boxa:", proc.stdout + proc.stderr)  # Git's own words only
         # Nor does the next command take it for one a dead guard left.
         self.fx.plant(line="noop\n")
         self.fx.guard("rebase", "--continue")

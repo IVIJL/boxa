@@ -149,7 +149,7 @@ class Installation(unittest.TestCase):
         self.sh("sed -i 's/^wait=.*/wait=0.5/' /usr/local/lib/boxa-git-guard/config", user="root")
         proc = self.sh(PLANT + "\ncd /home/me/app && git rebase --continue")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("exec touch /tmp/fired", proc.stderr)
+        self.assertIn("exec touch /tmp/fired", proc.stdout)
         self.assertEqual(self.out("ls /tmp/fired 2>/dev/null; cd app && git status -s"), "")
         # Installing again is silent and needs no root.
         self.assertIn("installed and current", self.step("enable"))
@@ -160,6 +160,27 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.out("command -v git"), "/usr/bin/git")
         self.sh(PLANT + "\ncd /home/me/app && git rebase --continue")
         self.assertEqual(self.out("ls /tmp/fired"), "/tmp/fired")
+
+    def test_a_missing_locale_adds_nothing_where_sh_is_bash(self):
+        """As on Arch and Omarchy."""
+        self.sh("ln -sf bash /bin/sh", user="root")
+        self.step("enable", "y\n")
+        self.sh(PLANT + "\nrm -rf .git/rebase-merge")
+        for args in ("status", "checkout nothing", "nothing", "-c alias.z='!git status' z"):
+            with self.subTest(args):
+                real, ours = (self.sh(f"cd app; LC_ALL=xx_XX.UTF-8 {git} {args} 2>&1; echo $?")
+                              for git in ("/usr/bin/git", "/usr/local/bin/git"))
+                self.assertEqual(ours.stdout, real.stdout)
+                self.assertNotEqual(ours.stdout, "")
+
+    def test_an_env_that_cannot_start_the_wrapper_is_refused(self):
+        """Every Git command would fail with it."""
+        self.sh("mv /usr/bin/env /usr/bin/env.real; printf '%s\\n' '#!/bin/sh' 'case $1 in -*) "
+                "echo \"env: invalid option\" >&2; exit 125;; esac; exec env.real \"$@\"' "
+                "> /usr/bin/env; chmod 755 /usr/bin/env", user="root")
+        text = self.step("enable", code=1)
+        self.assertIn("coreutils 8.30 or newer has `env -S`): env: invalid option", text)
+        self.assertEqual((self.files(), self.calls()), ("", 0))
 
     def test_a_refused_sudo_changes_nothing(self):
         self.sh("touch /etc/sudo-denies", user="root")

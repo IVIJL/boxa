@@ -565,9 +565,22 @@ in one of two complete ways:
   The three decisions ask on the terminal. Without one they decide nothing.
 
 The command that waits prints the exact `boxa review show` line at once, and
-the program lines below it. An editor shows Git's output only at the end; its
-error dialog tends to show the first line, so that one is true at any time:
-"`git rebase --continue` runs only after you agree, because ...".
+the program lines below it. It prints them on **standard output**. Standard
+error stays empty until there is an outcome and begins with it (issue 22),
+because an editor reads the output only at the end and shows one line of
+standard error in its dialog: "boxa: rejected, nothing was run. The rebase is
+still in progress." VS Code takes the first line, or the last one when there
+was standard output as well (read in the code of 1.117), so after Reject,
+Abort and an interrupt that line is the only one. What Git says during a
+successful Abort goes to standard output, and after a failed one below the
+outcome. After Agree standard error is Git's own.
+
+The price: `git rebase --continue >/dev/null` without a terminal hides how to
+decide. The notification and `boxa review list` still say it. When an agreed
+command fails, VS Code shows the last line of Git's error, not the first.
+
+Without a terminal the guard says nothing about the pause of a command that
+needs no decision, so its output is Git's own.
 
 | You choose, or what happens | Result |
 | --- | --- |
@@ -623,8 +636,8 @@ Otherwise the click could end in "run `boxa review open` in a terminal".
 (path of the real Git, Docker command and endpoint, your home, the paths of
 the policy, the Project registry, the review inbox and state, and the Boxa
 scripts that start the review server) are root-owned files in `/usr/local/bin/git` and
-`/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` and
-`/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
+`/usr/local/lib/boxa-git-guard/`. It starts `/bin/bash -p` (through
+`/usr/bin/env -S`, see below) and `/usr/bin/python3 -I -S`, which ignore `BASH_ENV`, `PYTHONPATH` and packages
 of the user. `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and
 `BOXA_REVIEW_*` and `XDG_*` of the caller do not influence it; they reach the
 real Git only. One exception decides nothing: a review server that the guard
@@ -647,9 +660,19 @@ bytes that were read before the question.
 Which aliases exist is only known to Git, and it reads them from its
 configuration, which is protected in the Shared checkout.
 
+**A locale that is not installed.** VS Code sets `LC_ALL=en_US.UTF-8`. When
+that locale is missing, bash prints a warning before it runs the first line of
+a script, also when it is started as `sh`. So the first line of the wrapper
+starts bash through `/usr/bin/env -S` with `LC_ALL=C`, and the wrapper puts the
+caller's value back at once. Git gets every `LC_*` and `LANG` as they were, also
+an empty `LC_ALL`. This needs coreutils 8.30 or newer; the installation tries
+the line and refuses when it does not work. The name `_BOXA_GG_LC_ALL` is the
+wrapper's: a value of the caller is not used and does not reach Git.
+
 **Cost** (Git 2.47.3, this Container, `git status` in a small repository):
-1000 calls took 2.2-2.9 s with the real Git and 3.4-4.6 s through the wrapper,
-so 1.2-1.8 ms per call and no additional process. One spelling cannot be
+1000 calls took 2.2 s with the real Git and 4.0-4.1 s through the wrapper
+(3.5-3.6 s before `env` was added), so 1.8 ms per call and no additional
+process. One spelling cannot be
 decided without a process: an alias or an external command (`git lfs`) inside
 a protected Project costs one `git config`, about 4 ms. `rebase`,
 `cherry-pick` and `pull` there start Python, about 70 ms; a plain rebase, whose
@@ -680,8 +703,6 @@ protected Project none of this happens.
 - A Container that is started or unpaused by hand while Git runs, and one
   that reaches the Project through a named volume instead of a bind mount.
 - Native Linux and macOS: no evidence, and the installation refuses there.
-- With `LC_ALL` set to a locale that is not installed, bash prints one
-  warning per call.
 
 ### A rebase that is still running
 

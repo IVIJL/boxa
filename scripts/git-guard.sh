@@ -1,7 +1,8 @@
-#!/bin/bash -p
+#!/usr/bin/env -S -u _BOXA_GG_LC_ALL _BOXA_GG_LC_ALL=${LC_ALL} LC_ALL=C /bin/bash -p
 # boxa-git-guard: installed by `boxa review git-guard install` as /usr/local/bin/git
+# shellcheck shell=bash
 # =============================================================================
-# Git guard of the host (ADR 0040, issue 17)
+# Git guard of the host (ADR 0040, issues 17 and 22)
 # =============================================================================
 # Stands in front of the host's Git. Every command but a few becomes the real
 # Git through `exec`, so no extra process exists. A command that can run a
@@ -13,7 +14,27 @@
 # to root. `-p` makes bash ignore BASH_ENV, SHELLOPTS and functions from the
 # environment. Every variable has a prefix, because assigning to a name the
 # caller exported would change the environment of the real Git.
+#
+# bash warns on stderr about an LC_ALL that is not installed before it runs the
+# first line, and an editor shows that instead of Git's error. So `env` starts
+# bash (through `exec`, no process) with LC_ALL=C and the caller's value aside.
 # =============================================================================
+
+# Put LC_ALL back before anything else. Empty stands for "empty" and for "not
+# set": `env` changes a variable in its place and adds a new one at the end, so
+# LC_ALL is the last one only when the caller had none.
+if [ -n "${_BOXA_GG_LC_ALL+x}" ]; then
+    _boxa_gg_env=()
+    [ -n "$_BOXA_GG_LC_ALL" ] || mapfile -d '' -t _boxa_gg_env < /proc/self/environ
+    {
+        if [ "${_boxa_gg_env[*]: -1}" = LC_ALL=C ]; then
+            unset LC_ALL
+        else
+            LC_ALL="$_BOXA_GG_LC_ALL"
+        fi
+    } 2>/dev/null   # the same warning again
+    unset _BOXA_GG_LC_ALL _boxa_gg_env
+fi
 
 _boxa_gg_lib=/usr/local/lib/boxa-git-guard
 _boxa_gg_real=/usr/bin/git
@@ -39,7 +60,7 @@ _boxa_gg_guard() {
     fi
     exec /usr/bin/python3 -I -S -B -c \
         'import sys; sys.path.insert(0, sys.argv[1]); from review.guard import main; sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))' \
-        "$_boxa_gg_lib" "${LC_CTYPE+set}" "${_boxa_gg_args[@]}"
+        "$_boxa_gg_lib" "${LC_CTYPE+x$LC_CTYPE}" "${_boxa_gg_args[@]}"
 }
 
 # Commands that run nothing from rebase or cherry-pick state (docs/protected-git.md,
