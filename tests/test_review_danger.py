@@ -214,6 +214,21 @@ class Show(Base):
                 fh.write(data + b"\n")
         return self.svc.states.view(self.one()), move
 
+    def test_a_nul_byte_in_the_state_is_a_reason_not_a_crash(self):
+        for name in ("head-name", "orig-head"):
+            with self.subTest(name):
+                self.fx.plant()
+                path = os.path.join(self.fx.gitdir, "rebase-merge", name)
+                with open(path, "wb") as fh:
+                    fh.write(b"refs/heads/main\0x\n")
+                state = self.one()
+                shown = self.svc.states.view(state)
+                self.assertIn(f"{name} contains a NUL byte", shown["problem"])
+                self.assertEqual(danger.possible(shown), [])
+                self.assertIn("NUL byte", self.page(self.user()))
+                self.assertFalse(self.svc.states.decide(state, "abort", "x")["good"])
+                shutil.rmtree(os.path.dirname(path))
+
     def chain(self, start, *subjects, date="2020-01-01T00:00:00Z"):
         made = [start]
         for subject in subjects:

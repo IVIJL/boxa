@@ -145,8 +145,10 @@ def _loss(cfg: guard.Config, state: State) -> dict:
     rest is for a view and may be cut; ``binds`` stands for all of it: where
     the branch is and every commit that is lost."""
     def read(name: str) -> str:
-        data = fsops.read_regular(os.path.join(state.gitdir, name), 1024)
-        return os.fsdecode((data or b"").strip())
+        data = fsops.read_regular(os.path.join(state.gitdir, name), 1024) or b""
+        if b"\0" in data:  # Git ends the name there; as an argument it is an error
+            raise guard.GuardError(f"{name} contains a NUL byte")
+        return os.fsdecode(data.strip())
 
     def git(*args: str) -> tuple:
         code, out = guard._query(cfg, state.gitdir, *args)
