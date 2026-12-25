@@ -76,7 +76,8 @@ start, no MCP server is available, and `docker logs` of the Container shows
 the reason. The agent's Container keeps running with its own protection.
 Where the filesystem has no idmap support, the broker keeps the view its
 namespace was copied with. That view has the launcher's mounts and pins, and
-it is verified the same way. A Project without the opt-in gets none of this.
+it is verified the same way. A refused idmap can leave a plain bind over them;
+then the mounts of the table are made again first. A Project without the opt-in gets none of this.
 
 Plain host Git follows the links for reads and writes. `git config`,
 `git remote add`, `git push -u` and DWIM tracking on the host write into the

@@ -115,7 +115,8 @@ remount_workspace_idmapped() {
 # Project, so it covers the launcher's read-only Protected store and the pinned
 # links of the root phase. The same code makes them again here, from the same
 # plan, and verifies the view. In the fallback view, which still has the
-# inherited mounts, it adds nothing and only verifies.
+# inherited mounts, it adds nothing and only verifies, unless the refused idmap
+# left a plain bind behind (mount(2)): then it makes them again too.
 protect_workspace_git() {
     /usr/local/bin/boxa-git-protection protect >/dev/null
 }
