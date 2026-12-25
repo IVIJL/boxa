@@ -24,6 +24,12 @@ does not own the outer one. ``mount`` is the one of the machine that runs the
 tests, called through its own loader, because the image's util-linux (2.38)
 has no ``X-mount.idmap``.
 
+What a refused idmap leaves behind depends on that ``mount``. With the new
+mount API it sets the idmap on a detached tree and mounts nothing. With
+mount(2) the plain bind is already there when the idmap fails, and it stays on
+top of the Project (seen on a WSL2 host with 2.39.3). The fallback cases run
+with both: ``LIBMOUNT_FORCE_MOUNT2=always`` makes libmount use mount(2).
+
 Skipped when Docker, the image or an idmap-capable ``mount`` is missing;
 nothing is built or pulled.
 """
@@ -61,7 +67,12 @@ cat > /usr/local/bin/mount-real <<EOS
 #!/bin/sh
 exec $loader --library-path $libs /outer/usr/bin/mount "\$@"
 EOS
-printf '#!/bin/sh\nexec /usr/local/bin/mount-real "$@"\n' > /usr/local/bin/mount
+cat > /usr/local/bin/mount <<'EOS'
+#!/bin/sh
+/usr/local/bin/mount-real "$@"; rc=$?
+case "$*" in *X-mount.idmap*) cut -d' ' -f4-6 /proc/self/mountinfo > /tmp/after-idmap ;; esac
+exit $rc
+EOS
 cat > /usr/local/bin/boxa-mcp-broker <<'EOS'
 #!/bin/sh
 echo "BROKER-STARTED $$ $(id -u)"
@@ -93,7 +104,7 @@ class BrokerContainer:
     """The root phase of one Container up to the start of the broker."""
 
     def __init__(self, fx: gs.GitFixture, protected: bool = True,
-                 fs: str = "tmpfs") -> None:
+                 fs: str = "tmpfs", mount2: str = "auto") -> None:
         self.fx, self.protected = fx, protected
         self.name = f"boxa-git-test-{uuid.uuid4().hex[:10]}"
         args = ["docker", "run", "-d", "--name", self.name, "--label",
@@ -102,7 +113,7 @@ class BrokerContainer:
                 "--security-opt", "apparmor=unconfined",
                 "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "LC_ALL=C",
                 "-e", f"BOXA_PROJECT_HOST_PATH={fx.project}", "-e", f"P={fx.project}",
-                "-e", f"FS={fs}", "-e", f"G={fx.gitdir}", "-e", f"S={fx.store}",
+                "-e", f"FS={fs}", "-e", f"LIBMOUNT_FORCE_MOUNT2={mount2}", "-e", f"G={fx.gitdir}", "-e", f"S={fx.store}",
                 "-v", f"{fx.tmp}:/seed:ro", "-v", "/usr:/outer/usr:ro"]
         if protected:
             args += ["-e", "BOXA_GIT_PROTECTION=1"]
@@ -142,9 +153,11 @@ class BrokerContainer:
     def start_broker(self, before: str = ":") -> str:
         """Start the namespace as the entrypoint does; return its log once the
         broker runs or the script ended. ``before`` runs inside the new
-        namespace, ahead of the script."""
+        namespace, ahead of the script. /tmp/inherited keeps the mount table
+        the script finds."""
         self.must("unshare --mount --propagation private -- bash -c "
-                  + gs.sq(before + "\nexec bash /usr/local/bin/mcp-broker-namespace")
+                  + gs.sq(before + "\ncut -d' ' -f4-6 /proc/self/mountinfo > /tmp/inherited"
+                          "\nexec bash /usr/local/bin/mcp-broker-namespace")
                   + " > /tmp/broker.log 2>&1 & pid=$!; echo $pid > /tmp/broker.pid; "
                   "for _ in $(seq 300); do grep -q BROKER-STARTED /tmp/broker.log && exit 0; "
                   "kill -0 $pid 2>/dev/null || { wait $pid; echo \"exit $?\" >> /tmp/broker.log; "
@@ -164,6 +177,10 @@ class BrokerContainer:
         """The broker's mount table, without the ids that differ per run."""
         rows = self.inside("cat /proc/self/mountinfo").stdout.splitlines()
         return "\n".join(" ".join(r.split()[3:6]) for r in rows)
+
+    def bind_left(self) -> bool:
+        """Did the refused idmap leave a mount behind? Read right after it."""
+        return self.must("cat /tmp/after-idmap") != self.must("cat /tmp/inherited")
 
     def close(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
@@ -300,38 +317,67 @@ class BrokerView(unittest.TestCase):
             printf '[include]\\n\\tpath = /x\\n' >> "$S/config" """)
         self.assert_broker_refused(c, log, "include.path")
 
-    def test_the_fallback_view_keeps_the_inherited_protection(self):
-        """ramfs refuses an idmap as 9p does. The broker then has the view
-        its namespace was copied with, the protection mounts included."""
-        c = self.container(fs="ramfs")
-        log = c.start_broker(before="cut -d' ' -f4-6 /proc/self/mountinfo > /tmp/inherited")
+    def fallback_containers(self):
+        """One container for each way ``mount`` treats a refused idmap. ramfs
+        refuses it as 9p does."""
+        # World-writable, so a refusal comes from the mount and not from the
+        # owner. The rest of the work tree keeps its modes.
+        subprocess.run(["chmod", "-R", "a+rwX", self.fx.gitdir,
+                        os.path.join(self.fx.project, "libs/sub/.git")], check=True)
+        for mount2 in ("auto", "always"):
+            yield mount2, self.container(fs="ramfs", mount2=mount2)
+
+    def assert_fallback_holds(self, c: BrokerContainer, log: str) -> None:
         self.assertIn("READ-ONLY workspace access", log)
         self.assertIn("BROKER-STARTED", log)
-        self.assertEqual(c.mountinfo().strip(), c.must("cat /tmp/inherited").strip())
         self.assertNotIn("idmapped", c.mountinfo())
+        before = store_files(c)
+        for name, script in WRITES + REPLACEMENTS:
+            with self.subTest(name):
+                proc = c.server(script)
+                self.assertNotEqual(proc.returncode, 0, "the server's write succeeded")
+                self.assertRegex(proc.stderr, "Read-only file system|Device or resource busy")
+        self.assertEqual(store_files(c), before)
         self.assertEqual(c.server('cat "$P/README.md"').returncode, 0)
         self.assertNotEqual(c.server('echo x > "$P/x"').returncode, 0)
-        for name, path in (("hook", "$G/hooks/pre-push"), ("helper", "$S/helpers/check")):
-            with self.subTest(name):  # mode 0777, so only the mount refuses
-                proc = c.server(f'echo x >> "{path}"')
-                self.assertIn("Read-only file system", proc.stderr)
+
+    def test_the_fallback_view_keeps_the_inherited_protection(self):
+        for mount2, c in self.fallback_containers():
+            with self.subTest(mount2=mount2):
+                log = c.start_broker()
+                self.assert_fallback_holds(c, log)
+                if mount2 == "always":
+                    self.assertTrue(c.bind_left(), "mount(2) left no bind: nothing reproduced")
+                if not c.bind_left():
+                    self.assertEqual(c.mountinfo().strip(), c.must("cat /tmp/inherited").strip())
 
     def test_a_fallback_view_that_does_not_verify_stops_the_broker(self):
-        c = self.container(fs="ramfs")
-        log = c.start_broker(before='mount -o remount,bind,rw "$S"')
-        self.assert_broker_refused(c, log, "is not mounted read-only")
+        for mount2, c in self.fallback_containers():
+            with self.subTest("an include in the store", mount2=mount2):
+                log = c.start_broker(before="""
+                    mount -o remount,bind,rw "$S"
+                    printf '[include]\\n\\tpath = /x\\n' >> "$S/config"
+                    mount -o remount,bind,ro "$S" """)
+                self.assert_broker_refused(c, log, "include.path")
+        for mount2, c in self.fallback_containers():
+            with self.subTest("a writable store mount", mount2=mount2):
+                log = c.start_broker(before='mount -o remount,bind,rw "$S"')
+                if c.bind_left():
+                    # The bind covers the damaged mount too, so the script
+                    # makes a new read-only one: the broker may run.
+                    self.assert_fallback_holds(c, log)
+                else:
+                    self.assert_broker_refused(c, log, "is not mounted read-only")
 
     def test_a_project_without_the_opt_in_gets_todays_namespace(self):
         c = self.container(protected=False)
         log = c.start_broker(before="""
-            cut -d' ' -f4-6 /proc/self/mountinfo > /tmp/inherited
             printf '#!/bin/sh\\necho called >> /tmp/called\\n' > /tmp/w; chmod 755 /tmp/w
             mount --bind /tmp/w /usr/local/bin/boxa-git-protection""")
         self.assertRegex(log, r"\ABROKER-STARTED \d+ 1001\n\Z")
         self.assertNotEqual(c.root("test -e /tmp/called").returncode, 0)
         new = [r for r in c.mountinfo().splitlines()
-               if r not in c.must("cat /tmp/inherited").splitlines()
-               and "boxa-git-protection" not in r]
+               if r not in c.must("cat /tmp/inherited").splitlines()]
         self.assertEqual(new, [f"/ {self.fx.project} rw,relatime,idmapped"])
         self.assert_work_tree_is_shared(c)
 
