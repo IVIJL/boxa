@@ -271,7 +271,9 @@ class SteppedClock(SessionBase):
 class Decisions(SessionBase):
     def test_missing_or_foreign_csrf_refused(self):
         fields = self.decide_fields()
-        for token in ("", "0" * 64, fields["csrf"][:-1] + "0"):
+        real = fields["csrf"]
+        one_off = real[:-1] + ("1" if real.endswith("0") else "0")
+        for token in ("", "0" * 64, one_off):
             with self.subTest(token=token):
                 status, _, _ = self.user.post(f"/p/{self.rec['id']}/decide",
                                               dict(fields, csrf=token))

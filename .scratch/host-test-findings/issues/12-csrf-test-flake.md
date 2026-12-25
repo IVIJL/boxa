@@ -1,6 +1,6 @@
 # 12 — The test of a foreign CSRF token always uses a foreign one
 
-Status: ready-for-agent
+Status: done
 
 ## Parent
 
@@ -15,10 +15,10 @@ in 16 runs. The server is right.
 
 ## Acceptance criteria
 
-- [ ] The foreign token differs from the real one in every run, still by one character only.
-- [ ] Shown with a real token that ends in `0`: the old test fails, the new one passes.
-- [ ] Other tests that change a random value the same way are searched for and fixed.
-- [ ] The production code does not change.
+- [x] The foreign token differs from the real one in every run, still by one character only.
+- [x] Shown with a real token that ends in `0`: the old test fails, the new one passes.
+- [x] Other tests that change a random value the same way are searched for and fixed.
+- [x] The production code does not change.
 
 ## Blocked by
 
@@ -27,3 +27,10 @@ None — can start immediately.
 ## Comments
 
 **2026-12-25:** Created on the owner's word ("I certainly want everything fixed").
+
+**2026-12-25, implementation (not reviewed):**
+
+- The last character of the foreign token is now `1` when the real one ends in `0`, else `0`.
+- Proof: the old and the new test ran against the real server with its key changed until the token of the page ended in each of the 16 digits. Old: fails for `0` only. New: passes for all 16. This was a throwaway script; no extra test was added.
+- Searched all of `tests/` for values changed by one character, for fixed tokens and digests, and for the words forged, foreign and wrong: no other test does it. The others use a whole constant (`"0" * 64`), which a random value does not hit in practice.
+- `tests.test_review_session`: 32 pass. No production code changed.
