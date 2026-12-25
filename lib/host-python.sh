@@ -54,7 +54,9 @@ host_python::build_id() {
 
 # True when PYTHON runs the host commands. Otherwise HOST_PYTHON_WHY says why.
 # -S and -B: the question writes nothing and loads nobody's packages. The
-# modules are the ones a distribution puts into a separate package.
+# modules are the ones a distribution puts into a separate package, or that a
+# build leaves out without a library. Of those with a C part it is loaded, not
+# only looked for; the rest of the module would triple the time.
 host_python::fits() {
     local min out rc=0
     min="$(host_python::conf min)"
@@ -65,7 +67,15 @@ print("%d.%d.%d" % sys.version_info[:3])
 if list(sys.version_info[:2]) < [int(n) for n in sys.argv[1].split(".")]:
     sys.exit(3)
 from importlib.util import find_spec
-lost = [m for m in ("ctypes", "http", "json", "sqlite3", "ssl", "tomllib") if not find_spec(m)]
+lost = []
+for name in ("ctypes", "http", "json", "sqlite3", "ssl", "tomllib"):
+    try:
+        if not find_spec(name):
+            raise ImportError
+        if name in ("ctypes", "sqlite3", "ssl"):
+            __import__("_" + name)
+    except ImportError:
+        lost.append(name)
 if lost:
     print(" ".join(lost))
     sys.exit(4)

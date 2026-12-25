@@ -96,3 +96,9 @@ The open questions above have no answer from the owner. The host agent proposes 
 - **Cost:** the choice adds 8 ms to a host command with the system Python and 13 ms with Boxa's own. The archive stays with the build, so about 130 MB on disk.
 - **Found, not changed:** a signal that reaches a waiting guarded command between `os.close(fd)` and `fd = nxt` in `fsops.open_dir_nofollow` is lost: the cleanup closes the descriptor twice and its `OSError` hides the interruption. The command waits on and runs nothing. It is older than this issue and made `test_a_killed_or_interrupted_command` fail 3 times in repeated runs, all with the guard on 3.9; 17 runs on 3.13 passed, but the cause does not depend on the version.
 - **Not exercised:** a real Mac, ARM64, a whole `install.sh` and `boxa update`, a real `sudo` password, Omarchy.
+
+**2026-12-25, Codex final review, round 1:** One finding [P2], reproduced with a failing test and fixed.
+
+- **The check only looked whether a module is there** (`lib/host-python.sh`). A Python with `ctypes` but without `_ctypes` passed, and so did one without `_sqlite3` or `_ssl`. The check now loads these three C parts. `http`, `json` and `tomllib` need none. Importing the six modules whole takes 35 ms instead of 18 (9 before), at every host command.
+- The guard's own check was right: it imports everything the guard uses. Tried with `_ctypes`, `termios` and `select` missing.
+- Tests: 1 new in `test_host_python.py`. All review tests and `test_host_python.py`: 526, 0 skipped.

@@ -190,6 +190,19 @@ exec(sys.argv.pop(1))" "$5" "$6"
         self.assertRegex(box.chosen(), r"is Python 3\.\d+\.\d+ without the modules json ssl$")
         self.assertEqual(box.probe(), "missing")
 
+    def test_a_module_whose_c_part_does_not_load_does_not_fit(self):
+        """The package is there, and `import ctypes` fails: a Python built
+        without libffi, or whose library is gone."""
+        for name in ("ctypes", "sqlite3", "ssl"):
+            with self.subTest(name):
+                box = self.machine(f'''#!/bin/sh
+exec {sys.executable} -I -S -B -c "import sys
+sys.modules['_{name}'] = None
+exec(sys.argv.pop(1))" "$5" "$6"
+''')
+                self.assertRegex(box.chosen(), rf"is Python 3\.\d+\.\d+ without the modules {name}$")
+                self.assertEqual(box.probe(), "missing")
+
     def test_the_stub_of_macos_is_not_started(self):
         """It opens a dialog while Apple's command line tools are missing."""
         box = self.machine()
