@@ -1206,6 +1206,7 @@ class ServerStart:
 
     def start(self) -> None:
         cfg, env = self.cfg, self.env
+        self.next_at = time.monotonic() + SERVER_EVERY
         if self.proc is not None:
             return
         root = reachable(cfg.scripts, known_roots(cfg.home, cfg.policy, cfg.inbox, cfg.projects))
@@ -1239,6 +1240,8 @@ class ServerStart:
                 self.failed(gitlayout._printable(rows[0]) if rows else "it failed")
             self.proc.stderr.close()
             self.proc = None
+        if time.monotonic() >= self.next_at:
+            self.start()  # it may have crashed since; a running one is left alone
 
 
 def _file(job: Job, snap: dict, names: list, down: str) -> approval.Request:
@@ -1279,7 +1282,6 @@ def _announce(job: Job, request: approval.Request, again: bool) -> None:
 def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
     """The outcome of the request. Nothing is paused meanwhile."""
     gitdirs, look_at, start = job.gitdirs(), 0.0, time.monotonic()
-    server_at = start + SERVER_EVERY
     while True:
         outcome = request.outcome()
         if outcome:
@@ -1302,9 +1304,6 @@ def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
                 CALM_LOOK if now - start > CALM_AFTER else LOOK_EVERY,
                 20 * (time.monotonic() - now))
         server.look()
-        if now >= server_at:  # it may have crashed since; a running one is left alone
-            server_at = now + SERVER_EVERY
-            server.start()
         time.sleep(0.5 if now - start > CALM_AFTER else 0.1)
 
 

@@ -88,3 +88,7 @@ Design decisions and deviations:
 - No time limit: "we cannot reject something the user has not managed to read", it may be the next day. The request waits as long as the command does. A restart of the machine or a closed editor ends it, nothing runs, and Continue asks again. The guard looks less often after ten minutes, restarts a crashed review server, and gives up on a changing state only when five changes come within a minute of each other.
 - The one-time link of the notification stays, valid until it is used or the request ends. When it was used and no browser session is left, the server sends a new notification, so the way back never needs a terminal.
 - With Docker stopped a harmless state is a request too instead of a refusal. The page works then, because the review server is a host process. Without a rebase in progress there is nothing to ask and the command ends with the reason.
+
+**2026-12-25, Codex review of issue 18, round 3 (commit 1948a34):** one finding, reproduced with a failing test and fixed.
+
+- [P2] The timer that starts a crashed review server again began anew with every request, so a state that changes every few minutes put the start off for good. The timer now belongs to the waiting command.

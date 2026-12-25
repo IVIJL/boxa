@@ -750,6 +750,26 @@ class Ends(Base):
         approval.decide(self.fx.state, doc["id"], "reject", doc["digest"])
         self.ends(proc, 1)
 
+    def test_a_crashed_server_comes_back_while_the_state_keeps_changing(self):
+        """Each change files a new request; that must not put the start off."""
+        self.fx.stop_server()
+        self.edit_guard(SERVER_EVERY="3.0", RESTED="0.0")
+        self.fx.plant()
+        proc = self.start()
+        doc = self.fx.request()
+        store = self.fx.review.store
+        gd.wait_for(lambda: lifecycle.running_server(store), what="a review server")
+        first = lifecycle.running_server(store)["pid"]
+        os.kill(first, signal.SIGKILL)
+        end, back = time.monotonic() + 15, False
+        while not back and time.monotonic() < end:
+            self.add_to(doc)
+            time.sleep(1.2)
+            back = (lifecycle.running_server(store) or {"pid": first})["pid"] != first
+        self.assertTrue(back, "no new review server")
+        proc.terminate()
+        proc.communicate()
+
     def test_a_time_limit_counts_as_reject(self):
         """The installation sets none; the configuration can."""
         self.fx.install(wait=1.5)
