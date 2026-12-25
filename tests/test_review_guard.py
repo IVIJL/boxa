@@ -1009,7 +1009,10 @@ class Pause(Base):
         self.assert_released()
 
     def test_a_job_in_a_paused_container_stands_still_and_goes_on(self):
-        self.box.sh("(while :; do date +%s%N >> /tmp/ticks; sleep 0.02; done) >/dev/null 2>&1 &")
+        # Not `date`: a step of the wall clock would look like a pause. The
+        # uptime has a resolution of 0.01 s.
+        self.box.sh("(while read -r up _ < /proc/uptime; do echo $up >> /tmp/ticks; sleep 0.02; "
+                    "done) >/dev/null 2>&1 &")
         self.fx.plant()
         term = self.fx.terminal("rebase", "--continue")
         term.expect("runs nothing: ")
@@ -1017,10 +1020,10 @@ class Pause(Base):
         term.send("no\n")
         term.finish()
         time.sleep(0.3)
-        ticks = [int(t) for t in self.box.sh("cat /tmp/ticks").stdout.split()]
+        ticks = [float(t) for t in self.box.sh("cat /tmp/ticks").stdout.split()]
         gaps = sorted(b - a for a, b in zip(ticks, ticks[1:]))
-        self.assertGreater(gaps[-1], 1.4e9, "the clock went on, the process did not")
-        self.assertLess(gaps[-2], 1e9)
+        self.assertGreater(gaps[-1], 1.4, "the clock went on, the process did not")
+        self.assertLess(gaps[-2], 1)
 
 
 if __name__ == "__main__":

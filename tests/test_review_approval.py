@@ -902,6 +902,16 @@ class Ends(Base):
         self.assertIn("nobody decided within 1.5 seconds, so nothing was run", text)
         self.assert_over(doc, "which counts as Reject. Nothing was run.")
 
+    def test_a_time_limit_does_not_follow_a_step_of_the_clock(self):
+        request = approval.Request(self.fx.state, {"op": "rebase"}, 60)
+        self.addCleanup(request.close)
+        now, boot = time.time(), time.clock_gettime(time.CLOCK_BOOTTIME)
+        for step in (3600, -3600):
+            with mock.patch.object(approval.time, "time", return_value=now + step):
+                self.assertFalse(request.expired())
+                with mock.patch.object(approval.time, "clock_gettime", return_value=boot + 61):
+                    self.assertTrue(request.expired())
+
     def test_the_installation_sets_no_limit(self):
         from review import guardhost
         with mock.patch.object(guardhost.shutil, "which", return_value="/usr/bin/docker"):

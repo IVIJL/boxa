@@ -51,6 +51,7 @@ __all__ = [
     "proposal_digest",
     "sha256",
     "new_id",
+    "since_boot",
 ]
 
 RETENTION_SECONDS = 30 * 24 * 3600
@@ -77,6 +78,12 @@ def sha256(data: bytes) -> str:
 
 def new_id() -> str:
     return secrets.token_hex(16)
+
+
+def since_boot() -> float:
+    """Seconds on a clock nobody sets, the same for every process of this boot.
+    It goes on while the machine sleeps; on macOS ``CLOCK_MONOTONIC`` does."""
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
 def proposal_digest(kind: str, op_id: str, project_key: str, target_id: str,
@@ -257,8 +264,9 @@ class Store:
         """Mint a single-use launch secret; only its hash is written. Without
         a ``ttl`` it lives until :meth:`drop_ticket` or the end of the server."""
         secret = secrets.token_urlsafe(32)
-        doc = {"instance": instance, "expires": None if ttl is None else self.clock() + ttl,
-               "next": next_path}
+        # ``ends`` counts. A server from before an update reads ``expires``.
+        doc = {"instance": instance, "ends": None if ttl is None else since_boot() + ttl,
+               "expires": None if ttl is None else self.clock() + ttl, "next": next_path}
         dfd = fsops.open_dir_nofollow(self._p("tickets"))
         try:
             name = sha256(secret.encode())
@@ -295,8 +303,8 @@ class Store:
             doc = json.loads(raw)
         except ValueError:
             return None
-        expires = doc.get("expires", 0)
-        if doc.get("instance") != instance or (expires is not None and self.clock() > expires):
+        ends = doc.get("ends", 0)
+        if doc.get("instance") != instance or (ends is not None and since_boot() > ends):
             return None
         nxt = doc.get("next", "/")
         return nxt if isinstance(nxt, str) else "/"
@@ -325,13 +333,17 @@ class Store:
         for name in os.listdir(tdir):
             path = os.path.join(tdir, name)
             try:
-                if self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS:
-                    doc = self._read_json(path) or {}
+                doc = self._read_json(path) or {}
+                if instance is None or doc.get("instance") != instance:
+                    over = self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS
+                else:
                     # One without an end belongs to a request of the running
                     # server, and a spent one explains itself until it ends.
-                    if doc.get("instance") != instance or (
-                            doc.get("expires", 0) is not None and not name.endswith(".used")):
-                        os.unlink(path)
+                    ends = doc.get("ends", 0)
+                    over = ends is not None and since_boot() > ends \
+                        and not name.endswith(".used")
+                if over:
+                    os.unlink(path)
             except FileNotFoundError:
                 pass
 

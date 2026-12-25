@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -187,11 +189,10 @@ class Tickets(SessionBase):
     def test_ticket_for_another_instance_or_expired_is_refused(self):
         secret = self.f.svc.store.create_ticket("0" * 32, "/")
         self.assertEqual(rs.Browser(self.server).get(f"/auth/{secret}")[0], 403)
-        now = [1000.0]
-        self.f.svc.store.clock = lambda: now[0]
         secret = self.f.svc.store.create_ticket(self.server.instance, "/")
-        now[0] += review_store.TICKET_TTL_SECONDS + 1
-        self.assertEqual(rs.Browser(self.server).get(f"/auth/{secret}")[0], 403)
+        later = review_store.since_boot() + review_store.TICKET_TTL_SECONDS + 1
+        with mock.patch.object(review_store, "since_boot", return_value=later):
+            self.assertEqual(rs.Browser(self.server).get(f"/auth/{secret}")[0], 403)
 
     def test_ticket_files_hold_only_hashes(self):
         secret = self.f.svc.store.create_ticket(self.server.instance, "/")
@@ -215,6 +216,56 @@ class Tickets(SessionBase):
         self.assertEqual(browser.get("/")[0], 200)
         now[0] += 31 * 60
         self.assertEqual(browser.get("/")[0], 401)
+
+
+class SteppedClock(SessionBase):
+    """Someone sets the wall clock while a link or a session lives."""
+
+    def setUp(self):
+        super().setUp()
+        self.wall = self.passed = 0.0  # the step, and the time that really passed
+        wall, boot = time.time, time.clock_gettime
+        for name, stand_in in (
+                ("time", lambda: wall() + self.wall + self.passed),
+                ("clock_gettime", lambda clock: boot(clock) + self.passed)):
+            patch = mock.patch.object(time, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.store = self.f.svc.store
+        self.store.clock = lambda: time.time()
+
+    def open(self, secret):
+        return rs.Browser(self.server).get(f"/auth/{secret}")[0]
+
+    def test_a_launch_link_lives_two_minutes_whatever_the_clock_says(self):
+        for step in (5, -5, 3600, -3600):
+            for passed, status in ((118, 303), (122, 403)):
+                for gc in (False, True):
+                    with self.subTest(step=step, passed=passed, gc=gc):
+                        self.wall = self.passed = 0.0
+                        secret = self.store.create_ticket(self.server.instance, "/")
+                        self.wall, self.passed = step, passed
+                        if gc:
+                            self.store.prune_tickets()
+                        self.assertEqual(self.store.has_ticket(rs.sha(secret.encode())),
+                                         not gc or status == 303)
+                        self.assertEqual(self.open(secret), status)
+
+    def test_a_server_from_before_an_update_still_reads_the_end_of_a_link(self):
+        secret = self.store.create_ticket(self.server.instance, "/")
+        doc = self.store._read_json(self.store._p("tickets", rs.sha(secret.encode())))
+        self.assertAlmostEqual(doc["expires"], time.time() + 120, delta=10)
+
+    def test_a_session_ends_by_the_time_that_passed(self):
+        for step in (3600, -3600):
+            with self.subTest(step=step):
+                self.wall = self.passed = 0.0
+                browser = rs.Browser(self.server)
+                rs.login(self.server, browser)
+                self.wall = step
+                self.assertEqual(browser.get("/")[0], 200)
+                self.passed = 31 * 60
+                self.assertEqual(browser.get("/")[0], 401)
 
 
 class Decisions(SessionBase):

@@ -50,13 +50,13 @@ import re
 import secrets
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 from urllib.parse import parse_qs
 
 from . import approval, render
 from .service import DecisionError, ReviewService
+from .store import since_boot
 
 __all__ = ["ReviewServer", "SESSION_IDLE_SECONDS", "SESSION_MAX_SECONDS"]
 
@@ -85,7 +85,8 @@ _NEXT_RE = re.compile(rf"^/([pgs]/{_ID})?$")
 
 class ReviewServer:
     def __init__(self, service: ReviewService, port: int = 0,
-                 log: Callable[[str], None] = None, clock: Callable[[], float] = time.time) -> None:
+                 log: Callable[[str], None] = None,
+                 clock: Callable[[], float] = since_boot) -> None:
         self.service = service
         self.clock = clock
         self.instance = secrets.token_hex(16)
