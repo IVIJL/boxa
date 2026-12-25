@@ -15,6 +15,9 @@
                               (issue 14, :mod:`review.lifecycle`). It never
                               blocks the start; a failure is reported with
                               the command to start the server by hand.
+                              With --for-request (the Git guard, issue 18) a
+                              waiting Git command is the reason instead, and
+                              a failure is exit code 1 with one line.
 
 The opt-in is a ``git-store`` target for the Project in the host review
 policy, which no Container can write. The manifest in
@@ -157,7 +160,8 @@ def rebase_warning(project: str, platform: Platform, terminal: bool) -> int:
     print(f"boxa: DANGER: the {scope} state of {key} would run a program on this "
           f"machine. Do not continue the {scope} before: boxa review git-layout check {key}",
           file=sys.stderr)
-    print("boxa: The Git guard is installed: plain git shows them and asks first."
+    print("boxa: The Git guard is installed: plain git shows them and asks first, on the terminal "
+          "or, from an editor, in the browser and in `boxa review list`."
           if guardhost.guarded() else
           f"boxa: The Git guard is NOT installed, so plain git would run it without a question. "
           f"Install it: {guardhost.REMEDY}", file=sys.stderr)
@@ -188,6 +192,18 @@ def ensure_server(paths: Paths, query: lifecycle.Query = lifecycle.protected_con
     return state
 
 
+def ensure_server_for_request(paths: Paths) -> int:
+    """Start the server because a Git command waits, with or without a
+    running Container."""
+    state, detail = lifecycle.ensure_server(
+        paths, [os.path.join(_SCRIPTS_DIR, "review.sh"), "serve", "--until-idle"],
+        lambda: ["a waiting Git command"])
+    if state in ("started", "running"):
+        return 0
+    print(detail or "the review policy is gone", file=sys.stderr)
+    return 1
+
+
 def _terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -201,9 +217,12 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     p_plan.add_argument("project")
     p_warn = sub.add_parser("rebase-warning")
     p_warn.add_argument("project")
-    sub.add_parser("ensure-server")
+    p_server = sub.add_parser("ensure-server")
+    p_server.add_argument("--for-request", action="store_true")
     args = parser.parse_args(argv)
     paths = default_paths(env)
+    if args.cmd == "ensure-server" and args.for_request:
+        return ensure_server_for_request(paths)
     if args.cmd == "ensure-server":
         ensure_server(paths)
         return 0

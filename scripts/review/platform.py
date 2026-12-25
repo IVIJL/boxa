@@ -11,7 +11,9 @@ Click behavior:
 
 * **WSL2** — the toast's protocol launch opens the credential-free diff URL
   in the Windows default browser. It shows the diff when that browser holds
-  a live review session; otherwise it says to run ``boxa review open``.
+  a live review session; otherwise it says to run ``boxa review open``. The
+  notification of a waiting Git command (issue 18) carries a single-use
+  launch link instead, so its click always opens the page.
 * **Linux** — the default action runs ``boxa review open <id>`` on the host,
   which authorizes a fresh session and opens the diff.
 * **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
@@ -39,6 +41,7 @@ from typing import Optional
 __all__ = ["Platform", "RealPlatform", "safe_review_url"]
 
 _URL_RE = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$")
+OPEN_HINT = "Or run on the host: boxa review open"
 _WSL_APP_ID = "Boxa.AllowFor"  # provisioned by ensure-allow-for-host-state.sh
 _DANGER_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "danger.png")
 
@@ -49,7 +52,9 @@ def safe_review_url(url: str) -> bool:
 
 
 class Platform:
-    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str]) -> bool:
+    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
+               hint: str = OPEN_HINT) -> bool:
+        """``hint`` is the last line: how to do the same in a terminal."""
         raise NotImplementedError
 
     def open_url(self, url: str) -> bool:
@@ -164,10 +169,10 @@ class RealPlatform(Platform):
             return False
         return proc.returncode == 0
 
-    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str]) -> bool:
+    def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
+               hint: str = OPEN_HINT) -> bool:
         if not safe_review_url(url):
             return False
-        hint = "Or run on the host: boxa review open"
         if _is_wsl() and _powershell():
             return self._ps(_TOAST_PS, {"BOXA_TOAST_APPID": _WSL_APP_ID, "BOXA_TOAST_TITLE": title,
                                         "BOXA_TOAST_BODY": f"{body}\n{hint}",

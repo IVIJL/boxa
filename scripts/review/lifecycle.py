@@ -1,9 +1,11 @@
 """Life cycle of ``boxa review serve`` (ADR 0040, issue 14).
 
 The launcher starts the server when a protected Container runs and no server
-does (:func:`ensure_server`). A server started that way ends by itself when
-no protected Container runs any more (:class:`IdleWatch`), whether the last
-one ended with ``boxa stop``, ``docker stop``, a crash or a WSL shutdown.
+does (:func:`ensure_server`), and so does the Git guard when a Git command
+waits for a decision (issue 18). A server started that way ends by itself
+when no protected Container runs any more and no Git command waits
+(:class:`IdleWatch`), whether the last Container ended with ``boxa stop``,
+``docker stop``, a crash or a WSL shutdown.
 There is no systemd service.
 
 * A **protected Container** carries the label ``boxa.git-protection=1``. The

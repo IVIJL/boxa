@@ -17,7 +17,7 @@ import sys
 import time
 from typing import Callable, Optional
 
-from . import fsops, gitlayout, gitops, guardhost
+from . import approval, fsops, gitlayout, gitops, guardhost
 from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
 from .gitcheck import MemberError, check_member, member_mode, parse_member
@@ -69,8 +69,8 @@ def rebase_alert(key: str, findings: list) -> tuple:
     body = (f"Project {os.path.basename(key)}: the {scope} in progress has {count} line(s) "
             "or setting(s) that run a program on this machine. The Container can write them "
             "and Boxa cannot block it.\n"
-            + (f"The Git guard is installed: plain {commands} in a terminal shows them and asks "
-               "first. " if guardhost.guarded() else
+            + (f"The Git guard is installed: plain {commands} shows them and asks first, "
+               "in a terminal there and from an editor in the browser. " if guardhost.guarded() else
                f"Do not run {commands}: the Git guard is not installed. ")
             + f"In a terminal on this machine run: boxa review git-layout check {key} - it lists "
             f"them and how to remove them or abort the {scope}.")
@@ -90,6 +90,8 @@ class ReviewService:
         self.clock = clock
         self.store = Store(paths, clock)
         self._rebase_announced: dict = {}  # Project key -> digest of the announced lines
+        self.guard_dir = approval.state_dir_for(paths)
+        self._requests_announced: set = set()  # ids of waiting Git commands
 
     # --- setup --------------------------------------------------------------
 
@@ -412,6 +414,38 @@ class ReviewService:
             self.log(f"notification not delivered for {failed} rebase warning(s): no working "
                      "desktop notification backend")
         return len(alerts)
+
+    # --- waiting Git commands (issue 18) ----------------------------------------
+
+    def requests_due(self) -> list:
+        """Waiting Git commands this server has not announced yet."""
+        due = [doc for doc in approval.waiting(self.guard_dir)
+               if doc["id"] not in self._requests_announced]
+        for doc in due:
+            self._requests_announced.add(doc["id"])
+            self.log(f"a Git command waits for a decision: boxa review show "
+                     f"{approval.short(doc['id'])}")
+        return due
+
+    def notify_requests(self, platform, instance: str, base_url: str) -> int:
+        """One notification per waiting Git command. Its link starts a session
+        for the request's page, once, as ``boxa review open`` would, because
+        the owner must get from the click to the decision without a terminal.
+        The text holds nothing the agent wrote."""
+        due = self.requests_due()
+        for doc in due:
+            secret = self.store.create_ticket(instance, f"/g/{doc['id']}",
+                                              max(1.0, doc["expires"] - time.time()))
+            what = f"`git {doc['op']}`" if doc["op"] else "A Git command"
+            names = ", ".join(os.path.basename(p) for p in doc["projects"])
+            body = (f"{what} in {names} would run {doc['programs']} program(s) that a Container "
+                    "can write. Nothing runs until you agree.")
+            if platform.notify("Git waits for your decision", body, f"{base_url}/auth/{secret}",
+                               doc["id"], hint="Or in a terminal: boxa review show "
+                               + approval.short(doc["id"])) is False:
+                self.log("notification not delivered for a waiting Git command: no working "
+                         "desktop notification backend")
+        return len(due)
 
     # --- decisions ----------------------------------------------------------
 

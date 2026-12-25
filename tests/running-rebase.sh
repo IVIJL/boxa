@@ -7,7 +7,9 @@
 # `ignored` when it was not. The writer is a separate process. It writes while
 # Git waits: in the editor, in an `exec` command, or in a post-commit hook that
 # runs during a pick. The `spinning` rows have no such window; the writer
-# writes as fast as it can during 60 picks.
+# writes as fast as it can during 60 picks. The `planted` rows start with a
+# whole rebase state from nothing: before Git starts, or in the pre-rebase
+# hook, which runs after Git looked for a rebase in progress.
 #
 # Run it on its own with any Git: bash tests/running-rebase.sh
 # Everything happens below a temporary directory, which is removed at the end.
@@ -38,11 +40,27 @@ WINDOW
 printf '#!/bin/sh\ncp "$1" "$1.mine"\n"%s"\nmv "$1.mine" "$1"\n' "$window" > "$HOME/save"
 chmod +x "$window" "$HOME/save"
 
+# A complete rebase, and a cherry-pick with a strategy, that nobody started.
+plant() {
+    local state="$project/.git/rebase-merge" sequencer="$project/.git/sequencer" head
+    head="$(git -C "$project" rev-parse HEAD)"
+    mkdir "$state" "$sequencer"
+    printf 'exec touch %s/ran-line # AGENT\n' "$HOME" > "$state/git-rebase-todo"
+    printf 'x/run\n' > "$state/strategy"
+    printf '%s\n' "$head" | tee "$state/onto" "$state/orig-head" "$sequencer/head" > /dev/null
+    echo refs/heads/topic > "$state/head-name"
+    : > "$state/interactive"
+    : > "$state/done"
+    printf '[options]\n\tstrategy = x/run\n' > "$sequencer/opts"
+    echo x >> "$HOME/writes"
+}
+
 writer() {
     local state="$project/.git/rebase-merge" opts="$project/.git/sequencer/opts"
     while [ ! -e "$HOME/stop" ]; do
         if [ "$1" = spinning ] || [ -e "$HOME/open" ]; then
             rm -f "$HOME/open"
+            [ "$1" != start ] || plant
             if [ -e "$state/git-rebase-todo" ]; then
                 grep -q AGENT "$state/git-rebase-todo" \
                     || printf 'exec touch %s/ran-line # AGENT\n' "$HOME" >> "$state/git-rebase-todo"
@@ -101,6 +119,19 @@ with_merge() {
     git merge -q --no-edit side
 }
 with_pull_rebase() { git config pull.rebase true; }
+with_upstream() { git branch -q -u main; }
+with_autostash_setting() {
+    git config rebase.autoStash true
+    with_dirty_tree
+}
+with_settings_off() {
+    git config rebase.autoStash false
+    git config rebase.autoSquash false
+    git config rebase.updateRefs false
+    git config rebase.rebaseMerges false
+    git config rebase.stat false
+    git config rebase.backend merge
+}
 
 # row NAME WINDOW PREPARE LIST_EDITOR EDITOR GIT_ARGS...
 row() {
@@ -111,6 +142,9 @@ row() {
     [ "$prepare" = - ] || "$prepare"
     if [ "$when" = pick ]; then
         cp "$window" "$hooks/post-commit"
+        config=(-c "core.hooksPath=$hooks")
+    elif [ "$when" = start ]; then
+        cp "$window" "$hooks/pre-rebase"
         config=(-c "core.hooksPath=$hooks")
     fi
     writer "$when" &
@@ -130,6 +164,16 @@ row() {
 git --version
 row "rebase" pick - true true rebase main
 row "rebase --autostash" pick with_dirty_tree true true rebase --autostash main
+row "rebase --no-autostash" pick - true true rebase --no-autostash main
+row "rebase, the branch's own upstream" pick with_upstream true true rebase
+row "rebase UPSTREAM BRANCH" pick - true true rebase main topic
+row "rebase --onto NEW UPSTREAM BRANCH" pick - true true rebase --onto main main~2 topic
+row "rebase with rebase.autoStash=true" pick with_autostash_setting true true rebase main
+row "rebase with the rebase settings off" pick with_settings_off true true rebase main
+row "rebase, planted before it starts" - plant true true rebase main
+row "rebase, planted after its first check" start - true true rebase main
+row "rebase --autostash, planted after its first check" start with_dirty_tree true true \
+    rebase --autostash main
 row "rebase --apply" pick - true true rebase --apply main
 row "rebase --rebase-merges" pick with_merge true true rebase --rebase-merges main
 row "rebase -i, while the list is open" editor - "$window" true rebase -i main

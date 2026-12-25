@@ -1,4 +1,4 @@
-"""Shared fixture for the Git guard tests (ADR 0040, issue 17).
+"""Shared fixture for the Git guard tests (ADR 0040, issues 17 and 18).
 
 Installs the real wrapper and the real modules below a temporary directory
 with the installer's own root step (run here as the test user); the only
@@ -31,7 +31,8 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import git_support as gs  # noqa: E402
-from review import guardhost  # noqa: E402
+import review_support as rs  # noqa: E402
+from review import approval, guardhost, lifecycle  # noqa: E402
 
 DOCKER_STAND_IN = r'''#!/usr/bin/python3 -I
 import fcntl, json, os, signal, subprocess, sys, time
@@ -131,10 +132,14 @@ class GuardFixture(gs.GitFixture):
             fh.write(text)
         os.chmod(self.docker, 0o755)
         self.state = os.path.join(self.home, ".local", "state", "boxa", "git-guard")
+        self.server_lock = lifecycle.acquire_server_lock(self.review.store.root, 1)
+        self.server = rs.start_server(self.review)
         self.install()
 
     def install(self, real_git: str = REAL_GIT, docker_config: str = "",
-                projects: str = "", inbox: str = "") -> None:
+                projects: str = "", inbox: str = "", wait: float = 0.3,
+                scripts: str = gs.SCRIPTS) -> None:
+        """``wait`` is short: most tests give no answer to a request."""
         files = guardhost._sources()
         lib = guardhost.LAYOUT.lib.encode()
         assert files["git"].count(b"=" + lib) == 1
@@ -144,7 +149,8 @@ class GuardFixture(gs.GitFixture):
             ("uid", os.getuid()), ("docker", self.docker), ("docker_host", ""),
             ("docker_context", ""), ("docker_config", docker_config), ("state_dir", self.state),
             ("projects", projects or os.path.join(self.home, ".config", "boxa", "projects.json")),
-            ("inbox", inbox or self.paths.inbox_root))).encode()
+            ("inbox", inbox or self.paths.inbox_root), ("review_state", self.paths.state_dir),
+            ("scripts", scripts), ("wait", wait))).encode()
         doc = {"bin": self.layout.bin, "lib": self.layout.lib, "marker": guardhost.MARKER.decode(),
                "files": {k: base64.b64encode(v).decode() for k, v in files.items()}}
         subprocess.run([sys.executable, "-I", "-c", guardhost._ROOT_INSTALL],
@@ -182,6 +188,40 @@ class GuardFixture(gs.GitFixture):
         with open(self.paths.policy_path, "w") as fh:
             json.dump(policy, fh)
         return path
+
+    # --- a command that waits for a decision ------------------------------------
+
+    def background(self, *args: str, cwd: Optional[str] = None,
+                   env: Optional[dict] = None) -> subprocess.Popen:
+        """Like an editor: no terminal, both outputs read by the caller."""
+        return subprocess.Popen([self.layout.bin, *args], cwd=cwd or self.project,
+                                env=env or self.env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+
+    def request(self, other_than: tuple = ()) -> dict:
+        """The one request that waits now."""
+        found: list = []
+
+        def one() -> bool:
+            found[:] = [d for d in approval.waiting(self.state) if d["id"] not in other_than]
+            return bool(found)
+        wait_for(one, what="a request")
+        assert len(found) == 1, found
+        return found[0]
+
+    def stop_server(self) -> None:
+        """No review server runs, as after the last Container ended."""
+        self.server.shutdown()
+        self.review.store.clear_server_info(self.server.instance)
+        os.close(self.server_lock)
+        self.server = None
+
+    def cleanup(self) -> None:
+        if self.server is not None:
+            self.stop_server()
+        rs.stop_review_servers(self.home)
+        super().cleanup()
 
     # --- state the agent plants ------------------------------------------------
 

@@ -14,10 +14,11 @@ import unicodedata
 from html import escape
 from typing import Optional
 
+from . import approval
 from .policy import SCOPE_TEXT
 
 __all__ = ["page", "unauthorized", "message", "index", "proposal", "history", "record",
-           "restore_page"]
+           "restore_page", "git_command", "git_command_result"]
 
 _CSS = """
 body{font:14px/1.45 system-ui,sans-serif;margin:0 auto;max-width:72rem;padding:1rem 1.5rem;color:#1b1f24}
@@ -165,7 +166,14 @@ def _note(rec: dict) -> str:
             f"<div class=\"note\">{escape(rec['note'])}</div>")
 
 
-def index(pending: list, nonce: str) -> bytes:
+def index(pending: list, nonce: str, commands: list = ()) -> bytes:
+    waiting = "".join(
+        f"<li><a href=\"/g/{escape(d['id'])}\"><code>{_visible(d['command'])}</code></a> in "
+        f"{_visible(', '.join(os.path.basename(p) for p in d['projects']))}</li>"
+        for d in commands)
+    if waiting:
+        waiting = ("<h1>Git commands that wait for you</h1>"
+                   f"<ul class=\"list\">{waiting}</ul>")
     if pending:
         items = "".join(
             f"<li><a href=\"/p/{escape(r['id'])}\">{escape(r['effect'])}</a> &mdash; "
@@ -174,7 +182,7 @@ def index(pending: list, nonce: str) -> bytes:
         body = f"<ul class=\"list\">{items}</ul>"
     else:
         body = "<p>No pending changes.</p>"
-    return page("Boxa review", "<h1>Pending changes</h1>" + body +
+    return page("Boxa review", waiting + "<h1>Pending changes</h1>" + body +
                 "<p><a href=\"/history\">Decision history (30 days)</a></p>", nonce)
 
 
@@ -252,3 +260,80 @@ def restore_page(view: dict, csrf: str, nonce: str) -> bytes:
              "<button class=\"approve\" type=\"submit\">Restore</button></form>",
              "<p><a href=\"/history\">Back to history</a></p>"]
     return page("Boxa review restore", "".join(parts), nonce)
+
+
+def _rows(text: str, marks: bool = False) -> str:
+    """Text for a ``pre``, one row per line; ``marks`` colors a patch."""
+    out = []
+    for line in text.split("\n"):
+        cls = "ctx"
+        if marks:
+            cls = "file" if line.startswith(("commit ", "diff ")) else \
+                {"+": "add", "-": "del", "@": "hunk"}.get(line[:1], "ctx")
+        out.append(f"<span class=\"{cls}\">{_visible(line) or ' '}</span>")
+    return "<pre class=\"diff\">" + "".join(out) + "</pre>"
+
+
+def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
+    """The page of a Git command that waits (:mod:`review.approval`)."""
+    good, text = approval.describe(doc)
+    rows = [("Command", doc["command"]), ("Project", ", ".join(doc["projects"])),
+            ("Started in", doc["directory"]), ("Started", _ts(doc["created"])),
+            ("Containers", ", ".join(doc["containers"]) or "none that can write this is running")]
+    if approval.is_waiting(doc):
+        rows.append(("Waits until", _ts(doc["expires"])))
+    parts = ["<h1>Git waits for your decision</h1>", "<table class=\"meta\">" + "".join(
+        f"<tr><td>{escape(k)}</td><td>{_visible(v)}</td></tr>" for k, v in rows) + "</table>"]
+    if not approval.is_waiting(doc):
+        parts.append(f"<p class=\"{'ok' if good else 'warn'}\">{escape(text)}</p>")
+        parts.append(_next(doc))
+    if doc["down"]:
+        parts.append("<p class=\"warn\">Docker does not answer, so nothing can be paused. A "
+                     "Container that still runs could change the state while Git reads it. "
+                     f"({_visible(doc['down'])})</p>")
+    parts.append("<h2>Programs this would run on this machine</h2>")
+    if doc["findings"]:
+        parts.append("<p>They come from files a Container can write.</p>")
+        parts.append(_rows("\n".join(doc["findings"])))
+    else:
+        parts.append("<p>None are left. The state changed since the last request.</p>")
+    if approval.is_waiting(doc):
+        hidden = (f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
+                  f"<input type=\"hidden\" name=\"digest\" value=\"{escape(doc['digest'])}\">")
+        action = f"/g/{escape(doc['id'])}/decide"
+
+        def button(name: str, css: str, label: str) -> str:
+            return (f"<form method=\"post\" action=\"{action}\">{hidden}"
+                    f"<input type=\"hidden\" name=\"action\" value=\"{name}\">"
+                    f"<button class=\"{css}\" type=\"submit\">{label}</button></form>")
+        work = escape(doc["op"] or "rebase or cherry-pick")
+        parts.append(
+            "<h2>Decision</h2><p><b>Agree</b> pauses the Containers, checks that the state is "
+            "still the one shown here and lets the waiting command go on. <b>Reject</b> runs "
+            f"nothing and leaves the {work} in progress."
+            + (f" <b>Abort</b> runs <code>git {work} --abort</code>, which runs none of these "
+               "programs." if doc["op"] else " To abort, use Git yourself: this command is a "
+               "shell command, so Boxa cannot tell what to abort.") + "</p>"
+            + button("agree", "approve", "Agree and run") + button("reject", "reject", "Reject")
+            + (button("abort", "reject", f"Abort the {work}") if doc["op"] else ""))
+    parts.append(f"<h2>Commits already made by this {escape(doc['op'] or 'operation')}</h2>")
+    if doc["remark"]:
+        parts.append(f"<p class=\"note\">{escape(doc['remark'])}</p>")
+    parts.append(_rows(doc["commits"].rstrip("\n"), marks=True) if doc["commits"]
+                 else "" if doc["remark"] else "<p>None yet.</p>")
+    parts.append("<p><a href=\"/\">Back to the overview</a></p>")
+    return page("Boxa review: Git waits", "".join(parts), nonce)
+
+
+def _next(doc: dict) -> str:
+    nxt = (doc["result"] or {}).get("next")
+    if not isinstance(nxt, str) or not nxt.isalnum():
+        return ""
+    return f"<p><a href=\"/g/{escape(nxt)}\">Open the new request</a></p>"
+
+
+def git_command_result(doc: dict, good: bool, text: str, nonce: str) -> bytes:
+    return page("Boxa review", "<h1>Boxa review</h1>"
+                f"<p class=\"{'ok' if good else 'warn'}\">{escape(text)}</p>" + _next(doc)
+                + f"<p><a href=\"/g/{escape(doc['id'])}\">Show this request again</a></p>"
+                "<p><a href=\"/\">Back to the overview</a></p>", nonce)

@@ -1,4 +1,4 @@
-"""Host side of the Git guard: install, remove, status (ADR 0040, issue 17).
+"""Host side of the Git guard: install, remove, status (ADR 0040, issues 17 and 18).
 
 ``boxa review git-guard install|remove|status`` and, for the provisioning
 registry (ADR 0017), ``scripts/ensure-git-guard.sh probe|enable|doctor``.
@@ -22,7 +22,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
-from . import guard
+from . import approval, guard
 from .paths import default_paths
 
 __all__ = ["Layout", "LAYOUT", "REMEDY", "container_roots", "guarded", "install", "main",
@@ -31,8 +31,8 @@ __all__ = ["Layout", "LAYOUT", "REMEDY", "container_roots", "guarded", "install"
 REMEDY = "boxa review git-guard install"
 MARKER = b"# boxa-git-guard:"
 _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULES = ("__init__.py", "fsops.py", "gitcheck.py", "gitlayout.py", "guard.py", "paths.py",
-           "policy.py")
+MODULES = ("__init__.py", "approval.py", "fsops.py", "gitcheck.py", "gitlayout.py", "guard.py",
+           "paths.py", "policy.py")
 PYTHON = "/usr/bin/python3"
 SHELL = "/bin/bash"
 REAL_GIT = "/usr/bin/git"
@@ -92,8 +92,10 @@ def _config_text(env: dict) -> bytes:
         # As found, not resolved: Docker Desktop repoints this link itself.
         "docker": shutil.which("docker", path="/usr/bin:/usr/local/bin:/bin") or "",
         **_docker_values(env),
-        "state_dir": os.path.join(os.path.dirname(paths.state_dir), "git-guard"),
+        "state_dir": approval.state_dir_for(paths),
         "projects": _projects_file(env), "inbox": paths.inbox_root,
+        "review_state": paths.state_dir, "scripts": _SCRIPTS_DIR,
+        "wait": str(approval.DEFAULT_LIMIT),
     }
     for key, value in values.items():
         if "\n" in value or value.endswith("="):
@@ -188,7 +190,10 @@ def problems(layout: Optional[Layout] = None, env: Optional[dict] = None) -> Sta
     paths = default_paths(env)
     for what, used, yours in (("policy", cfg.policy, paths.policy_path),
                               ("Project registry", cfg.projects, _projects_file(env)),
-                              ("review inbox", cfg.inbox, paths.inbox_root)):
+                              ("review inbox", cfg.inbox, paths.inbox_root),
+                              ("decisions in", cfg.state_dir, approval.state_dir_for(paths)),
+                              ("review state", cfg.review_state, paths.state_dir),
+                              ("Boxa scripts", cfg.scripts, _SCRIPTS_DIR)):
         if used != yours:
             status.outdated.append(f"the guard reads the {what} {used}, but yours is {yours}")
     for key, value in _docker_values(env).items():
@@ -371,10 +376,7 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
                     "was changed.")
     try:
         config = _config_text(env)
-        cfg = guard.Config(**{k: (int(v) if k == "uid" else v) for k, v in
-                              (line.split("=", 1) for line in config.decode(
-                                  "utf-8", "surrogateescape").split("\n")
-                               if "=" in line and not line.startswith("#"))})
+        cfg = guard.parse_config(config.decode("utf-8", "surrogateescape"), "the configuration")
         files = _sources()
     except (guard.GuardError, OSError) as exc:
         return _err(f"{exc}. Nothing was changed.")
@@ -388,7 +390,7 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
         blockers.append("Python 3.9 or newer is needed")
     roots = container_roots(env, cfg)
     for what, path in (("the Boxa source", _SCRIPTS_DIR), ("the review policy", cfg.policy),
-                       ("the guard's state directory", cfg.state_dir),
+                       *guard.decision_paths(cfg),
                        ("the docker command", cfg.docker), *guard.docker_inputs(cfg)):
         root = guard.reachable(path, roots)
         if root:
@@ -401,9 +403,10 @@ def install(layout: Optional[Layout] = None, env: Optional[dict] = None) -> int:
   {layout.bin}   the wrapper; every other command becomes {REAL_GIT} directly
   {layout.lib}/   its code and configuration
 Both belong to root, so nothing without root can change them.
-In a Project the policy protects, `git rebase` and `git cherry-pick --continue`
-or `--skip` then pause its Containers while Git runs. When the state would run a
-program, it is shown and you are asked first.
+In a Project the policy protects, `--continue` or `--skip` of a rebase or
+cherry-pick and an interactive rebase then pause its Containers while Git runs.
+When the state would run a program, it is shown and you are asked first: on the terminal, or without one (an
+editor) in the browser or with `boxa review show`.
   installed from: {_SCRIPTS_DIR}
   policy:         {cfg.policy}
   docker:         {cfg.docker}{' on ' + cfg.docker_host if cfg.docker_host else ''}
@@ -489,7 +492,8 @@ def report(layout: Optional[Layout] = None, env: Optional[dict] = None) -> list:
     if status.installed:
         out += path_problems(layout, env.get("PATH", ""), roots)
     if cfg is not None:
-        for what, path in [("the review policy", cfg.policy), *guard.docker_inputs(cfg)]:
+        for what, path in [("the review policy", cfg.policy), *guard.decision_paths(cfg),
+                           *guard.docker_inputs(cfg)]:
             root = guard.reachable(path, roots)
             if root:
                 out.append(f"{what} {path} lies in {root}, which a Container can write")

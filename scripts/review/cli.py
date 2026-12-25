@@ -9,9 +9,15 @@ Commands (all host-only; nothing here runs inside a Container):
                                    runs any more (issue 14).
   status                           Whether the server runs, how many
                                    protected Containers run, pending count.
-  list                             List pending proposals.
-  open [PROPOSAL_ID]               Authorize a fresh browser session and open
-                                   the pending list or one proposal.
+  list                             List pending proposals and waiting Git
+                                   commands.
+  open [ID]                        Authorize a fresh browser session and open
+                                   the pending list, one proposal or one
+                                   waiting Git command.
+  show ID                          Print a waiting Git command in full
+                                   (issue 18).
+  agree|reject|abort ID            Decide it, after a confirmation on the
+                                   terminal. No browser and no server needed.
   channel PROJECT_PATH             Create and print the outbox directory of a
                                    Project (to be mounted into its Container).
   check                            Validate the policy and the state location.
@@ -38,7 +44,7 @@ import threading
 import time
 from typing import Optional
 
-from . import gitlayout, guardhost, lifecycle
+from . import approval, gitlayout, guard, guardhost, lifecycle
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -93,9 +99,15 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                                  "root": server.root, "pid": os.getpid(),
                                  "started_at": time.time()})
     idle = None
+
+    def needed() -> Optional[list]:
+        """A waiting Git command keeps the server like a Container does."""
+        found = query()
+        return found or ([d["id"] for d in approval.waiting(svc.guard_dir)] or found)
+
     if until_idle:
         interval = getattr(args, "idle_interval", None) or lifecycle.IDLE_INTERVAL
-        idle = lifecycle.IdleWatch(svc.store, server.instance, query, interval)
+        idle = lifecycle.IdleWatch(svc.store, server.instance, needed, interval)
 
     def loop() -> None:
         last_gc = 0.0
@@ -104,9 +116,11 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 svc.sweep()
                 if not args.no_notify:
                     svc.notify(platform, server.instance, server.base_url)
+                    svc.notify_requests(platform, server.instance, server.base_url)
                     svc.notify_rebase(platform)
                 else:
-                    svc.rebase_alerts()  # still logged
+                    svc.requests_due()  # still logged
+                    svc.rebase_alerts()
                 if time.time() - last_gc > GC_INTERVAL:
                     svc.store.gc()
                     last_gc = time.time()
@@ -145,6 +159,15 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
 def cmd_list(svc: ReviewService) -> int:
     svc.load_policy()
     svc.store.ensure()
+    commands = approval.waiting(svc.guard_dir)
+    if commands:
+        print("Git commands that wait for your decision:")
+        for doc in commands:
+            left = max(0, int(doc["expires"] - time.time()))
+            names = ", ".join(os.path.basename(p) for p in doc["projects"])
+            print(f"{approval.short(doc['id'])}  {left // 60}:{left % 60:02d} left  "
+                  f"{gitlayout._printable(names)}  {doc['command']}")
+        print("\nShow one with: boxa review show <id>\n")
     pending = svc.store.pending()
     if not pending:
         print("No pending changes.")
@@ -172,6 +195,7 @@ def cmd_status(svc: ReviewService,
     print("Protected Containers running: "
           + ("unknown (docker ps failed)" if containers is None else str(len(containers))))
     print(f"Pending proposals: {len(svc.store.pending())}")
+    print(f"Waiting Git commands: {len(approval.waiting(svc.guard_dir))}")
     if info or containers == []:
         return 0
     print(f"Start it: {lifecycle.MANUAL_START}  (the next `boxa` start or attach of any "
@@ -188,15 +212,81 @@ def cmd_open(svc: ReviewService, proposal_id: Optional[str], platform: Platform)
     nxt = "/"
     if proposal_id:
         rec = svc.store.load(proposal_id)
-        if rec is None or rec.get("kind") != "proposal":
-            return _err("no such proposal; see: boxa review list")
-        nxt = f"/p/{rec['id']}"
+        if rec is not None and rec.get("kind") == "proposal":
+            nxt = f"/p/{rec['id']}"
+        else:
+            nxt = f"/g/{approval.find(svc.guard_dir, proposal_id)['id']}"
     secret = svc.store.create_ticket(info["instance"], nxt)
     url = f"http://127.0.0.1:{info['port']}{info['root']}/auth/{secret}"
     if not platform.open_url(url):
         return _err("could not open a browser on this host")
     print("Opened the review page in your default browser (single-use link, valid 2 minutes).")
     return 0
+
+
+def _print_request(doc: dict) -> None:
+    show = gitlayout._printable
+    print(f"Command:     {doc['command']}\nProject:     {show(', '.join(doc['projects']))}\n"
+          f"Started in:  {show(doc['directory'])}\n"
+          f"Containers:  {show(', '.join(doc['containers'])) or 'none that can write this is running'}")
+    if doc["down"]:
+        print(f"Docker does not answer ({show(doc['down'])}), so nothing can be paused. A Container "
+              "that still runs\ncould change the state while Git reads it.")
+    print(f"\nCommits already made by this {doc['op'] or 'operation'}:")
+    for line in doc["commits"].rstrip("\n").split("\n") if doc["commits"] else ["(none yet)"]:
+        print("  " + show(line.replace("\t", "        ")))
+    if doc["remark"]:
+        print(f"  {doc['remark']}")
+    print("\n" + _loud("Programs this would run on this machine, from files a Container can write:"
+                       if doc["findings"] else "No program is left in the state."))
+    for finding in doc["findings"]:
+        for line in finding.split("\n"):
+            print("  " + show(line))
+    print()
+
+
+_QUESTIONS = {
+    "agree": "Agree: run them and go on? Type yes, anything else decides nothing: ",
+    "reject": "Reject: run nothing and leave the {op} in progress? Type yes, anything else decides "
+              "nothing: ",
+    "abort": "Abort: run `git {op} --abort`, which runs none of them? Type yes, anything else "
+             "decides nothing: "}
+
+
+def cmd_request(svc: ReviewService, action: str, req_id: str) -> int:
+    """``show``, ``agree``, ``reject`` and ``abort`` of a waiting Git command."""
+    svc.load_policy()
+    doc = approval.find(svc.guard_dir, req_id)
+    good, text = approval.describe(doc)
+    if action != "show" and not approval.is_waiting(doc):
+        return _err(f"this request has ended. {text}")
+    if action == "abort" and not doc["op"]:
+        return _err("this is a shell command, so Boxa cannot tell what to abort. Use Git yourself.")
+    _print_request(doc)
+    short = approval.short(doc["id"])
+    if action == "show":
+        print(text)
+        if approval.is_waiting(doc):
+            print(f"  boxa review agree {short}    run them and go on\n"
+                  f"  boxa review reject {short}   run nothing, stay in progress")
+            if doc["op"]:
+                print(f"  boxa review abort {short}    git {doc['op']} --abort, runs none of them")
+        return 0
+    sys.stdout.flush()
+    answer = guard.ask("", _QUESTIONS[action].format(op=doc["op"] or "operation"))
+    if answer is None:
+        return _err("there is no terminal to confirm on, so nothing was decided")
+    if not answer:
+        print("Nothing was decided. The command still waits.")
+        return 1
+    approval.decide(svc.guard_dir, doc["id"], action, doc["digest"])
+    doc = approval.follow(svc.guard_dir, doc["id"])
+    good, text = approval.describe(doc)
+    print(text)
+    nxt = (doc["result"] or {}).get("next")
+    if nxt:
+        print(f"  boxa review show {approval.short(nxt)}")
+    return 0 if good else 1
 
 
 def cmd_channel(svc: ReviewService, project_path: str) -> int:
@@ -254,7 +344,8 @@ def _print_danger(items: list) -> None:
     if guardhost.guarded():
         print("The Git guard is installed: plain `git rebase --continue` or `--skip` (and the same "
               "for\ncherry-pick) pauses the Container, shows the lines and asks before anything "
-              "runs.")
+              "runs.\nOn a terminal it asks there. From an editor it waits for you in the browser "
+              "(a\nnotification opens the page) or in a terminal: boxa review list")
     else:
         print("The Git guard is NOT installed: plain `git rebase --continue` would run them without "
               f"a question.\n  Install it:  {guardhost.REMEDY}")
@@ -330,7 +421,12 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
                          help="end when no protected Container runs any more")
     p_serve.add_argument("--idle-interval", type=float, default=None, help=argparse.SUPPRESS)
     sub.add_parser("status", help="show whether the review server runs")
-    sub.add_parser("list", help="list pending proposals")
+    sub.add_parser("list", help="list pending proposals and waiting Git commands")
+    for name, text in (("show", "print a waiting Git command in full"),
+                       ("agree", "let it run the programs shown and go on"),
+                       ("reject", "end it; nothing runs and the rebase stays in progress"),
+                       ("abort", "end it and run git rebase --abort or cherry-pick --abort")):
+        sub.add_parser(name, help=text).add_argument("request")
     p_open = sub.add_parser("open", help="open a fresh authorized browser session")
     p_open.add_argument("proposal", nargs="?")
     p_channel = sub.add_parser("channel", help="create and print a Project's outbox directory")
@@ -362,12 +458,14 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
             return cmd_list(svc)
         if args.cmd == "open":
             return cmd_open(svc, args.proposal, platform)
+        if args.cmd in ("show", *approval.ACTIONS):
+            return cmd_request(svc, args.cmd, args.request)
         if args.cmd == "channel":
             return cmd_channel(svc, args.project_path)
         if args.cmd == "git-layout":
             return cmd_git_layout(svc, args.action, args.project_path)
         return cmd_check(svc)
-    except (PolicyError, LocationError, StoreError) as exc:
+    except (PolicyError, LocationError, StoreError, approval.RequestError) as exc:
         return _err(str(exc))
 
 

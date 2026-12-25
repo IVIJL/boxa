@@ -50,6 +50,7 @@ __all__ = [
 
 RETENTION_SECONDS = 30 * 24 * 3600
 TICKET_TTL_SECONDS = 120
+MAX_TICKET_TTL_SECONDS = 3600  # one in a notification lives as long as its request
 MAX_BLOB_BYTES = 256 * 1024
 
 PENDING = "pending"
@@ -247,10 +248,11 @@ class Store:
             except FileNotFoundError:
                 pass
 
-    def create_ticket(self, instance: str, next_path: str) -> str:
+    def create_ticket(self, instance: str, next_path: str,
+                      ttl: float = TICKET_TTL_SECONDS) -> str:
         """Mint a single-use launch secret; only its hash is written."""
         secret = secrets.token_urlsafe(32)
-        doc = {"instance": instance, "expires": self.clock() + TICKET_TTL_SECONDS,
+        doc = {"instance": instance, "expires": self.clock() + min(ttl, MAX_TICKET_TTL_SECONDS),
                "next": next_path}
         dfd = fsops.open_dir_nofollow(self._p("tickets"))
         try:
@@ -296,7 +298,7 @@ class Store:
         for name in os.listdir(tdir):
             path = os.path.join(tdir, name)
             try:
-                if self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS:
+                if self.clock() - os.lstat(path).st_mtime > MAX_TICKET_TTL_SECONDS:
                     os.unlink(path)
             except FileNotFoundError:
                 pass

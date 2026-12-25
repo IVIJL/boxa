@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The host's Git guard at run time (ADR 0040, issue 17).
+"""The host's Git guard at run time (ADR 0040, issue 17; the waiting of
+issue 18 is in tests/test_review_approval.py).
 
 Run with:
 
@@ -347,11 +348,11 @@ class Classify(unittest.TestCase):
         return guard.classify(text.split(), lambda: settings)[0]
 
     def test_commands_that_read_the_list_again_hold(self):
-        for text in ("rebase main", "rebase -i main", "rebase --exec make main", "rebase",
+        for text in ("rebase -i main", "rebase --exec make main", "rebase --root",
                      "pull --rebase=interactive", "pull -ri", "pull --rebase=i origin main"):
             self.assertEqual(self.kind(text), "hold", text)
         for text in ("pull", "pull --rebase", "pull --rebase=merges", "rebase --abort",
-                     "rebase --quit", "rebase --edit-todo", "cherry-pick a b", "revert --continue"):
+                     "rebase main", "rebase --quit", "rebase --edit-todo", "cherry-pick a b", "revert --continue"):
             self.assertEqual(self.kind(text), "pass", text)
         for key in ("pull.rebase", "branch.main.rebase"):
             self.assertEqual(self.kind("pull", set_a=(key, "interactive")), "hold")
@@ -434,7 +435,7 @@ class Question(Base):
                               cwd=self.fx.project, env=self.fx.env(), capture_output=True,
                               text=True, start_new_session=True)
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("no terminal", proc.stderr)
+        self.assertIn("nobody decided", proc.stderr)
         self.assertFalse(self.fx.fired("planted"))
 
     def test_a_state_that_runs_nothing_gets_no_question(self):
@@ -576,7 +577,7 @@ class RunningRebase(unittest.TestCase):
         proc = subprocess.run(["bash", os.path.join(gs.REPO_ROOT, "tests", "running-rebase.sh")],
                               capture_output=True, text=True, timeout=110)
         rows = dict(reversed(line.split(None, 1)) for line in proc.stdout.splitlines()[1:])
-        self.assertEqual(len(rows), 22, proc.stdout + proc.stderr)
+        self.assertEqual(len(rows), 31, proc.stdout + proc.stderr)
         with open(os.path.join(gs.REPO_ROOT, "docs", "protected-git.md")) as fh:
             documented = dict(re.findall(r"^\| `([^`]+)` \| (picked-up|ignored|no-state) \|",
                                          fh.read(), re.M))

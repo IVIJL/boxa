@@ -78,3 +78,5 @@ None — can start immediately.
 - [P1] After an installation with `XDG_CONFIG_HOME` set, the guard looked for the Project registry in `~/.config/boxa/projects.json`, so it missed a Project outside the policy that contains the recorded Docker configuration. The review inbox had the same fault with `XDG_STATE_HOME` and `BOXA_REVIEW_INBOX_DIR`. The installer now records both paths in the root-owned configuration, the guard uses only these, and doctor names a difference from the shell. Two new tests.
 
 **2026-12-25, Codex final review of the feature, round 3 (b5952b2..983d087): clean. Open: host test 17.
+
+**2026-12-25:** Issue [18](18-rebase-approval.md) replaces three behaviours: a plain `git rebase` of a measured form passes without a pause, a guarded command without a terminal waits for a decision in the browser or with `boxa review` instead of refusing, and a command with no terminal on its standard streams does not ask on the controlling terminal. Host test 17 is updated to that.

@@ -145,7 +145,8 @@ class Installation(unittest.TestCase):
             with self.subTest(attack):
                 proc = self.sh(f"L=/usr/local/lib/boxa-git-guard; {attack}")
                 self.assertNotEqual(proc.returncode, 0)
-        # Plain git is guarded, from the real paths.
+        # Plain git is guarded, from the real paths. Nobody will decide here.
+        self.sh("sed -i 's/^wait=.*/wait=0.5/' /usr/local/lib/boxa-git-guard/config", user="root")
         proc = self.sh(PLANT + "\ncd /home/me/app && git rebase --continue")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("exec touch /tmp/fired", proc.stderr)
@@ -303,7 +304,7 @@ class Checks(unittest.TestCase):
         values = dict(line.split("=", 1) for line in config.splitlines()[1:])
         roots = guardhost.container_roots(env)
         for path in (guardhost.LAYOUT.bin, guardhost.LAYOUT.lib, values["policy"],
-                     values["state_dir"], values["docker"], values["real_git"],
+                     values["state_dir"], values["review_state"], values["docker"], values["real_git"],
                      guardhost.PYTHON, "/home/me/.docker/config.json"):
             self.assertEqual(guard.reachable(path, roots), "", path)
         self.assertNotEqual(guard.reachable("/home/me/.claude/x", roots), "")
@@ -341,6 +342,10 @@ class Checks(unittest.TestCase):
             self.assertIn(wanted, out.getvalue())
             self.assertNotIn(absent, out.getvalue())
             self.assertIn("is installed" if guarded else "is not installed", body)
+            if guarded:  # both ways to decide
+                for text in (out.getvalue(), err.getvalue(), body):
+                    self.assertIn("terminal", text)
+                    self.assertIn("browser", text)
             self.assertIn("git rebase --continue", body)
             self.assertIn("DANGER", title)
 

@@ -21,6 +21,9 @@ Authorization model:
   invalidates all of them.
 * Without that cookie every page is a fixed "no session" page. Foreign
   cookies (a T3 session, any other loopback app) are ignored.
+* A waiting Git command (issue 18, :mod:`review.approval`) has a page and a
+  decision under the same rules. Its notification carries a launch ticket for
+  that page, valid as long as the command waits.
 * Decisions and restores are POST only, need a per-proposal anti-forgery
   token derived from the session and the displayed digest, and need
   ``Origin: http://127.0.0.1:<port>``.
@@ -48,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 from urllib.parse import parse_qs
 
-from . import render
+from . import approval, render
 from .service import DecisionError, ReviewService
 
 __all__ = ["ReviewServer", "SESSION_IDLE_SECONDS", "SESSION_MAX_SECONDS"]
@@ -60,6 +63,7 @@ _ID = r"[0-9a-f]{32}"
 _ROUTES_GET = (
     ("index", re.compile(r"^/$")),
     ("proposal", re.compile(rf"^/p/({_ID})$")),
+    ("git-command", re.compile(rf"^/g/({_ID})$")),
     ("history", re.compile(r"^/history$")),
     ("record", re.compile(rf"^/h/({_ID})$")),
     ("restore-view", re.compile(rf"^/h/({_ID})/restore$")),
@@ -68,8 +72,9 @@ _ROUTES_GET = (
 _ROUTES_POST = (
     ("decide", re.compile(rf"^/p/({_ID})/decide$")),
     ("restore", re.compile(rf"^/h/({_ID})/restore$")),
+    ("git-command-decide", re.compile(rf"^/g/({_ID})/decide$")),
 )
-_NEXT_RE = re.compile(rf"^/(p/{_ID})?$")
+_NEXT_RE = re.compile(rf"^/([pg]/{_ID})?$")
 
 
 class ReviewServer:
@@ -232,7 +237,15 @@ class ReviewServer:
                     return self._send(401, render.unauthorized(nonce), nonce)
                 svc = server.service
                 if name == "index":
-                    return self._send(200, render.index(svc.store.pending(), nonce), nonce)
+                    return self._send(200, render.index(svc.store.pending(), nonce,
+                                                        approval.waiting(svc.guard_dir)), nonce)
+                if name == "git-command":
+                    doc = approval.load(svc.guard_dir, arg)
+                    if doc is None:
+                        return self._plain(404, "No such Git command. A request is kept for one "
+                                                "day.")
+                    token = server.csrf(session, "git-command", arg, doc["digest"])
+                    return self._send(200, render.git_command(doc, token, nonce), nonce)
                 if name == "history":
                     return self._send(200, render.history(svc.history(), nonce), nonce)
                 if name == "proposal":
@@ -323,6 +336,8 @@ class ReviewServer:
                     return self._send(200, render.message(
                         "Boxa review", f"{verb}: {rec['effect']} ({rec['target_id']}).", nonce,
                         "ok"), nonce)
+                if name == "git-command-decide":
+                    return self._decide_git_command(session, arg, digest, form)
                 expected = server.csrf(session, "restore", arg, digest)
                 if not hmac.compare_digest(form.get("csrf", ""), expected):
                     return self._plain(403, "Invalid anti-forgery token. Nothing was changed.")
@@ -334,6 +349,21 @@ class ReviewServer:
                 return self._send(200, render.message(
                     "Boxa review", f"Restored the previous version of {rec['target_id']}.",
                     nonce, "ok"), nonce)
+
+            def _decide_git_command(self, session: str, arg: str, digest: str,
+                                    form: dict) -> None:
+                expected = server.csrf(session, "git-command", arg, digest)
+                if not hmac.compare_digest(form.get("csrf", ""), expected):
+                    return self._plain(403, "Invalid anti-forgery token. Nothing was run.")
+                where = server.service.guard_dir
+                try:
+                    approval.decide(where, arg, form.get("action", ""), digest)
+                    doc = approval.follow(where, arg)
+                except approval.RequestError as exc:
+                    return self._plain(409, str(exc))
+                good, text = approval.describe(doc)
+                nonce = secrets.token_urlsafe(16)
+                return self._send(200, render.git_command_result(doc, good, text, nonce), nonce)
 
             def _refuse(self):
                 if self._host_ok():

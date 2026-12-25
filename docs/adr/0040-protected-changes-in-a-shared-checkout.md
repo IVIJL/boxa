@@ -194,7 +194,9 @@ Owner decisions, 2026-12-22:
   A root-owned wrapper in front of the host's Git (the **Git guard**, issue
   17, elective, one consent) pauses the Containers and asks before
   `--continue` or `--skip` of a rebase or cherry-pick runs a program. It is
-  not a boundary against an agent that runs on the host.
+  not a boundary against an agent that runs on the host. Without a terminal
+  the command waits, and the user decides in the browser or with `boxa review`
+  in a terminal; both are complete ways (issue 18).
 
 Recommended, not decided:
 

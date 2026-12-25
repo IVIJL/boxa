@@ -1,4 +1,4 @@
-"""The slow path of the host's Git guard (ADR 0040, issue 17).
+"""The slow path of the host's Git guard (ADR 0040, issues 17 and 18).
 
 ``scripts/git-guard.sh``, installed by root as ``/usr/local/bin/git``, hands
 over (``exec``) only commands that may run a program from rebase or
@@ -8,14 +8,21 @@ of the modules it imports live in a root-owned directory; Python runs with
 
   1. :func:`classify` resolves global options and aliases as Git does and
      returns ``continue`` (``--continue`` or ``--skip``), ``hold`` (a command
-     during which Git reads the to-do again, see docs/protected-git.md,
-     "A rebase that is still running") or ``pass``.
+     during which Git may read the to-do again, see docs/protected-git.md,
+     "A rebase that is still running") or ``pass``. A ``git rebase`` that
+     starts one passes only in a form that was measured to ignore a later
+     write (:func:`_plain_rebase`).
   2. :func:`locate` asks Git which repository the command would use;
      :func:`protected_keys` maps it to Projects of the host policy.
   3. A :class:`Keeper` pauses every Container that can write the Project,
      **before** the state is read. For ``continue`` the state is then read,
      shown and confirmed on the terminal. Git runs, and the Containers stay
      paused until it ends.
+  4. Without a terminal the state is written into a request
+     (:mod:`review.approval`), the Containers are released, and this process
+     waits. The owner decides in the browser or with ``boxa review``. After
+     Agree the Containers are paused again and the state is read again. Git
+     runs only when its fingerprint is the one that was shown.
 
 The keeper is a separate process in its own session. Only it pauses and
 unpauses. It holds one end of a pipe, so it also unpauses when this process
@@ -26,7 +33,9 @@ both processes were killed at once.
 
 Everything that decides uses the values root recorded at installation (real
 Git, Docker CLI and endpoint, home, policy path), not the caller's
-environment. The caller's environment goes to Git only.
+environment. The caller's environment goes to Git only. The one exception
+decides nothing: a review server started here gets the caller's desktop
+variables, so that its notification finds the desktop.
 """
 
 from __future__ import annotations
@@ -49,7 +58,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Optional
 
-from . import fsops, gitlayout
+from . import approval, fsops, gitlayout
 from .paths import default_paths, is_within
 from .policy import MAX_POLICY_BYTES, PolicyError, parse_policy
 
@@ -58,7 +67,8 @@ __all__ = ["Config", "GuardError", "classify", "containers_of", "load_keys", "lo
 
 PASS, HOLD, CONTINUE = "pass", "hold", "continue"
 CONFIG_KEYS = ("real_git", "policy", "home", "uid", "docker", "docker_host", "docker_context",
-               "docker_config", "state_dir", "projects", "inbox")
+               "docker_config", "state_dir", "projects", "inbox", "review_state", "scripts",
+               "wait")
 DOCKER_TIMEOUT = 30
 LOCK_WAIT = 10.0
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
@@ -91,23 +101,38 @@ class Config:
     state_dir: str
     projects: str  # Boxa's registry of Projects, as the installing shell had it
     inbox: str
+    review_state: str = ""  # the review server's state, with its launch tickets
+    scripts: str = ""       # the Boxa checkout's scripts, to start that server
+    wait: float = approval.DEFAULT_LIMIT  # seconds a request waits
 
 
 def read_config(path: str) -> Config:
-    values = {}
     with open(path, encoding="utf-8", errors="surrogateescape") as fh:
-        for line in fh.read().split("\n"):
-            key, sep, value = line.partition("=")
-            if sep:
-                values[key] = value
+        return parse_config(fh.read(), path)
+
+
+def parse_config(text: str, path: str) -> Config:
+    values = {}
+    for line in text.split("\n"):
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key] = value
     missing = [k for k in CONFIG_KEYS if k not in values]
     if missing:
         raise GuardError(f"{path} lacks {', '.join(missing)}")
-    return Config(**{k: int(values[k]) if k == "uid" else values[k] for k in CONFIG_KEYS})
+    convert = {"uid": int, "wait": float}
+    return Config(**{k: convert.get(k, str)(values[k]) for k in CONFIG_KEYS})
+
+
+def tell(text: str) -> None:
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except OSError:  # the caller is gone; the exit must not fail over this line
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
 def say(text: str) -> None:
-    print(f"boxa: {text}", file=sys.stderr, flush=True)
+    tell(f"boxa: {text}")
 
 
 # --- what the command line asks for ----------------------------------------------------
@@ -187,17 +212,54 @@ def _pull_setting(settings: list) -> bool:
     return any(value in _INTERACTIVE for value in last.values())
 
 
-def _command_kind(cmd: str, args: list, settings: list) -> str:
+# Settings of a plain rebase that were measured to change nothing. Any other
+# `rebase.*` setting, or value, may make Git open an editor or run a command
+# during the rebase, so the Containers are paused then.
+_OFF = ("false", "no", "off", "0")
+_PLAIN_SETTINGS = {"rebase.autosquash": _OFF, "rebase.updaterefs": _OFF,
+                   "rebase.rebasemerges": _OFF, "rebase.stat": _OFF, "rebase.backend": ("merge",),
+                   "rebase.autostash": _OFF + ("true", "yes", "on", "1")}
+
+
+def _plain_rebase(args: list, settings: list) -> bool:
+    """A starting rebase of a form that ``tests/running-rebase.sh`` measured
+    as ``ignored``: nothing written while it runs, or before it starts, is
+    run by it. Options are compared as written, so a shortened one, a new one
+    or a combination of letters is not plain."""
+    names, i = 0, 0
+    while i < len(args):
+        if args[i] == "--onto":
+            i += 1
+            if i == len(args):
+                return False
+        elif args[i].startswith("-") or not args[i]:
+            if args[i] not in ("--autostash", "--no-autostash") \
+                    and not args[i].startswith("--onto="):
+                return False
+        else:
+            names += 1
+        i += 1
+    for key, value in settings:
+        # The Container can change HEAD, and with it which file is included.
+        if key.startswith("includeif.onbranch:") or key.startswith("rebase.") \
+                and value.strip().lower() not in _PLAIN_SETTINGS.get(key, ()):
+            return False
+    return names <= 2
+
+
+def _command_kind(cmd: str, args: list, settings) -> str:
     if cmd == "cherry-pick":
         return CONTINUE if _resumes(args) else PASS
     if cmd == "rebase":
         if _resumes(args):
             return CONTINUE
         ends = ("--abort", "--quit", "--edit-todo", "--show-current-patch", "-h", "--help")
-        return PASS if any(a in ends for a in args) else HOLD
+        if any(a in ends for a in args):
+            return PASS
+        return PASS if _plain_rebase(args, settings()) else HOLD
     # pull: only an interactive rebase reads the to-do again.
     option = _pull_option(args)
-    interactive = _pull_setting(settings) if option is None else option in _INTERACTIVE
+    interactive = _pull_setting(settings()) if option is None else option in _INTERACTIVE
     return HOLD if interactive else PASS
 
 
@@ -211,7 +273,8 @@ def _alias(settings: list, name: str) -> Optional[str]:
 
 
 def classify(args: list, settings) -> tuple:
-    """``(kind, where)`` of a command line. ``where`` is ``repo`` when only
+    """``(kind, where, command)`` of a command line. ``command`` is the Git
+    command it ends in, "" for a shell command. ``where`` is ``repo`` when only
     the repository Git would use counts, ``any`` when a shell command (an
     alias or ``submodule foreach``) may change to any other one: into another
     protected Project too, so every one of them counts.
@@ -233,19 +296,19 @@ def classify(args: list, settings) -> tuple:
         # the cost is a pause and, only when state exists, a question.
         for word in _WORD_RE.findall(text):
             if word in ("rebase", "cherry-pick"):
-                return CONTINUE, "any"
+                return CONTINUE, "any", ""
             if word == "pull" and (_PULL_MENTION_RE.search(text) or _pull_setting(config())):
-                return CONTINUE, "any"
+                return CONTINUE, "any", ""
             if word.lower() not in seen and _alias(config(), word) is not None:
                 if expand(word, [], seen)[0] != PASS:
-                    return CONTINUE, "any"
-        return PASS, "repo"
+                    return CONTINUE, "any", ""
+        return PASS, "repo", ""
 
     def expand(cmd: str, rest: list, seen: frozenset) -> tuple:
         if cmd in _GUARDED:
-            return _command_kind(cmd, rest, config() if cmd == "pull" else []), "repo"
+            return _command_kind(cmd, rest, config), "repo", cmd
         if cmd == "submodule":
-            return shell(" ".join(rest), seen) if "foreach" in rest else (PASS, "repo")
+            return shell(" ".join(rest), seen) if "foreach" in rest else (PASS, "repo", "")
         value = _alias(config(), cmd)
         if value is None:
             # help.autocorrect can run the command Git thinks was meant.
@@ -259,23 +322,23 @@ def classify(args: list, settings) -> tuple:
                         kind = expand(name, rest, seen | {cmd.lower()})
                         if kind[0] != PASS:
                             return kind
-            return PASS, "repo"
+            return PASS, "repo", ""
         if cmd.lower() in seen:
-            return PASS, "repo"  # Git refuses an alias loop
+            return PASS, "repo", ""  # Git refuses an alias loop
         seen = seen | {cmd.lower()}
         if value.lstrip().startswith("!"):
             return shell(" ".join([value] + rest), seen)
         try:
             words = shlex.split(value)
         except ValueError:
-            return PASS, "repo"  # Git refuses it as well
+            return PASS, "repo", ""  # Git refuses it as well
         return command(words + rest, seen)
 
     def command(words: list, seen: frozenset) -> tuple:
         _, cmd, rest, understood = split_globals(words)
         if not understood:
             return shell(" ".join(rest), seen)
-        return expand(cmd, rest, seen) if cmd is not None else (PASS, "repo")
+        return expand(cmd, rest, seen) if cmd is not None else (PASS, "repo", "")
 
     return command(args, frozenset())
 
@@ -286,7 +349,8 @@ def query_settings(cfg: Config, args: list, env: dict) -> list:
     prefix = split_globals(args)[0]
     proc = subprocess.run(
         [cfg.real_git, *prefix, "config", "--null", "--get-regexp",
-         r"^(alias\.|help\.autocorrect$|pull\.rebase$|branch\..*\.rebase$)"],
+         r"^(alias\.|help\.autocorrect$|pull\.rebase$|branch\..*\.rebase$|rebase\."
+         r"|includeif\.onbranch:)"],
         env=env, stdin=subprocess.DEVNULL, capture_output=True)
     out = []
     for entry in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
@@ -419,6 +483,26 @@ def check_inputs(cfg: Config) -> None:
         if root:
             raise GuardError(f"{what} {path} lies in {root}, which a Container can write, so it "
                              "cannot decide what is paused")
+
+
+def decision_paths(cfg: Config) -> list:
+    """Who can write here can file, change or decide a request."""
+    return [("the guard's state directory", cfg.state_dir),
+            ("the review state directory", cfg.review_state)]
+
+
+def check_channel(cfg: Config, engine: bool) -> None:
+    """Refuse to ask through files that a Container can write: by the known
+    mounts and, while the engine answers, by those that exist now."""
+    roots = known_roots(cfg.home, cfg.policy, cfg.inbox, cfg.projects)
+    if engine:
+        roots += [src for info in running_containers(cfg) for src, _ in _writable_binds(info)
+                  if src.startswith("/")]
+    for what, path in decision_paths(cfg):
+        root = reachable(path, roots)
+        if root:
+            raise GuardError(f"{what} {path} lies in {root}, which a Container can write, so no "
+                             "decision can come through it. Run the command in a terminal")
 
 
 def load_keys(cfg: Config) -> list:
@@ -800,6 +884,10 @@ def _report_stuck(names: list) -> None:
 # --- the question ----------------------------------------------------------------------
 
 def _open_terminal() -> Optional[int]:
+    # An editor started from a shell keeps that shell's terminal, where nobody
+    # would look for its question. Its Git has no terminal of its own.
+    if not any(map(os.isatty, (0, 1, 2))):
+        return None
     try:
         fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
     except OSError:
@@ -811,6 +899,13 @@ def _open_terminal() -> Optional[int]:
         pass
     os.close(fd)  # a background job must not stop here with the Containers paused
     return None
+
+
+def has_terminal() -> bool:
+    fd = _open_terminal()
+    if fd is not None:
+        os.close(fd)
+    return fd is not None
 
 
 def ask(text: str, question: str) -> Optional[bool]:
@@ -840,7 +935,7 @@ def _confirm_state(cfg: Config, args: list, findings: list, paused: list, where:
     listing = "\n".join("  " + line for f in findings for line in f["message"].split("\n"))
     if not all(f["complete"] for f in findings):
         say(f"REFUSED: `{shown}` was not run. This state cannot be shown in full:")
-        print(listing, file=sys.stderr)
+        tell(listing)
         _ways_out()
         return 1
     held = ("Paused until you answer: " + ", ".join(paused) if paused
@@ -854,7 +949,7 @@ def _confirm_state(cfg: Config, args: list, findings: list, paused: list, where:
     if answer is None:
         say(f"REFUSED: `{shown}` was not run. It would run the programs below, and there is no "
             "terminal to ask on. Run it in a terminal.")
-        print(listing, file=sys.stderr)
+        tell(listing)
     else:
         say("Nothing was run.")
     _ways_out()
@@ -868,16 +963,311 @@ def _ways_out() -> None:
 
 # --- one guarded command ---------------------------------------------------------------
 
-def _findings(where: str, place: Place, keys: list) -> list:
-    home = [os.path.realpath(k) for k in protected_keys(keys, place)]
-    root = next((r for r in home if _within(place.gitdir, r)), "")
-    gitdirs = [(os.path.relpath(place.gitdir, root) if root else place.gitdir, place.gitdir)]
-    if where == "any":
-        for key in map(os.path.realpath, keys):
-            gitdirs += [(name if key in home else os.path.join(key, name), path)
-                        for name, path in gitlayout._rebase_gitdirs(os.path.join(key, ".git"))
-                        if path != place.gitdir]
-    return gitlayout.gitdir_findings(gitdirs)
+class Caller:
+    """The program that started this Git. When it is gone, nobody waits for
+    the answer and nothing may run any more."""
+
+    def __init__(self) -> None:
+        self.parent = os.getppid()
+        self.streams = []
+        for fd in (1, 2):
+            try:
+                mode = os.fstat(fd).st_mode
+            except OSError:
+                continue
+            if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+                self.streams.append(fd)
+
+    def gone(self) -> bool:
+        if os.getppid() != self.parent:
+            return True
+        poll = select.poll()
+        for fd in self.streams:
+            poll.register(fd, 0)  # only "the other end is closed"
+        return bool(poll.poll(0))
+
+
+@dataclass(frozen=True)
+class Job:
+    """One guarded command line and what is known about it."""
+    cfg: Config
+    args: list
+    env: dict
+    kind: str
+    where: str
+    command: str  # "rebase" or "cherry-pick"; "" for a shell command
+    place: Place
+    keys: list
+    caller: Caller
+
+    @property
+    def shown(self) -> str:
+        return "git " + " ".join(gitlayout._printable(a) for a in self.args)
+
+    def gitdirs(self) -> list:
+        """``(shown name, path)`` of every gitdir whose state may be used."""
+        place = self.place
+        home = [os.path.realpath(k) for k in protected_keys(self.keys, place)]
+        root = next((r for r in home if _within(place.gitdir, r)), "")
+        found = [(os.path.relpath(place.gitdir, root) if root else place.gitdir, place.gitdir)]
+        if self.where == "any":
+            for key in map(os.path.realpath, self.keys):
+                found += [(name if key in home else os.path.join(key, name), path)
+                          for name, path in gitlayout._rebase_gitdirs(os.path.join(key, ".git"))
+                          if path != place.gitdir]
+        return found
+
+
+# What Git reads from a gitdir on `--continue`, `--skip` and `--abort` besides
+# the index, HEAD and the refs a rebase keeps for itself.
+STATE_DIRS = ("rebase-merge", "rebase-apply", "sequencer")
+STATE_FILES = ("HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH",
+               "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "AUTO_MERGE")
+_STATE_ENTRIES = 20000
+_STATE_BYTES = 256 * 1024 * 1024
+_COMMITS_SHOWN = 100
+_COMMITS_BYTES = 256 * 1024
+MAX_CHANGES = 5  # new requests of one command after its state changed
+
+
+# These calls run before anyone agreed. The configuration of the Shared checkout
+# is protected, but a repository nested in the Project has one of its own that
+# the Container can write.
+_QUERY = ("--no-pager", "-c", "core.fsmonitor=false")
+
+
+def _query(cfg: Config, gitdir: str, *args: str) -> tuple:
+    """``(exit code, output)`` of a Git that only reads, without the caller's
+    environment and outside every work tree."""
+    try:
+        proc = subprocess.run([cfg.real_git, *_QUERY, "--git-dir", gitdir, *args], cwd="/",
+                              stdin=subprocess.DEVNULL, env=_query_env(cfg), capture_output=True,
+                              timeout=60)
+    except subprocess.TimeoutExpired:
+        raise GuardError(f"git {args[0]} did not end") from None
+    return proc.returncode, proc.stdout
+
+
+def _query_env(cfg: Config) -> dict:
+    return {"PATH": "/usr/bin:/bin", "HOME": cfg.home, "LC_ALL": "C.UTF-8",
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+
+
+def _tree(dfd: int, shown: str, rows: list, room: list, depth: int = 0) -> None:
+    """A row for everything below an open directory, by content."""
+    for name in sorted(os.listdir(dfd)):
+        path = f"{shown}/{name}"
+        mode = os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode
+        room[0] -= 1
+        if stat.S_ISDIR(mode) and depth < 8 and room[0] > 0:
+            rows.append([path, "directory"])
+            sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          dir_fd=dfd)
+            try:
+                _tree(sub, path, rows, room, depth + 1)
+            finally:
+                os.close(sub)
+        elif stat.S_ISREG(mode) and room[0] > 0:
+            data = fsops.read_regular_at(dfd, name, room[1])
+            if data is None:
+                raise GuardError(f"{gitlayout._printable(path)} went away while it was read")
+            room[1] -= len(data)
+            rows.append([path, hashlib.sha256(data).hexdigest()])
+        else:
+            raise GuardError(f"the state has something Git does not write or too much of it: "
+                             f"{gitlayout._printable(path)}")
+
+
+def fingerprint(cfg: Config, gitdirs: list) -> str:
+    """One value for all state Git reads when it goes on with a rebase or
+    cherry-pick: every file below the three state directories, the files of
+    :data:`STATE_FILES`, the staged content, the commit of HEAD and
+    ``refs/rewritten``. The index counts by content, because ``git status``
+    rewrites its time stamps."""
+    rows: list = []
+    room = [_STATE_ENTRIES, _STATE_BYTES]
+    for shown, gitdir in gitdirs:
+        rows.append([shown, os.path.isdir(gitdir)])
+        if not rows[-1][1]:
+            continue  # a Project of the policy that is not there
+        for name in STATE_FILES:
+            data = fsops.read_regular(os.path.join(gitdir, name), 16 * 1024 * 1024)
+            rows.append([f"{shown}/{name}", hashlib.sha256(data).hexdigest()
+                         if data is not None else None])
+        for name in STATE_DIRS:
+            path = os.path.join(gitdir, name)
+            rows.append([f"{shown}/{name}", os.path.lexists(path)])
+            if rows[-1][1]:
+                dfd = fsops.open_dir_nofollow(path)
+                try:
+                    _tree(dfd, f"{shown}/{name}", rows, room)
+                finally:
+                    os.close(dfd)
+        for what, *query in (("staged", "ls-files", "--stage", "-v", "-z"),
+                             ("commit", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                             ("refs", "for-each-ref", "--format=%(refname) %(objectname)",
+                              "refs/rewritten")):
+            code, out = _query(cfg, gitdir, *query)
+            if code != 0 and what != "commit":
+                raise GuardError(f"git {query[0]} failed in {shown}")
+            rows.append([f"{shown} {what}", hashlib.sha256(out).hexdigest()])
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def _in_progress(job: Job) -> bool:
+    names = {"rebase": STATE_DIRS[:2], "cherry-pick": ("sequencer", "CHERRY_PICK_HEAD")}
+    wanted = names.get(job.command, STATE_DIRS + ("CHERRY_PICK_HEAD",))
+    return any(os.path.lexists(os.path.join(path, name))
+               for _, path in job.gitdirs() for name in wanted)
+
+
+def _commits(cfg: Config, gitdir: str) -> tuple:
+    """``(text, remark)``: the commits the operation made so far, with their
+    changes. The start is what the state says, so it is only a help."""
+    for name in ("rebase-merge/onto", "rebase-apply/onto", "sequencer/head"):
+        data = fsops.read_regular(os.path.join(gitdir, name), 200)
+        if data is not None:
+            break
+    if data is None:
+        return "", ""
+    start = data.decode("ascii", "replace").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", start):
+        return "", f"The commits cannot be listed: {name} names no commit."
+    code, count = _query(cfg, gitdir, "rev-list", "--count", f"{start}..HEAD", "--")
+    if code != 0:
+        return "", "The commits cannot be listed: Git does not know the commit the state names."
+    remark = ""
+    if int(count) > _COMMITS_SHOWN:
+        remark = f"Only the last {_COMMITS_SHOWN} of {int(count)} commits are listed."
+    # Read up to the limit only: the changes can be of any size.
+    with subprocess.Popen(
+            [cfg.real_git, *_QUERY, "--git-dir", gitdir, "log", "--no-color", "--no-ext-diff",
+             "--no-textconv", "--no-show-signature", "--no-notes", "--no-decorate",
+             "--submodule=short", "--format=medium", "--stat", "--patch", "--reverse",
+             f"--max-count={_COMMITS_SHOWN}", f"{start}..HEAD", "--"], cwd="/",
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=_query_env(cfg)) as proc:
+        out = proc.stdout.read(_COMMITS_BYTES + 1)
+        if len(out) > _COMMITS_BYTES:
+            proc.kill()
+            out, remark = out[:_COMMITS_BYTES], "The list is cut at the end because it is long."
+    return out.decode("utf-8", "replace"), remark
+
+
+def _snapshot(job: Job) -> dict:
+    """What would run, and the fingerprint of exactly this state. Without a
+    pause a Container may write in between, so the value is taken twice."""
+    gitdirs = job.gitdirs()
+    for _ in range(5):
+        before = fingerprint(job.cfg, gitdirs)
+        findings = gitlayout.gitdir_findings(gitdirs)
+        commits, remark = _commits(job.cfg, job.place.gitdir)
+        if fingerprint(job.cfg, gitdirs) == before:
+            return {"fingerprint": before, "findings": findings, "commits": commits,
+                    "remark": remark}
+    raise GuardError("the state changes while it is read")
+
+
+# --- a request instead of a question --------------------------------------------------------
+
+_ENSURE_SERVER = ("import sys; sys.path.insert(0, sys.argv[1]); from review.launch import main; "
+                  "sys.exit(main(['ensure-server', '--for-request']))")
+# Where a notification can be shown. They choose the desktop and nothing else.
+_DESKTOP = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS", "WSL_INTEROP")
+LOOK_EVERY = 1.0
+
+
+class ServerStart:
+    """Starts the review server like the launcher, next to the waiting. The
+    request can be decided in a terminal without it."""
+
+    def __init__(self, cfg: Config, env: dict) -> None:
+        self.proc = None
+        root = reachable(cfg.scripts, known_roots(cfg.home, cfg.policy, cfg.inbox, cfg.projects))
+        if root:
+            self.failed(f"its code {cfg.scripts} lies in {root}, which a Container can write")
+            return
+        server_env = {k: env[k] for k in _DESKTOP if k in env}
+        server_env.update(docker_env(cfg), BOXA_REVIEW_POLICY=cfg.policy,
+                          BOXA_REVIEW_STATE_DIR=cfg.review_state, BOXA_REVIEW_INBOX_DIR=cfg.inbox,
+                          PATH=os.path.dirname(cfg.docker) + ":/usr/local/bin:/usr/bin:/bin")
+        try:
+            self.proc = subprocess.Popen(
+                ["/usr/bin/python3", "-I", "-S", "-B", "-c", _ENSURE_SERVER, cfg.scripts],
+                env=server_env, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as exc:
+            self.failed(str(exc))
+
+    def failed(self, why: str) -> None:
+        say(f"there is no page and no notification, because the review server cannot be "
+            f"started: {why}. Decide in a terminal.")
+
+    def look(self) -> None:
+        if self.proc is not None and self.proc.poll() is not None:
+            text = self.proc.stderr.read().decode("utf-8", "replace")
+            if self.proc.returncode != 0:
+                rows = [row for row in text.split("\n") if row.strip()]
+                self.failed(gitlayout._printable(rows[0]) if rows else "it failed")
+            self.proc.stderr.close()
+            self.proc = None
+
+
+def _file(job: Job, snap: dict, names: list, down: str) -> approval.Request:
+    findings = snap["findings"]
+    return approval.Request(job.cfg.state_dir, {
+        "command": job.shown, "op": job.command, "projects": job.keys,
+        "directory": job.place.cwd, "programs": sum(len(f["lines"]) for f in findings),
+        "findings": [f["message"] for f in findings], "commits": snap["commits"],
+        "remark": snap["remark"], "containers": names, "down": down,
+        "fingerprint": snap["fingerprint"]}, job.cfg.wait)
+
+
+def _duration(seconds: float) -> str:
+    return f"{seconds / 60:.0f} minutes" if seconds >= 120 else f"{seconds:g} seconds"
+
+
+def _announce(job: Job, request: approval.Request, again: bool) -> None:
+    doc = request.doc
+    if again:
+        say("the state changed after it was shown, so nothing was run. This is the new state.")
+    else:
+        # An editor shows the first line of what a failed Git printed, so it
+        # has to be true before and after the decision.
+        say(f"`{job.shown}` runs only after you agree, because it would run programs from files "
+            "a Container can write.")
+    say(f"Decide within {_duration(job.cfg.wait)}: in the browser (a notification opens the page) "
+        f"or in a terminal: boxa review show {approval.short(request.id)}")
+    if doc["down"]:
+        say(f"no Container could be paused, because Docker does not answer: {doc['down']}")
+    tell("\n".join("  " + row for f in doc["findings"] for row in f.split("\n"))
+         or "  No program line is left in the state.")
+
+
+def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
+    """The outcome of the request. Nothing is paused meanwhile."""
+    gitdirs, look_at = job.gitdirs(), 0.0
+    while True:
+        outcome = request.outcome()
+        if outcome:
+            return outcome
+        if job.caller.gone():
+            return request.end("gone")
+        if request.expired():
+            return request.end("timeout")
+        now = time.monotonic()
+        if now >= look_at:
+            try:
+                same = fingerprint(job.cfg, gitdirs) == request.doc["fingerprint"]
+            except (GuardError, fsops.FsError, OSError):
+                same = False  # it is read again under the pause, which says why
+            if not same:
+                return request.end("changed")
+            # A large index takes longer to read; never more than 5% of the time.
+            look_at = time.monotonic() + max(LOOK_EVERY, 20 * (time.monotonic() - now))
+        server.look()
+        time.sleep(0.1)
 
 
 def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
@@ -904,68 +1294,176 @@ def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
     return code if code >= 0 else 128 - code
 
 
-def _guarded(cfg: Config, args: list, env: dict, kind: str, where: str, place: Place,
-             keys: list) -> int:
+class _Hold:
+    """The pause of one command, which can take it more than once."""
+
+    def __init__(self, cfg: Config, keys: list) -> None:
+        self.cfg, self.keys, self.keeper = cfg, keys, None
+
+    def take(self) -> dict:
+        # Blocked, so that no signal falls between the fork and the assignment.
+        signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
+        try:
+            self.keeper = Keeper(self.cfg, self.keys)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
+        return self.keeper.wait_paused()
+
+    def drop(self) -> None:
+        signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
+        try:
+            if self.keeper is not None:
+                self.keeper.release()
+                self.keeper = None
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
+
+
+def _say_held(held: dict) -> None:
+    if held["paused"]:
+        say("paused while Git runs: " + ", ".join(held["paused"]))
+    if held["already"]:
+        say("paused by someone else, stays paused: " + ", ".join(held["already"]))
+
+
+def _carry_out(job: Job, request: approval.Request, action: str, held: dict,
+               keeper: Keeper) -> int:
+    """After Agree or Abort, with the Containers paused and the state equal."""
+    _say_held(held)
+    args = job.args
+    if action == "abort":
+        args = [*split_globals(job.args)[0], job.command, "--abort"]
+    request.result("running")
+    code = _run_git(job.cfg, args, job.env, keeper)
+    request.result("done", code=code)
+    if action == "abort":
+        say(f"aborted as you decided: git {job.command} --abort ran, none of the programs did."
+            if code == 0 else f"git {job.command} --abort failed. None of the programs ran.")
+        return code or 1  # the command that was asked for did not run
+    return code
+
+
+def _guarded(job: Job) -> int:
     def interrupt(signum, _frame):
         raise Interrupted(signum)
 
     for sig in _SIGNALS:
         signal.signal(sig, interrupt)
-    keeper = None
-    code = 1
+    cfg = job.cfg
+    hold = _Hold(cfg, job.keys)
+    # Another user (root) cannot be answered through files of this one.
+    by_request = job.kind == CONTINUE and os.geteuid() == cfg.uid and not has_terminal()
+    request: Optional[approval.Request] = None
+    server: Optional[ServerStart] = None
+    decided, changes, why = "", 0, ""
     try:
-        # Blocked, so that no signal falls between the fork and the assignment.
-        signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
-        try:
-            keeper = Keeper(cfg, keys)
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
-        try:
-            held = keeper.wait_paused()
-        except EngineDown as exc:
-            text = (f"\nboxa: no Container could be paused, because Docker does not answer: {exc}\n"
-                    "A Container that still runs could change the rebase state while Git runs.")
-            answer = ask(text, "Go on without the pause? Type yes, anything else runs nothing: ")
-            if not answer:
-                say(f"REFUSED: nothing was run, Docker does not answer ({exc})."
-                    + (" There is no terminal to ask on." if answer is None else ""))
+        while True:
+            down, held = "", {"paused": [], "already": []}
+            try:
+                held = hold.take()
+            except EngineDown as exc:
+                down = str(exc)
+                if not by_request:
+                    text = ("\nboxa: no Container could be paused, because Docker does not answer: "
+                            f"{exc}\nA Container that still runs could change the rebase state "
+                            "while Git runs.")
+                    answer = ask(text, "Go on without the pause? Type yes, anything else runs "
+                                       "nothing: ")
+                    if not answer:
+                        say(f"REFUSED: nothing was run, Docker does not answer ({exc})."
+                            + (" There is no terminal to ask on." if answer is None else ""))
+                        return 1
+            names = sorted(held["paused"] + held["already"])
+            if not by_request:
+                _say_held(held)
+            # Only now nothing can change any more: look again.
+            if locate(cfg, job.args, job.env) != job.place:
+                raise GuardError("the repository changed while the Containers were being paused; "
+                                 "run the command again")
+            if not by_request:
+                found = gitlayout.gitdir_findings(job.gitdirs()) if job.kind == CONTINUE else []
+                code = _confirm_state(cfg, job.args, found, names, job.where) if found else 0
+                return code or _run_git(cfg, job.args, job.env, hold.keeper)
+
+            if request is None:
+                # Nothing to decide: as with a terminal, without a word more.
+                found = gitlayout.gitdir_findings(job.gitdirs())
+                if not found and down:
+                    say(f"REFUSED: nothing was run, Docker does not answer ({down}). There is no "
+                        "terminal to ask on.")
+                    return 1
+                if not found:
+                    _say_held(held)
+                    return _run_git(cfg, job.args, job.env, hold.keeper)
+                if not all(f["complete"] for f in found):
+                    return _confirm_state(cfg, job.args, found, names, job.where)
+            elif not _in_progress(job):
+                raise GuardError(f"no {job.command or 'rebase or cherry-pick'} is in progress "
+                                 "any more")
+            snap = _snapshot(job)
+            if decided:
+                check_channel(cfg, not down)
+                if snap["fingerprint"] == request.doc["fingerprint"] \
+                        and not (down and not request.doc["down"]):
+                    if job.caller.gone():
+                        raise GuardError("the program that called Git is gone")
+                    return _carry_out(job, request, decided, held, hold.keeper)
+            if not all(f["complete"] for f in snap["findings"]):
+                raise GuardError("the state changed and cannot be shown in full any more. See: "
+                                 "boxa review git-layout check")
+            changes += request is not None
+            if changes > MAX_CHANGES:
+                raise GuardError("the state changes again and again, so it cannot be decided")
+            check_channel(cfg, not down)
+            hold.drop()  # nothing stands still while the owner thinks
+            new = _file(job, snap, names, down)
+            if request is not None:
+                request.result("changed", next=new.id)
+                request.close()
+            request, decided = new, ""
+            _announce(job, request, again=changes > 0)
+            server = server or ServerStart(cfg, job.env)
+            outcome = _wait(job, request, server)
+            if outcome in ("agree", "abort"):
+                decided = outcome
+            elif outcome != "changed":
+                request.result("ended")
+                work = job.command or "rebase or cherry-pick"
+                if outcome == "reject":
+                    say(f"rejected, nothing was run. The {work} is still in progress.")
+                elif outcome == "timeout":
+                    say(f"REFUSED: nobody decided within {_duration(cfg.wait)}, so nothing was "
+                        f"run. The {work} is still in progress. Run the command again to ask "
+                        "again.")
+                else:
+                    say("the program that called Git is gone; nothing was run.")
                 return 1
-            held = {"paused": [], "already": []}
-        names = sorted(held["paused"] + held["already"])
-        if held["paused"]:
-            say("paused while Git runs: " + ", ".join(held["paused"]))
-        if held["already"]:
-            say("paused by someone else, stays paused: " + ", ".join(held["already"]))
-        # Only now nothing can change any more: look again.
-        again = locate(cfg, args, env)
-        if again != place:
-            raise GuardError("the repository changed while the Containers were being paused; "
-                             "run the command again")
-        if kind == CONTINUE:
-            found = _findings(where, place, keys)
-            if found:
-                code = _confirm_state(cfg, args, found, names, where)
-                if code:
-                    return code
-        code = _run_git(cfg, args, env, keeper)
-        return code
     except Interrupted as exc:
+        why = "it was interrupted."
         say("interrupted; nothing was run.")
         return 128 + exc.signum
     except subprocess.SubprocessError:
-        say("REFUSED: nothing was run: the process that pauses the Containers was killed.")
+        why = "the process that pauses the Containers was killed."
+        say(f"REFUSED: nothing was run: {why}")
         return 1
-    except (GuardError, gitlayout.LayoutError, fsops.FsError, OSError) as exc:
+    except (GuardError, approval.RequestError, gitlayout.LayoutError, fsops.FsError,
+            OSError) as exc:
+        why = f"{exc}."
         say(f"REFUSED: nothing was run: {exc}")
         return 1
     finally:
         for sig in _SIGNALS:
             signal.signal(sig, lambda *_: None)
-        if keeper is not None:
-            keeper.release()
+        hold.drop()
+        if request is not None:
+            if not request.finished:
+                request.end("gone")
+                request.result("failed", message=why)
+            request.close()
 
 
 def main(lib: str, ctype_was_set: str, args: list) -> int:
+    caller = Caller()
     env = dict(os.environ)
     if not ctype_was_set:
         env.pop("LC_CTYPE", None)  # Python sets it itself in a C locale
@@ -988,7 +1486,7 @@ def main(lib: str, ctype_was_set: str, args: list) -> int:
         return 127
 
     try:
-        kind, where = classify(args, lambda: query_settings(cfg, args, env))
+        kind, where, command = classify(args, lambda: query_settings(cfg, args, env))
         if kind == PASS:
             return real()
         place = locate(cfg, args, env)
@@ -1005,4 +1503,4 @@ def main(lib: str, ctype_was_set: str, args: list) -> int:
     except (GuardError, OSError) as exc:
         say(f"REFUSED: nothing was run: {exc}")
         return 1
-    return _guarded(cfg, args, env, kind, where, place, keys)
+    return _guarded(Job(cfg, args, env, kind, where, command, place, keys, caller))

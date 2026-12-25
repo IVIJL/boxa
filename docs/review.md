@@ -24,8 +24,11 @@ boxa review serve [--port N] [--no-notify] [--until-idle]
                                              run the review service (foreground)
 boxa review status                           does the server run, how many protected
                                              Containers run, how many proposals wait
-boxa review list                             list pending proposals
-boxa review open [PROPOSAL_ID]               authorize a fresh browser session and open it
+boxa review list                             list pending proposals and waiting Git commands
+boxa review open [ID]                        authorize a fresh browser session and open the
+                                             list, a proposal or a waiting Git command
+boxa review show ID                          print a waiting Git command in full
+boxa review agree|reject|abort ID            decide it, after a `yes` on the terminal
 boxa review channel PROJECT_PATH             create and print a Project's outbox directory
 boxa review check                            validate the policy and state location
 boxa review git-layout ACTION PROJECT_PATH   convert, check, revert or print the mounts
@@ -50,6 +53,18 @@ refusal of a Git proposal or operation carries a `detail` text that explains
 it. A request that is `stale-base` was made against a version that is
 no longer active; the agent must look again and resubmit.
 
+## A Git command that waits for you
+
+A guarded `git rebase --continue` or `git cherry-pick --continue` without a
+terminal, for example from an editor, waits when the state would run a program
+(issue 18). Its page and `boxa review show` show the same. Agree, Reject and
+Abort are in both, and the terminal way needs no browser, no notification and
+no server. What each does, what is compared and the 10-minute limit are in
+[protected-git.md](protected-git.md#deciding-without-the-terminal-of-the-command).
+
+This is not a proposal: nothing is kept in History, and the agent has no part
+in it.
+
 ## When the server runs
 
 The launcher (`boxa`, T3 included) starts `boxa review serve --until-idle`
@@ -67,9 +82,11 @@ Container cannot change it. There is no systemd service.
   `server.lock`; starting and ending take `lifecycle.lock`, so two
   launchers at the same moment start one server, and a lock file or
   `server.json` left by a crashed server does not count.
+- The [Git guard](protected-git.md#deciding-without-the-terminal-of-the-command)
+  starts the server the same way when a Git command waits and none runs.
 - Every 5 seconds the server asks the host engine for running Containers
-  with that label (`docker ps`). When none runs any more, it ends by
-  itself. This also covers a Container ended by `docker stop`, a crash or
+  with that label (`docker ps`). When none runs any more and no Git command
+  waits, it ends by itself. This also covers a Container ended by `docker stop`, a crash or
   a WSL shutdown, not only `boxa stop`. When `docker ps` fails three times
   in a row the server ends as well. Pending proposals stay and the next
   server announces them again.
@@ -158,6 +175,15 @@ adds none. Three or more at once become one summary. The text names the
 effect, the target id and the Project. It never contains content, the
 agent's note or a credential.
 
+A waiting Git command gets one notification of its own. It names the operation,
+the Project and the number of programs, nothing the agent wrote, and the
+`boxa review show` command. On WSL2 and macOS its link is a **launch link**: it
+starts a session once and opens the page, so the click needs no
+`boxa review open` first. The link is a credential until it is used or the
+command stops waiting (at most 10 minutes). Windows keeps it in the notification
+of your user, with the same exposure as a launch URL
+([below](#the-browser-session)).
+
 - **WSL2**: a Windows toast. A click opens the diff URL in the Windows
   default browser. If that browser has no live review session, the page says
   to run `boxa review open`. When `powershell.exe` is not on `PATH`, as in
@@ -209,14 +235,16 @@ and for `wslpath`.
 - `boxa review open` writes the hash of a single-use secret into the state
   directory and opens `http://127.0.0.1:<port>/auth/<secret>`. The secret is
   valid for two minutes, once, and only for the running server instance. It
-  is never printed or logged.
+  is never printed or logged. The notification of a waiting Git command holds
+  such a secret for that command's page, valid as long as it waits.
 - Every page lives below a random root per server instance,
   `/r/<16 hex>/`. The server answers the launch with a session cookie:
   `HttpOnly`, `SameSite=Strict`, named after the server instance, with
   `Path` set to that root. Sessions live in memory: idle 30 minutes, at most
   8 hours, gone on restart.
-- Approve, reject and restore are POST only. Each needs an anti-forgery
-  token bound to the session, the proposal and the displayed digest, and
+- Approve, reject, restore and the decision on a waiting Git command are POST
+  only. Each needs an anti-forgery token bound to the session, the proposal or
+  request and the displayed digest, and
   `Origin: http://127.0.0.1:<port>`.
 - Pages are server-rendered with every value escaped, no script and no
   external resource, `Content-Security-Policy: default-src 'none'` with a
@@ -283,6 +311,8 @@ approve.
 
 ## Not done yet
 
+- A notification that opens the page of a waiting Git command has no host
+  evidence yet (`.scratch/tmp/handoffs/host-test-18.md`).
 - The launcher mounts
   `~/.local/state/boxa/review-inbox/<channel>` at `/run/boxa-review/outbox`
   only for a Project with a `git-store` target, and the image ships
