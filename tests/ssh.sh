@@ -785,6 +785,26 @@ wait "$pid_lock_delayed_rename"
 assert_eq "rename-based stale contenders run sequentially" \
     $'rename-winner\ndelayed-rename' "$(cat "$pid_lock_entries")"
 
+# The holder releases the lock, with its directory, just before the waiter
+# renames the stale claim. The waiter tries again instead of giving up.
+rm -f "$pid_lock_entries" "$pid_lock_stale_marker" "$pid_lock_stale_release"
+mkdir -p "$pid_lock_dir"
+printf '999999999\n' > "$pid_lock_dir/owner"
+printf '999999998\n' > "$pid_lock_dir/claim"
+BOXA_TEST_PID_LOCK_BEFORE_STALE_CLAIM_RENAME_MARKER="$pid_lock_stale_marker" \
+    BOXA_TEST_PID_LOCK_BEFORE_STALE_CLAIM_RENAME_RELEASE="$pid_lock_stale_release" \
+    BOXA_TEST_VALUE=late-waiter "$pid_lock_harness" &
+pid_lock_late_waiter=$!
+for _ in {1..500}; do
+    [ -e "$pid_lock_stale_marker" ] && break
+    sleep 0.01
+done
+rm -rf "$pid_lock_dir"
+: > "$pid_lock_stale_release"
+wait "$pid_lock_late_waiter"
+assert_eq "a waiter survives the release of the lock it was taking over" \
+    "late-waiter" "$(cat "$pid_lock_entries" 2>/dev/null)"
+
 rm -f "$pid_lock_entries" "$pid_lock_callback_marker" \
     "$pid_lock_callback_release"
 mkdir -p "$pid_lock_dir"

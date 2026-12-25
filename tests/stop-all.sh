@@ -29,6 +29,10 @@ printf '%s\n' "$*" >> "$BOXA_STOP_TEST_DOCKER_LOG"
 
 case "${1:-}" in
     ps)
+        # bash writes line by line, and `grep -q` leaves after the first match.
+        # The real docker writes once, so a broken pipe must not end this one.
+        trap '' PIPE
+        exec 2>/dev/null
         if [ "${BOXA_STOP_TEST_RUNNING_ATTACH:-}" = true ]; then
             if [[ " $* " == *" name=^boxa-up-project$ "* ]]; then
                 printf '%s\n' running-id
@@ -54,6 +58,7 @@ case "${1:-}" in
         else
             printf '%s\n' boxa_traefik boxa_dns
         fi
+        exit 0
         ;;
     exec)
         if [ "${BOXA_STOP_TEST_RUNNING_ATTACH:-}" = true ]; then

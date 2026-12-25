@@ -160,8 +160,12 @@ _boxa::acquire_pid_lock() {
         fi
         if [ -n "$tombstone" ]; then
             candidate="$tombstone"
-            tombstone="$(_boxa::pid_lock_new_tombstone "$claim" "$self_pid")" \
-                || return 1
+            # The holder can release the lock right now, with its directory.
+            if ! tombstone="$(_boxa::pid_lock_new_tombstone \
+                    "$claim" "$self_pid" 2>/dev/null)"; then
+                sleep 0.1
+                continue
+            fi
             if mv "$candidate" "$tombstone" 2>/dev/null; then
                 if _boxa::pid_lock_finish_tombstone_takeover \
                         "$lock" "$claim" "$tombstone" "$self_pid"; then
@@ -201,8 +205,12 @@ _boxa::acquire_pid_lock() {
                     sleep 0.01
                 done
             fi
-            tombstone="$(_boxa::pid_lock_new_tombstone "$claim" "$self_pid")" \
-                || return 1
+            # The holder can release the lock right now, with its directory.
+            if ! tombstone="$(_boxa::pid_lock_new_tombstone \
+                    "$claim" "$self_pid" 2>/dev/null)"; then
+                sleep 0.1
+                continue
+            fi
             if mv "$claim" "$tombstone" 2>/dev/null; then
                 if [ -n "${BOXA_TEST_PID_LOCK_AFTER_STALE_CLAIM_RENAME_MARKER:-}" ]; then
                     printf '%s\n' "$self_pid" \
