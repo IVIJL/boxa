@@ -324,7 +324,9 @@ class Narrow(unittest.TestCase):
         os.chmod(path, 0o755)
 
     def run_script(self, script, umask, answers=""):
-        env = dict(os.environ, HOME=self.home, REPO=REPO,
+        # Without the caller's XDG_* and BOXA_*: they name his real files.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "BOXA_"))}
+        env.update(HOME=self.home, REPO=REPO,
                    PATH=os.path.join(self.home, "bin") + ":" + os.environ["PATH"])
         proc = subprocess.run(["bash", "-c", script], input=answers, env=env, umask=umask,
                               capture_output=True, text=True, timeout=60)
