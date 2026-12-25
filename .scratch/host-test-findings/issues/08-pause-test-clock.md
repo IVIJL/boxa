@@ -57,3 +57,5 @@ Stays on the wall clock:
 - Tests: `time.time()` in `test_review_approval.py`, `test_review_danger.py` and `test_review_guard.py` is only the start of a clock the test moves itself, or an `st_mtime` it sets. No other test measures a duration with the wall clock.
 
 Tests: 4 new (three in `SteppedClock`, one in `Ends`), 2 changed. Each fails by mutation: the link, its cleanup, the session and the guard's limit back on the wall clock, `expires` left out, the Container not paused, paused twice. All review tests and `test_host_python.py`: 534 of 535 pass, 0 skipped; the class `Pause` alone then 5 times 20 of 20. The one failure is not about the clock: `test_nothing_the_agent_writes_after_the_pause_reaches_git` saw `pause` twice. Likely cause, not proven: the `docker` stand-in ends with an error when a process is gone between its listing and the signal, and the guard pauses again. Not changed here.
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.

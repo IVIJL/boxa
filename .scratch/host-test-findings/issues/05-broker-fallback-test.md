@@ -43,3 +43,5 @@ None — can start immediately.
 - Second test, decision on the open question: an include in the store stops the broker in both cases. A store mount turned writable stops it when nothing was left. When the bind was left, it covers the damaged mount and the script makes a new read-only one, so the right expectation is "runs with an intact protection", and all writes and replacements are tried there too.
 - Tests: `test_review_broker` 7 pass; also 7 pass with Debian's 2.39.3 borrowed instead, by default and with mount(2) forced everywhere. All review tests: 535 run, no failure.
 - Mutations, each in a copy: protection step out, and protection step skipped only in the fallback (both tests fail); store bind made writable (both fail); verification out, and no exit on failure (the second test fails; the first starts from an intact view, so only the second can show these).
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.

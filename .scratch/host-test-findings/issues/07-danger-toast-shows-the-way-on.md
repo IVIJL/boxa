@@ -50,3 +50,5 @@ None — can start immediately.
 - Dropped from the text: that Boxa cannot block it, the command not to run (the title says it) and the three answers. The page, `boxa review show` and the docs have them. `osascript` on macOS cannot be clicked, so the line for a link says "See it", not "Click".
 - Not done: whether a clicked notification without a link can stay in the centre. That needs a Windows to try it.
 - Tests: 3 new, 1 extended, 5 adjusted to the new text. All review tests and `test_host_python.py`: 531 pass, 0 skipped. Each new test failed with the old text, without cutting the names, and with other mutations.
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.

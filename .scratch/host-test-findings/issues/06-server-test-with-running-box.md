@@ -41,3 +41,5 @@ None — can start immediately.
 - All review tests, once with a foreign labelled container and once without: 536 passed, 0 failed, 0 skipped each time (`tests.test_review_approval` 72, `tests.test_review_broker` 7, `tests.test_review_lifecycle` 20; the total holds 25 of `tests.test_host_python`). The foreign container had no engine event during the run, and the same `docker inspect` before and after.
 - Own commit with the same id: `Pause.test_nothing_the_agent_writes_after_the_pause_reaches_git` once saw `pause, pause, unpause`. Cause proven: the stand-in ended with `ProcessLookupError` when a process was gone between the listing and the signal, and the guard rightly paused again. With a container that starts short processes all the time, 9 of 40 pauses and 2 unpauses failed before, none after. The guard is unchanged.
 - Not changed: `test_missing_or_foreign_csrf_refused` in `tests/test_review_session.py` stays a known flake (about 1 run in 16), outside this batch.
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.

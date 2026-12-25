@@ -40,3 +40,5 @@ None — can start immediately.
 - Tests: 13 new in `tests/test_mcp_broker.py` (`RelayStdinKindTests`), the real relay process over a real broker. All MCP broker, relay, runner, trust, Docker adapter and entrypoint tests: 155 passed. The new class passed 6 more times in a row.
 - Mutations: the old relay fails 10 of 13. Sending the whole file before reading output fails the echo and answer-first tests. Treating every stdin like a file fails pipe, pty and socket. Ending the session on a failed send fails the test of a server that never reads.
 - Also run with `docker exec` without `-i` in a disposable Container (`golang:1.22`, code copied in, broker as the same user): the output and exit 7 arrive; the old relay gives `PermissionError` and exit 1. The host run with the real image and catalog is still open.
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.

@@ -49,3 +49,5 @@ Commands that take a name and fall back to a picker:
 - Completions offer only names of running Containers and needed no change. `boxa help stop` describes the rule.
 - Tests: `tests/test_stop_name_pty.py`, 8 tests on a real pty with a stand-in `docker` that records its calls. They answer "* Stop all" should a picker open. With the old code 4 of the 8 fail, and each of the four parts of the fix fails at least one test when removed alone. `tests/help.sh` expects the new message. Passed: `stop-all.sh` 80, `help.sh` 48, `agent-browser-broker.sh` 532, `picker.sh` 63, `remove.sh` 70.
 - `shellcheck docker-run.sh` still reports SC2034 for `HOST_PYTHON`, as before this change.
+
+**2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
