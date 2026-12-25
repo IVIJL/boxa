@@ -33,6 +33,8 @@ source "$BOXA_DIR/lib/https.sh"
 source "$BOXA_DIR/lib/cert.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/brand.sh disable=SC1091
 source "$BOXA_DIR/lib/brand.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/system-file.sh disable=SC1091
+source "$BOXA_DIR/lib/system-file.sh"
 
 DNS_CONF_FILE="${BOXA_DNS_CONF:-$HOME/.config/boxa/dns.conf}"
 DEFAULT_EXTERNAL_DOMAIN="127.0.0.1.sslip.io"
@@ -165,13 +167,8 @@ _dns::install_macos() {
         return 1
     fi
     # /etc/resolver does not exist on a fresh macOS — the Apple Resolver
-    # framework only reads it when present. Create it before the first
-    # entry; subsequent installs are no-ops thanks to `-p`.
-    if ! sudo mkdir -p "$(dirname "$target")"; then
-        _warn "Failed to create $(dirname "$target")"
-        return 1
-    fi
-    if ! echo "nameserver 127.0.0.1" | sudo tee "$target" >/dev/null; then
+    # framework only reads it when present. The helper creates it.
+    if ! boxa::write_system_file "$target" "nameserver 127.0.0.1"; then
         _warn "Failed to write $target"
         return 1
     fi
@@ -184,13 +181,11 @@ _dns::install_linux_resolved() {
         _warn "sudo not available — cannot write $drop"
         return 1
     fi
-    sudo mkdir -p "$(dirname "$drop")"
-    if ! printf '%s\n' \
-        "# Managed by boxa dns-install — do not edit." \
-        "[Resolve]" \
-        "DNS=127.0.0.1" \
-        "Domains=~$BOXA_LOCAL_TLD" \
-        | sudo tee "$drop" >/dev/null; then
+    # systemd-resolved reads it as its own user, not as root.
+    if ! boxa::write_system_file "$drop" "# Managed by boxa dns-install — do not edit.
+[Resolve]
+DNS=127.0.0.1
+Domains=~$BOXA_LOCAL_TLD"; then
         _warn "Failed to write $drop"
         return 1
     fi
@@ -207,9 +202,7 @@ _dns::install_linux_nm() {
         _warn "sudo not available — cannot write $drop"
         return 1
     fi
-    sudo mkdir -p "$(dirname "$drop")"
-    if ! echo "server=/$BOXA_LOCAL_TLD/127.0.0.1" \
-        | sudo tee "$drop" >/dev/null; then
+    if ! boxa::write_system_file "$drop" "server=/$BOXA_LOCAL_TLD/127.0.0.1"; then
         _warn "Failed to write $drop"
         return 1
     fi

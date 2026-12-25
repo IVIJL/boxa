@@ -16,6 +16,7 @@ set -euo pipefail
 
 QUIET_IF_NOOP=false
 WSL_CONF="${BOXA_WSL_CONF:-/etc/wsl.conf}"
+CONF_TEXT="$WSL_CONF"   # what is read; a copy when only root can read the file
 
 for arg in "$@"; do
     case "$arg" in
@@ -121,7 +122,7 @@ read_automount_key() {
             }
         }
         END { if (!found) exit 1 }
-    ' "$WSL_CONF"
+    ' "$CONF_TEXT"
 }
 
 automount_root() {
@@ -211,18 +212,19 @@ automount_has_section() {
             if (section == "automount") found = 1
         }
         END { exit found ? 0 : 1 }
-    ' "$WSL_CONF"
+    ' "$CONF_TEXT"
 }
 
 write_new_conf() {
-    local tmp
+    local tmp new=false
+    [ -e "$WSL_CONF" ] || new=true
     tmp="$(mktemp "${TMPDIR:-/tmp}/boxa-wsl-conf.XXXXXX")"
     trap 'rm -f "$tmp"' RETURN
 
     if [ ! -f "$WSL_CONF" ]; then
         printf '[automount]\noptions = "umask=077"\n' > "$tmp"
     elif ! automount_has_section; then
-        cp "$WSL_CONF" "$tmp"
+        cat "$CONF_TEXT" > "$tmp" || return 1
         printf '\n[automount]\noptions = "umask=077"\n' >> "$tmp"
     else
         awk '
@@ -294,7 +296,7 @@ write_new_conf() {
                     emit_options()
                 }
             }
-        ' "$WSL_CONF" > "$tmp"
+        ' "$CONF_TEXT" > "$tmp" || return 1
     fi
 
     if { [ -f "$WSL_CONF" ] && [ -w "$WSL_CONF" ]; } \
@@ -303,12 +305,15 @@ write_new_conf() {
             _warn "Failed to write $WSL_CONF."
             return 1
         fi
+        # A new file would keep the 600 of mktemp. An existing one keeps its own.
+        ! $new || chmod 0644 "$WSL_CONF"
     else
         _info "Writing $WSL_CONF — sudo may prompt."
         if ! sudo cp "$tmp" "$WSL_CONF"; then
             _warn "Failed to write $WSL_CONF with sudo."
             return 1
         fi
+        ! $new || sudo chmod 0644 "$WSL_CONF"
     fi
 }
 
@@ -328,6 +333,19 @@ done
 if [ "${#open_dirs[@]}" -eq 0 ]; then
     _noop_msg "WSL drvfs automounts already hardened, skipping."
     exit 0
+fi
+
+# /etc/wsl.conf can be closed to the user; an older Boxa created it 600. Without
+# its text the section below would look missing and the file be overwritten.
+if [ -e "$WSL_CONF" ] && [ ! -r "$WSL_CONF" ]; then
+    _info "Reading $WSL_CONF, which only root can read. sudo may prompt."
+    CONF_TEXT="$(mktemp "${TMPDIR:-/tmp}/boxa-wsl-conf.XXXXXX")"
+    trap 'rm -f "$CONF_TEXT"' EXIT
+    # shellcheck disable=SC2024 # the copy belongs to the user, 600 from mktemp
+    if ! sudo cat "$WSL_CONF" > "$CONF_TEXT"; then
+        _warn "Cannot read $WSL_CONF, so it was not changed."
+        exit 1
+    fi
 fi
 
 raw_options="$(read_automount_key options 2>/dev/null || true)"

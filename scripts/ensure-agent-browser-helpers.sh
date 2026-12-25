@@ -29,6 +29,8 @@ SRC_SUMMARIZE="$BOXA_DIR/scripts/agent-browser-summarize.py"
 
 # shellcheck source=../lib/host-python.sh disable=SC1091
 source "$BOXA_DIR/lib/host-python.sh"
+# shellcheck source=../lib/system-file.sh disable=SC1091
+source "$BOXA_DIR/lib/system-file.sh"
 
 QUIET_IF_NOOP=false
 for arg in "$@"; do
@@ -64,7 +66,7 @@ actions=0
 
 # Directory: root:root 0755 so boxa-agent can traverse + read but not write.
 if [ ! -d "$STAGE_DIR" ]; then
-    sudo install -d -m 0755 -o 0 -g 0 "$STAGE_DIR"
+    boxa::sudo_022 install -d -m 0755 -o 0 -g 0 "$STAGE_DIR"
     loud "Created $STAGE_DIR (root:root 0755)"
     actions=$((actions + 1))
 fi

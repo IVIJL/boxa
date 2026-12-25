@@ -47,7 +47,8 @@ set -euo pipefail
 # present"). Exits non-zero only when a directory step actually failed,
 # since that breaks the feature; HKCU failure is informational.
 
-ALLOW_FOR_LOG_DIR="/var/log/boxa/allow-for"
+BOXA_LOG_ROOT="/var/log/boxa"
+ALLOW_FOR_LOG_DIR="$BOXA_LOG_ROOT/allow-for"
 # Pending notification subdir (ADR 0009 Phase 3). Host-user-owned so the
 # host-side deliver script can rename-claim files; the parent stays
 # root:root 0755 for the tamper-proof harvest-log guarantee. Capture
@@ -81,6 +82,10 @@ else
     ROOT_OWNED_UID=0; ROOT_OWNED_GID=0
     ROOT_OWNED_LABEL="root:root"
 fi
+
+BOXA_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../lib/system-file.sh disable=SC1091
+source "$BOXA_DIR/lib/system-file.sh"
 
 # --- Argument parsing --------------------------------------------------------
 # `--quiet-if-noop` suppresses the per-step "already correct, skipping"
@@ -143,6 +148,21 @@ _stat_owner_mode() {
         || stat -f '%u:%g:%Lp' "$path" 2>/dev/null
 }
 
+# --- Step 0: the common parent -----------------------------------------------
+# An older Boxa could leave it 0700 of root when `boxa agent-browser start`
+# created it under `umask 077`. Then the user reaches nothing below it, and
+# every directory here looks missing. `install -d` does not touch a parent.
+open_log_root() {
+    if [ ! -d "$BOXA_LOG_ROOT" ] || [ -x "$BOXA_LOG_ROOT" ]; then
+        return 0
+    fi
+    _info "$BOXA_LOG_ROOT is closed to its users; setting it to 0755, sudo may prompt."
+    if ! sudo chmod 0755 "$BOXA_LOG_ROOT"; then
+        _warn "Failed to open $BOXA_LOG_ROOT. The Boxa logs below it cannot be used until this is fixed."
+        return 1
+    fi
+}
+
 # --- Step 1: harvest log directory ------------------------------------------
 # `sudo install -d` is naturally idempotent: creates if missing, resets
 # perms when present. We probe with stat first to avoid an unnecessary sudo
@@ -164,7 +184,7 @@ ensure_log_dir() {
     fi
 
     _info "Creating $ALLOW_FOR_LOG_DIR (${ROOT_OWNED_LABEL} 0755) — sudo may prompt."
-    if ! sudo install -d -o "$ROOT_OWNED_UID" -g "$ROOT_OWNED_GID" -m 0755 "$ALLOW_FOR_LOG_DIR"; then
+    if ! boxa::sudo_022 install -d -o "$ROOT_OWNED_UID" -g "$ROOT_OWNED_GID" -m 0755 "$ALLOW_FOR_LOG_DIR"; then
         _warn "Failed to create $ALLOW_FOR_LOG_DIR — 'boxa allow-for' will not work until this is fixed."
         return 1
     fi
@@ -190,7 +210,7 @@ ensure_pending_dir() {
     fi
 
     _info "Creating $ALLOW_FOR_PENDING_DIR (${HOST_UID}:${HOST_GID} 0755) — sudo may prompt."
-    if ! sudo install -d -o "$HOST_UID" -g "$HOST_GID" -m 0755 "$ALLOW_FOR_PENDING_DIR"; then
+    if ! boxa::sudo_022 install -d -o "$HOST_UID" -g "$HOST_GID" -m 0755 "$ALLOW_FOR_PENDING_DIR"; then
         _warn "Failed to create $ALLOW_FOR_PENDING_DIR — 'boxa allow-for' notifications will not deliver until this is fixed."
         return 1
     fi
@@ -216,7 +236,7 @@ ensure_tmp_dir() {
     fi
 
     _info "Creating $ALLOW_FOR_TMP_DIR (${ROOT_OWNED_LABEL} 0700) — sudo may prompt."
-    if ! sudo install -d -o "$ROOT_OWNED_UID" -g "$ROOT_OWNED_GID" -m 0700 "$ALLOW_FOR_TMP_DIR"; then
+    if ! boxa::sudo_022 install -d -o "$ROOT_OWNED_UID" -g "$ROOT_OWNED_GID" -m 0700 "$ALLOW_FOR_TMP_DIR"; then
         _warn "Failed to create $ALLOW_FOR_TMP_DIR — 'boxa allow-for' notifications will not deliver until this is fixed (TOCTOU-safe publish requires this dir)."
         return 1
     fi
@@ -239,7 +259,7 @@ ensure_oom_archive_dir() {
     fi
 
     _info "Creating $OOM_ARCHIVE_DIR (${HOST_UID}:${HOST_GID} 0755) — sudo may prompt."
-    if ! sudo install -d -o "$HOST_UID" -g "$HOST_GID" -m 0755 "$OOM_ARCHIVE_DIR"; then
+    if ! boxa::sudo_022 install -d -o "$HOST_UID" -g "$HOST_GID" -m 0755 "$OOM_ARCHIVE_DIR"; then
         _warn "Failed to create $OOM_ARCHIVE_DIR — boxa OOM events cannot be archived until this is fixed."
         return 1
     fi
@@ -281,6 +301,7 @@ ensure_wsl_app_id() {
     esac
 }
 
+open_log_root
 ensure_log_dir
 ensure_pending_dir
 ensure_tmp_dir

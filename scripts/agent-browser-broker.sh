@@ -41,6 +41,8 @@ source "$BOXA_DIR/lib/picker.sh"
 source "$BOXA_DIR/lib/allowlist.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/host-python.sh disable=SC1091
 source "$BOXA_DIR/lib/host-python.sh"
+# shellcheck source=../lib/system-file.sh disable=SC1091
+source "$BOXA_DIR/lib/system-file.sh"
 
 # --- Constants ---------------------------------------------------------------
 
@@ -3640,7 +3642,10 @@ cmd_start() {
     local agent_parent
     for agent_parent in "$AGENT_PROFILES_DIR" "$AGENT_DOWNLOADS_DIR"; do
         if [ ! -d "$agent_parent" ]; then
-            sudo mkdir -p "$agent_parent"
+            boxa::sudo_022 mkdir -p "$agent_parent"
+            # An older Boxa left the parent 0700 of root under `umask 077`.
+            "${_AGENT_RUN[@]}" test -x "$(dirname "$agent_parent")" \
+                || sudo chmod 0755 "$(dirname "$agent_parent")"
             _chown_agent_state "$agent_parent"
             sudo chmod 700 "$agent_parent"
         fi
@@ -3652,7 +3657,7 @@ cmd_start() {
     # without revisiting this code; for slice 03 the local developer must
     # already be in the boxa-agent group to read individual files.
     if [ ! -d "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
-        sudo mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
+        boxa::sudo_022 mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
         _chown_agent_state "$AGENT_NETLOG_ARCHIVE_DIR"
         sudo chmod 750 "$AGENT_NETLOG_ARCHIVE_DIR"
     fi
@@ -6041,7 +6046,7 @@ PY
     fi
     if [ "$netlog_is_managed" = true ] && "${_AGENT_FS[@]}" test -f "$netlog_path"; then
         if [ ! -d "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
-            sudo mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
+            boxa::sudo_022 mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
             _chown_agent_state "$AGENT_NETLOG_ARCHIVE_DIR"
             sudo chmod 750 "$AGENT_NETLOG_ARCHIVE_DIR"
         fi
@@ -6083,7 +6088,7 @@ PY
     fi
     if [ "$proxy_log_is_managed" = true ] && "${_AGENT_FS[@]}" test -f "$proxy_log_path"; then
         if [ ! -d "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
-            sudo mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
+            boxa::sudo_022 mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
             _chown_agent_state "$AGENT_NETLOG_ARCHIVE_DIR"
             sudo chmod 750 "$AGENT_NETLOG_ARCHIVE_DIR"
         fi

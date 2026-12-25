@@ -97,6 +97,30 @@ class DockerfileModes(unittest.TestCase):
         self.assertGreater(sum(n == "COPY" for n, _ in instructions(text)), 40)
         self.assertEqual(problems(text), [])
 
+    def test_what_is_narrow_on_purpose_stays_narrow(self):
+        """No recursive chmod reaches it, and nothing gives it another mode later."""
+        narrow = {"/home/boxa-mcp": "700", "/home/node/.ssh": "700",
+                  "/home/node/.ssh/known_hosts": "600", "/home/node/.Xauthority": "600",
+                  "/etc/sudoers.d/x11-forward": "440"}
+        with open(os.path.join(REPO, "Dockerfile")) as fh:
+            runs = [a for n, a in instructions(fh.read()) if n == "RUN"]
+        modes, trees = {}, []
+        for args in runs:
+            for part in args.split("&&"):
+                words = part.split()
+                if words[:2] == ["chmod", "-R"]:
+                    trees += [w.rstrip("/") for w in words[3:]]
+                elif words[:1] == ["chmod"]:
+                    for path in words[2:]:
+                        modes.setdefault(path.rstrip("/"), []).append(words[1].lstrip("0"))
+        self.assertEqual({p: modes.get(p) for p in narrow}, {p: [m] for p, m in narrow.items()})
+        self.assertEqual(sorted(trees), ["/etc/claude-defaults", "/usr/local/share/boxa"])
+
+    def test_the_bundled_dotfiles_that_are_private_say_so_in_their_name(self):
+        """chezmoi takes the mode from the name, so chmod -R on the source changes nothing."""
+        for path in ("private_dot_config", "private_dot_config/atuin/private_config.toml"):
+            self.assertTrue(os.path.exists(os.path.join(REPO, "dotfiles", path)), path)
+
     def one(self, text: str, expected: str):
         found = problems(text)
         self.assertEqual(len(found), 1, found)

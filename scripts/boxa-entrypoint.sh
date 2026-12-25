@@ -78,7 +78,17 @@ if [ "$(id -u)" = "0" ]; then
     # Stage host gitconfig as system-wide config. Bind-mounted gitconfig
     # files trigger "Device busy" when VS Code/Cursor credential helpers
     # rewrite them; copying to /etc/gitconfig sidesteps the bind mount.
-    cp /home/node/.gitconfig-host /etc/gitconfig 2>/dev/null || true
+    # Every git command stops when it cannot read /etc/gitconfig, so node must
+    # be able to. A host file that is closed to others (made under umask 077,
+    # or because it holds a token) opens for node, its owner, and nobody else.
+    if [ -f /home/node/.gitconfig-host ]; then
+        gitconfig_access=(-g node -m 0640)
+        if [ -n "$(find /home/node/.gitconfig-host -prune -perm -0004)" ]; then
+            gitconfig_access=(-g root -m 0644)
+        fi
+        install -o root "${gitconfig_access[@]}" \
+            /home/node/.gitconfig-host /etc/gitconfig 2>/dev/null || true
+    fi
 
     # docker-run.sh mounts only mkcert's public root certificate. Install it
     # into the system trust store on every start so CA rotation is picked up;

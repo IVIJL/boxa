@@ -1,6 +1,7 @@
 """Shared web tests. No browser, Docker daemon or live credentials needed."""
 
 import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -68,6 +69,16 @@ class TestControl(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 web.hosted_bundle(root)
             self.assertEqual(bundle.read_bytes(), web.ORIGINAL)
+
+    def test_the_key_is_for_its_user_alone(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        with tempfile.TemporaryDirectory() as root:
+            key = Path(root) / "web.key"
+            with patch.object(web, "KEY", key), patch.object(web, "WebServer"), \
+                    patch.object(web, "prepare_client"), patch.object(web.t3, "runtime"), \
+                    patch.object(web.t3, "active_release"), patch.object(web.threading, "Thread"):
+                web.serve()
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

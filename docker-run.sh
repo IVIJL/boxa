@@ -569,6 +569,8 @@ source "$BOXA_DIR/lib/host-python.sh"
 # without a host review policy file.
 # shellcheck source=lib/protection.sh
 source "$BOXA_DIR/lib/protection.sh"
+# shellcheck source=lib/system-file.sh disable=SC1091
+source "$BOXA_DIR/lib/system-file.sh"
 
 # --- Helper functions --------------------------------------------------------
 
@@ -1060,30 +1062,31 @@ _boxa::resolver_drop_in_missing() {
 
     # Normal local mode (active_domain=test): verify the platform-specific
     # drop-in the *currently running* host resolver consumes is actually
-    # present. (NRPT-only WSL2 has no Linux drop-in by design — see the header
+    # present and readable for it: an older Boxa left it 600 of root under
+    # `umask 077`. (NRPT-only WSL2 has no Linux drop-in by design — see the header
     # note — so it falls through to `return 1`; that path is a successful
     # install, not a degraded one, and is left to `boxa dns-status` to verify.)
     local uname_s
     uname_s="$(uname -s 2>/dev/null || echo Unknown)"
     case "$uname_s" in
         Darwin)
-            [ ! -f "/etc/resolver/$BOXA_LOCAL_TLD" ]
-            return $?
+            if boxa::readable_by_all "/etc/resolver/$BOXA_LOCAL_TLD"; then return 1; fi
+            return 0
             ;;
         Linux) ;;
         *) return 1 ;;
     esac
     if command -v systemctl >/dev/null 2>&1 \
         && systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-        [ ! -f "/etc/systemd/resolved.conf.d/boxa.conf" ]
-        return $?
+        if boxa::readable_by_all "/etc/systemd/resolved.conf.d/boxa.conf"; then return 1; fi
+        return 0
     fi
     if grep -hE '^[[:space:]]*dns[[:space:]]*=' \
         /etc/NetworkManager/NetworkManager.conf \
         /etc/NetworkManager/conf.d/*.conf 2>/dev/null \
         | grep -q dnsmasq; then
-        [ ! -f "/etc/NetworkManager/dnsmasq.d/boxa.conf" ]
-        return $?
+        if boxa::readable_by_all "/etc/NetworkManager/dnsmasq.d/boxa.conf"; then return 1; fi
+        return 0
     fi
     return 1
 }
@@ -1101,7 +1104,7 @@ _boxa::resolver_drop_in_missing() {
 _boxa::self_heal_resolver_drop_in() {
     _boxa::resolver_drop_in_missing || return 0
     echo ""
-    echo -e "\033[1;36m==> dns.conf present but host resolver drop-in missing — re-running dns-install to repair\033[0m"
+    echo -e "\033[1;36m==> dns.conf present but host resolver drop-in missing or unreadable — re-running dns-install to repair\033[0m"
     if ! "$BOXA_DIR/scripts/dns-install.sh" install --local; then
         echo -e "\033[1;33mWARN: dns-install reported errors; *.${BOXA_LOCAL_TLD} URLs may not resolve. Existing dns.conf left unchanged — run 'boxa dns-status' to diagnose.\033[0m" >&2
     fi
@@ -5011,7 +5014,7 @@ if [ "$MODE" = "claude-token" ]; then
     printf "Paste the token value here: "
     read -r token_value
     if [ -n "$token_value" ]; then
-        printf '%s\n' "$token_value" > "$claude_token_file"
+        (umask 077 && printf '%s\n' "$token_value" > "$claude_token_file")
         chmod 600 "$claude_token_file"
         echo "Claude token saved to $claude_token_file"
         echo "Restart your boxa containers to use the new token."

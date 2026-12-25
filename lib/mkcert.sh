@@ -173,12 +173,16 @@ seed_local_ca() {
     # would try keytool -importcert, hit "Operation not permitted" and fail
     # the whole install even though the system store succeeded. Boxa's HTTPS
     # (Traefik + browsers + curl) never consults the Java trust store.
-    if ! TRUST_STORES="system,nss" "$bin" -install >&2; then
+    # mkcert calls `sudo tee` for the CA file in the system store, which every
+    # user reads, so it runs under umask 022. CAROOT is made before, with the
+    # umask of the caller: it holds the CA's private key (0400 from mkcert).
+    local caroot
+    caroot="$("$bin" -CAROOT 2>/dev/null)"
+    [ -z "$caroot" ] || mkdir -p "$caroot" || return 1
+    if ! (umask 022; TRUST_STORES="system,nss" "$bin" -install >&2); then
         echo "seed_local_ca: 'mkcert -install' failed" >&2
         return 1
     fi
-    local caroot
-    caroot="$("$bin" -CAROOT 2>/dev/null)"
     if [ -z "$caroot" ] || [ ! -f "$caroot/rootCA.pem" ]; then
         echo "seed_local_ca: CAROOT/rootCA.pem missing after install" >&2
         return 1

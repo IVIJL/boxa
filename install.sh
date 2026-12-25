@@ -257,16 +257,23 @@ install_docker_ce() {
                     warn "gpg not available, skipping Docker GPG key fingerprint verification."
                 fi
             fi
+            # sudo adds the caller's umask: under 077 the list would be 600, and
+            # apt could not read it for an ordinary user.
             # shellcheck disable=SC1091
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${docker_id} $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
                 sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+            sudo chmod 0644 /etc/apt/sources.list.d/docker.list
             sudo apt-get update
             sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
             ;;
         dnf)
             sudo dnf install -y dnf-plugins-core
-            sudo dnf config-manager --add-repo https://download.docker.com/linux/fedora/docker-ce.repo 2>/dev/null || \
-                sudo dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo
+            # In a subshell: the repo file has to be readable for every user.
+            (
+                umask 022
+                sudo dnf config-manager --add-repo https://download.docker.com/linux/fedora/docker-ce.repo 2>/dev/null || \
+                    sudo dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo
+            )
             sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
             ;;
         pacman)
