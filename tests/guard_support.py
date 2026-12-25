@@ -75,19 +75,24 @@ if args[0] in ("pause", "unpause"):
                         yield int(pid), fh.read().rsplit(")", 1)[1].split()[0]
             except OSError:
                 pass
+    def send(pid, signum):
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:
+            pass  # it ended after the listing
     if args[0] == "pause":
         while True:
             running = [p for p, state in members() if state not in "TZ"]
             if not running:
                 break
             for pid in running:
-                os.kill(pid, signal.SIGSTOP)
+                send(pid, signal.SIGSTOP)
             time.sleep(0.005)
         open(flag, "w").close()
     else:
         os.unlink(flag)
         for pid, _ in members():
-            os.kill(pid, signal.SIGCONT)
+            send(pid, signal.SIGCONT)
     sys.exit(0)
 if args[0] == "inspect" and not PASS:
     done = real(*args, capture_output=True)
