@@ -45,6 +45,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -1028,7 +1029,8 @@ _STATE_ENTRIES = 20000
 _STATE_BYTES = 256 * 1024 * 1024
 _COMMITS_SHOWN = 100
 _COMMITS_BYTES = 256 * 1024
-MAX_CHANGES = 5  # new requests of one command after its state changed
+MAX_CHANGES = 5  # new requests of one command in a row, each soon after the last
+RESTED = 60.0    # seconds after which a change does not count as "again"
 
 
 # These calls run before anyone agreed. The configuration of the Shared checkout
@@ -1189,6 +1191,9 @@ _ENSURE_SERVER = ("import sys; sys.path.insert(0, sys.argv[1]); from review.laun
 _DESKTOP = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS", "WSL_INTEROP")
 LOOK_EVERY = 1.0
+CALM_AFTER = 600.0  # a wait can last for days: from then on it looks less often
+CALM_LOOK = 15.0
+SERVER_EVERY = 300.0
 
 
 class ServerStart:
@@ -1196,7 +1201,13 @@ class ServerStart:
     request can be decided in a terminal without it."""
 
     def __init__(self, cfg: Config, env: dict) -> None:
-        self.proc = None
+        self.cfg, self.env, self.proc, self.said = cfg, env, None, False
+        self.start()
+
+    def start(self) -> None:
+        cfg, env = self.cfg, self.env
+        if self.proc is not None:
+            return
         root = reachable(cfg.scripts, known_roots(cfg.home, cfg.policy, cfg.inbox, cfg.projects))
         if root:
             self.failed(f"its code {cfg.scripts} lies in {root}, which a Container can write")
@@ -1214,6 +1225,9 @@ class ServerStart:
             self.failed(str(exc))
 
     def failed(self, why: str) -> None:
+        if self.said:
+            return
+        self.said = True
         say(f"there is no page and no notification, because the review server cannot be "
             f"started: {why}. Decide in a terminal.")
 
@@ -1249,18 +1263,23 @@ def _announce(job: Job, request: approval.Request, again: bool) -> None:
         # An editor shows the first line of what a failed Git printed, so it
         # has to be true before and after the decision.
         say(f"`{job.shown}` runs only after you agree, because it would run programs from files "
-            "a Container can write.")
-    say(f"Decide within {_duration(job.cfg.wait)}: in the browser (a notification opens the page) "
-        f"or in a terminal: boxa review show {approval.short(request.id)}")
+            "a Container can write." if doc["findings"] or not doc["down"] else
+            f"`{job.shown}` runs only after you agree, because Docker does not answer and no "
+            "Container can be paused.")
+    say(("It waits until you decide" if math.isinf(job.cfg.wait) else
+         f"Decide within {_duration(job.cfg.wait)}")
+        + ": in the browser (a notification opens the page) or in a terminal: "
+        f"boxa review show {approval.short(request.id)}")
     if doc["down"]:
         say(f"no Container could be paused, because Docker does not answer: {doc['down']}")
     tell("\n".join("  " + row for f in doc["findings"] for row in f.split("\n"))
-         or "  No program line is left in the state.")
+         or "  There is no program line in the state.")
 
 
 def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
     """The outcome of the request. Nothing is paused meanwhile."""
-    gitdirs, look_at = job.gitdirs(), 0.0
+    gitdirs, look_at, start = job.gitdirs(), 0.0, time.monotonic()
+    server_at = start + SERVER_EVERY
     while True:
         outcome = request.outcome()
         if outcome:
@@ -1279,9 +1298,14 @@ def _wait(job: Job, request: approval.Request, server: ServerStart) -> str:
             if not same:
                 return request.end("changed")
             # A large index takes longer to read; never more than 5% of the time.
-            look_at = time.monotonic() + max(LOOK_EVERY, 20 * (time.monotonic() - now))
+            look_at = time.monotonic() + max(
+                CALM_LOOK if now - start > CALM_AFTER else LOOK_EVERY,
+                20 * (time.monotonic() - now))
         server.look()
-        time.sleep(0.1)
+        if now >= server_at:  # it may have crashed since; a running one is left alone
+            server_at = now + SERVER_EVERY
+            server.start()
+        time.sleep(0.5 if now - start > CALM_AFTER else 0.1)
 
 
 def _run_git(cfg: Config, args: list, env: dict, keeper: Keeper) -> int:
@@ -1369,7 +1393,7 @@ def _guarded(job: Job) -> int:
     by_request = job.kind == CONTINUE and os.geteuid() == cfg.uid and not has_terminal()
     request: Optional[approval.Request] = None
     server: Optional[ServerStart] = None
-    decided, changes, why = "", 0, ""
+    decided, changes, filed, why = "", 0, time.monotonic(), ""
     try:
         while True:
             down, held = "", {"paused": [], "already": []}
@@ -1402,11 +1426,10 @@ def _guarded(job: Job) -> int:
             if request is None:
                 # Nothing to decide: as with a terminal, without a word more.
                 found = gitlayout.gitdir_findings(job.gitdirs())
-                if not found and down:
-                    say(f"REFUSED: nothing was run, Docker does not answer ({down}). There is no "
-                        "terminal to ask on.")
-                    return 1
-                if not found:
+                if not found and down and not _in_progress(job):
+                    raise GuardError(f"Docker does not answer ({down}) and no "
+                                     f"{job.command or 'rebase or cherry-pick'} is in progress")
+                if not found and not down:
                     _say_held(held)
                     return _run_git(cfg, job.args, job.env, hold.keeper)
                 if not all(f["complete"] for f in found):
@@ -1425,6 +1448,8 @@ def _guarded(job: Job) -> int:
             if not all(f["complete"] for f in snap["findings"]):
                 raise GuardError("the state changed and cannot be shown in full any more. See: "
                                  "boxa review git-layout check")
+            if time.monotonic() - filed > RESTED:
+                changes = 0
             changes += request is not None
             if changes > MAX_CHANGES:
                 raise GuardError("the state changes again and again, so it cannot be decided")
@@ -1434,7 +1459,7 @@ def _guarded(job: Job) -> int:
             if request is not None:
                 request.result("changed", next=new.id)
                 request.close()
-            request, decided = new, ""
+            request, decided, filed = new, "", time.monotonic()
             _announce(job, request, again=changes > 0)
             server = server or ServerStart(cfg, job.env)
             outcome = _wait(job, request, server)

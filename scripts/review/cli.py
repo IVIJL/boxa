@@ -116,7 +116,8 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
                 svc.sweep()
                 if not args.no_notify:
                     svc.notify(platform, server.instance, server.base_url)
-                    svc.notify_requests(platform, server.instance, server.base_url)
+                    svc.notify_requests(platform, server.instance, server.base_url,
+                                        server.has_session)
                     svc.notify_rebase(platform)
                 else:
                     svc.requests_due()  # still logged
@@ -163,9 +164,9 @@ def cmd_list(svc: ReviewService) -> int:
     if commands:
         print("Git commands that wait for your decision:")
         for doc in commands:
-            left = max(0, int(doc["expires"] - time.time()))
+            age = int(max(0, time.time() - doc["created"]) // 60)
             names = ", ".join(os.path.basename(p) for p in doc["projects"])
-            print(f"{approval.short(doc['id'])}  {left // 60}:{left % 60:02d} left  "
+            print(f"{approval.short(doc['id'])}  {age:>4} min  "
                   f"{gitlayout._printable(names)}  {doc['command']}")
         print("\nShow one with: boxa review show <id>\n")
     pending = svc.store.pending()
@@ -238,7 +239,7 @@ def _print_request(doc: dict) -> None:
     if doc["remark"]:
         print(f"  {doc['remark']}")
     print("\n" + _loud("Programs this would run on this machine, from files a Container can write:"
-                       if doc["findings"] else "No program is left in the state."))
+                       if doc["findings"] else approval.NO_PROGRAMS))
     for finding in doc["findings"]:
         for line in finding.split("\n"):
             print("  " + show(line))

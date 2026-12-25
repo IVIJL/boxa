@@ -35,7 +35,7 @@ later write.
 - [ ] The notification for a waiting request opens that page. Without a review server the guard starts one the way the launcher does, or says why it cannot.
   Open only for the real toast and its click (host test 18). Proven: one notification per request, its link opens the page in a browser without a session, the guard starts a real server process, and it says why when it cannot.
 - [x] Everything works with a terminal alone: `boxa review` lists waiting requests, shows one in full, and agrees, rejects or aborts it, with a confirmation on the terminal. Without a browser or a notification program the caller's message names the exact command. No step needs a graphical session. Nothing is decided without a terminal or an authorized browser session.
-- [x] A request ends when it is decided, when the waiting command dies or is interrupted, when the state changes, and after a stated time limit. The time limit counts as Reject. A decision on an ended request runs nothing and says so. Two windows, or a browser and a terminal, cannot both decide one request. No path leaves a Container paused.
+- [x] A request ends when it is decided, when the waiting command dies or is interrupted, when the state changes, but never because time passed (owner, 2026-12-25; the first version had a limit). A decision on an ended request runs nothing and says so. Two windows, or a browser and a terminal, cannot both decide one request. No path leaves a Container paused.
   Exception: "no Container stays paused" is proven with the `SIGSTOP` stand-in.
 - [x] Without Docker the request says that nothing could be paused; Agree then still needs an equal fingerprint. The terminal question of issue 17 is unchanged.
 - [x] `docs/protected-git.md`, `docs/review.md`, the `DANGER` block, the notification and the start-time warning describe both ways. Each new test fails without its fix; terminal flows are tested through a real pty.
@@ -82,3 +82,9 @@ Design decisions and deviations:
 - Review suite 407 tests. In the full parallel run one test (`test_nothing_the_agent_writes_after_the_pause_reaches_git`) failed once because the `docker pause` stand-in did not answer within 30 s on a loaded machine; the guard asked, as designed. The test alone passed 4 of 4 and the whole class passed again.
 
 **2026-12-25, Codex review of issue 18, round 2 (bbc869f..43770e7):** clean. Open: host tests 17 and 18, and three owner answers (time limit 10 or 30 minutes, the one-time session of the notification link, a request instead of a refusal when Docker is stopped and the state is harmless).
+
+**2026-12-25, owner's answers and what changed:**
+
+- No time limit: "we cannot reject something the user has not managed to read", it may be the next day. The request waits as long as the command does. A restart of the machine or a closed editor ends it, nothing runs, and Continue asks again. The guard looks less often after ten minutes, restarts a crashed review server, and gives up on a changing state only when five changes come within a minute of each other.
+- The one-time link of the notification stays, valid until it is used or the request ends. When it was used and no browser session is left, the server sends a new notification, so the way back never needs a terminal.
+- With Docker stopped a harmless state is a request too instead of a refusal. The page works then, because the review server is a host process. Without a rebase in progress there is nothing to ask and the command ends with the reason.

@@ -58,7 +58,9 @@ def unauthorized(nonce: str) -> bytes:
     return page("Boxa review", (
         "<h1>Boxa review</h1><p class=\"warn\">This browser has no review session.</p>"
         "<p>Opening a link never approves anything. To review pending changes, run this in a "
-        "host terminal (not inside a Container):</p><pre>boxa review open</pre>"), nonce)
+        "host terminal (not inside a Container):</p><pre>boxa review open</pre>"
+        "<p>While a Git command waits for your decision, a new notification with a working link "
+        "comes within a minute.</p>"), nonce)
 
 
 def message(title: str, text: str, nonce: str, css: str = "warn") -> bytes:
@@ -280,8 +282,6 @@ def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
     rows = [("Command", doc["command"]), ("Project", ", ".join(doc["projects"])),
             ("Started in", doc["directory"]), ("Started", _ts(doc["created"])),
             ("Containers", ", ".join(doc["containers"]) or "none that can write this is running")]
-    if approval.is_waiting(doc):
-        rows.append(("Waits until", _ts(doc["expires"])))
     parts = ["<h1>Git waits for your decision</h1>", "<table class=\"meta\">" + "".join(
         f"<tr><td>{escape(k)}</td><td>{_visible(v)}</td></tr>" for k, v in rows) + "</table>"]
     if not approval.is_waiting(doc):
@@ -296,7 +296,7 @@ def git_command(doc: dict, csrf: str, nonce: str) -> bytes:
         parts.append("<p>They come from files a Container can write.</p>")
         parts.append(_rows("\n".join(doc["findings"])))
     else:
-        parts.append("<p>None are left. The state changed since the last request.</p>")
+        parts.append(f"<p>{escape(approval.NO_PROGRAMS)}</p>")
     if approval.is_waiting(doc):
         hidden = (f"<input type=\"hidden\" name=\"csrf\" value=\"{escape(csrf)}\">"
                   f"<input type=\"hidden\" name=\"digest\" value=\"{escape(doc['digest'])}\">")

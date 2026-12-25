@@ -91,7 +91,7 @@ class ReviewService:
         self.store = Store(paths, clock)
         self._rebase_announced: dict = {}  # Project key -> digest of the announced lines
         self.guard_dir = approval.state_dir_for(paths)
-        self._requests_announced: set = set()  # ids of waiting Git commands
+        self._requests_announced: dict = {}  # id of a waiting Git command -> its ticket's hash
 
     # --- setup --------------------------------------------------------------
 
@@ -417,29 +417,41 @@ class ReviewService:
 
     # --- waiting Git commands (issue 18) ----------------------------------------
 
-    def requests_due(self) -> list:
-        """Waiting Git commands this server has not announced yet."""
-        due = [doc for doc in approval.waiting(self.guard_dir)
-               if doc["id"] not in self._requests_announced]
+    def requests_due(self, has_session: Callable[[], bool] = lambda: True) -> list:
+        """Waiting Git commands this server has not announced yet, or whose
+        link was used and no browser session is left: the owner may come back
+        the next day and needs a way in. The links of ended ones are revoked."""
+        waiting = approval.waiting(self.guard_dir)
+        for req_id in set(self._requests_announced) - {doc["id"] for doc in waiting}:
+            ticket = self._requests_announced.pop(req_id)
+            if ticket:
+                self.store.drop_ticket(ticket)
+        due = [doc for doc in waiting if doc["id"] not in self._requests_announced
+               or (self._requests_announced[doc["id"]]
+                   and not self.store.has_ticket(self._requests_announced[doc["id"]])
+                   and not has_session())]
         for doc in due:
-            self._requests_announced.add(doc["id"])
+            self._requests_announced[doc["id"]] = ""
             self.log(f"a Git command waits for a decision: boxa review show "
                      f"{approval.short(doc['id'])}")
         return due
 
-    def notify_requests(self, platform, instance: str, base_url: str) -> int:
+    def notify_requests(self, platform, instance: str, base_url: str,
+                        has_session: Callable[[], bool] = lambda: True) -> int:
         """One notification per waiting Git command. Its link starts a session
         for the request's page, once, as ``boxa review open`` would, because
         the owner must get from the click to the decision without a terminal.
         The text holds nothing the agent wrote."""
-        due = self.requests_due()
+        due = self.requests_due(has_session)
         for doc in due:
-            secret = self.store.create_ticket(instance, f"/g/{doc['id']}",
-                                              max(1.0, doc["expires"] - time.time()))
+            secret = self.store.create_ticket(instance, f"/g/{doc['id']}", None)
+            self._requests_announced[doc["id"]] = hashlib.sha256(secret.encode()).hexdigest()
             what = f"`git {doc['op']}`" if doc["op"] else "A Git command"
             names = ", ".join(os.path.basename(p) for p in doc["projects"])
-            body = (f"{what} in {names} would run {doc['programs']} program(s) that a Container "
-                    "can write. Nothing runs until you agree.")
+            why = (f"would run {doc['programs']} program(s) that a Container can write"
+                   if doc["programs"] else "waits, because Docker does not answer and nothing can "
+                   "be paused" if doc["down"] else "waits, because its state changed")
+            body = f"{what} in {names} {why}. Nothing runs until you agree."
             if platform.notify("Git waits for your decision", body, f"{base_url}/auth/{secret}",
                                doc["id"], hint="Or in a terminal: boxa review show "
                                + approval.short(doc["id"])) is False:

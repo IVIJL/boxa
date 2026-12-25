@@ -532,15 +532,17 @@ minute), is taken for the guard's and released.
 
 **When Docker does not answer** nothing can be paused and it is unknown
 whether a Container runs. The guard says so and asks. Without a terminal the
-request says it and can be agreed to; a state that runs no program, and a
-command that starts an interactive rebase, are refused then. A pause that
+request says it and can be agreed to, also when the state runs no program. A
+command that starts an interactive rebase is refused without a terminal then.
+The page works without Docker: the review server runs on the host. A pause that
 fails for a Container that does run always refuses.
 
 ### Deciding without the terminal of the command
 
 You press Continue in VS Code. The state would run a program, and the Git that
 VS Code started has no terminal. The guard then writes down what it found,
-releases the Containers and waits up to **10 minutes** (issue 18). You decide
+releases the Containers and waits until you decide, also the next day
+(issue 18). You decide
 in one of two complete ways:
 
 - **In the browser.** `boxa review serve` sends a notification. Its click opens
@@ -570,11 +572,10 @@ error dialog tends to show the first line, so that one is true at any time:
 | You choose, or what happens | Result |
 | --- | --- |
 | Agree | The Containers are paused, the state is read again and compared. Equal: Git runs in the waiting command, with its environment, editor and output, and its exit code is Git's. |
-| The state is not the one shown | Nothing runs. The request ends and a new one shows the new state. After five changes the command gives up. |
+| The state is not the one shown | Nothing runs. The request ends and a new one shows the new state. After five changes in a row, each within a minute, the command gives up. |
 | Reject | Nothing runs, the rebase stays in progress, exit code 1. |
 | Abort | `git rebase --abort` or `git cherry-pick --abort` in the waiting command, under the same pause and after the same comparison. It runs none of the programs (R6, R11). Exit code 1, because the command you started did not run. A shell alias offers no Abort: Boxa cannot tell what to abort. |
-| 10 minutes pass | Counts as Reject. |
-| The command is killed or interrupted, the program that started it ends or closes its pipes, the rebase is gone | The request ends. |
+| The command is killed or interrupted, the program that started it ends or closes its pipes, the machine restarts, the rebase is gone | The request ends and nothing runs. The rebase stays as it is; press Continue again to ask again. |
 
 A request has one outcome. The second of two windows, or of a browser and a
 terminal, is told that the request has ended and that its decision did nothing;

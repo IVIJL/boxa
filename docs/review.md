@@ -59,7 +59,7 @@ A guarded `git rebase --continue` or `git cherry-pick --continue` without a
 terminal, for example from an editor, waits when the state would run a program
 (issue 18). Its page and `boxa review show` show the same. Agree, Reject and
 Abort are in both, and the terminal way needs no browser, no notification and
-no server. What each does, what is compared and the 10-minute limit are in
+no server. What each does, what is compared and how a request ends are in
 [protected-git.md](protected-git.md#deciding-without-the-terminal-of-the-command).
 
 This is not a proposal: nothing is kept in History, and the agent has no part
@@ -180,7 +180,8 @@ the Project and the number of programs, nothing the agent wrote, and the
 `boxa review show` command. On WSL2 and macOS its link is a **launch link**: it
 starts a session once and opens the page, so the click needs no
 `boxa review open` first. The link is a credential until it is used or the
-command stops waiting (at most 10 minutes). Windows keeps it in the notification
+command stops waiting, which has no time limit. When it was used and no browser
+session is left, a new notification brings a new link. Windows keeps it in the notification
 of your user, with the same exposure as a launch URL
 ([below](#the-browser-session)).
 

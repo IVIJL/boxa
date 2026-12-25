@@ -437,14 +437,33 @@ class Session(Base):
                          self.fx.server.root + f"/g/{self.doc['id']}")
         self.assertEqual(cli.main(["open", "f" * 32], platform=desktop, env=env), 1)
 
+    def notify(self, desktop):
+        server = self.fx.server
+        return self.fx.review.notify_requests(desktop, server.instance, server.base_url,
+                                              server.has_session)
+
     def test_the_link_lives_as_long_as_the_command_waits(self):
         store, now = self.fx.review.store, [time.time()]
-        store.clock = lambda: now[0]
+        store.clock = self.fx.server.clock = lambda: now[0]
         desktop, server = rs.Recorder(), self.fx.server
-        self.fx.review.notify_requests(desktop, server.instance, server.base_url)
-        now[0] += self.wait + 1
+        self.assertEqual(self.notify(desktop), 1)
         path = desktop.notifications[0]["url"][len(server.base_url):]
-        self.assertEqual(rs.Browser(server).get(path)[0], 403)
+        now[0] += 3 * 24 * 3600
+        store.gc()
+        self.assertEqual(self.notify(desktop), 0)
+        with self.subTest("after three days it still opens the page"):
+            self.assertEqual(rs.Browser(server).get(path)[0], 303)
+        with self.subTest("a used link and a session that ended bring a new one"):
+            now[0] += 60
+            self.assertEqual(self.notify(desktop), 0)  # the session can still decide
+            now[0] += 31 * 60
+            self.assertEqual(self.notify(desktop), 1)
+            self.assertEqual(self.notify(desktop), 0)
+            path = desktop.notifications[1]["url"][len(server.base_url):]
+        with self.subTest("it is void once the command waits no more"):
+            approval.decide(self.fx.state, self.doc["id"], "reject", self.doc["digest"])
+            self.assertEqual(self.notify(desktop), 0)
+            self.assertEqual(rs.Browser(server).get(path)[0], 403)
 
 
 # --- the state that was shown ----------------------------------------------------------------
@@ -585,7 +604,7 @@ class Changed(Base):
             fh.write("noop\n")
         second = self.fx.request(other_than=(doc["id"],))
         self.assertEqual(second["findings"], [])
-        self.assertIn("None are left", self.browser(second).get(f"/g/{second['id']}")[2])
+        self.assertIn(approval.NO_PROGRAMS, self.browser(second).get(f"/g/{second['id']}")[2])
         self.assertIsNone(proc.poll())
         self.click(second, "agree")
         self.ends(proc, 0)
@@ -597,6 +616,24 @@ class Changed(Base):
         self.fx.guard("rebase", "--abort")
         self.assertIn("no rebase is in progress any more", self.ends(proc, 1))
         self.assertEqual(approval.waiting(self.fx.state), [])
+
+    def test_changes_far_apart_are_never_given_up(self):
+        path = os.path.join(self.fx.layout.lib, "review", "guard.py")
+        with open(path) as fh:
+            text = fh.read()
+        self.assertIn("\nRESTED = 60.0", text)
+        with open(path, "w") as fh:
+            fh.write(text.replace("\nRESTED = 60.0", "\nRESTED = 0.0"))
+        todo = self.fx.plant()
+        proc = self.start()
+        seen = [self.fx.request()["id"]]
+        for _ in range(guard.MAX_CHANGES + 2):
+            with open(todo, "a") as fh:
+                fh.write("exec true\n")
+            seen.append(self.fx.request(other_than=tuple(seen))["id"])
+        self.assertIsNone(proc.poll())
+        self.click(approval.load(self.fx.state, seen[-1]), "reject")
+        self.ends(proc, 1)
 
     def test_a_state_that_never_rests_is_given_up(self):
         todo = self.fx.plant()
@@ -666,7 +703,55 @@ class Ends(Base):
             editor.wait()
             self.assert_over(doc, "is gone. Nothing was run.")
 
-    def test_the_time_limit_counts_as_reject(self):
+    def edit_guard(self, **values):
+        """Constants of the installed copy, so that no test waits for minutes."""
+        path = os.path.join(self.fx.layout.lib, "review", "guard.py")
+        with open(path) as fh:
+            text = fh.read()
+        for name, value in values.items():
+            text, count = re.subn(rf"^{name} = [0-9.]+", f"{name} = {value}", text, flags=re.M)
+            self.assertEqual(count, 1, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    def test_without_a_limit_it_waits_until_the_owner_decides(self):
+        self.fx.install(wait="inf")
+        self.edit_guard(CALM_AFTER="0.0", CALM_LOOK="0.5")
+        self.fx.plant()
+        proc = self.start()
+        doc = self.fx.request()
+        self.assertIsNone(doc["expires"])
+        with mock.patch.object(approval.time, "time", return_value=time.time() + 5 * 86400):
+            approval.prune(self.fx.state)
+            self.assertEqual([d["id"] for d in approval.waiting(self.fx.state)], [doc["id"]])
+        self.assertNotIn("Waits until", self.browser(doc).get(f"/g/{doc['id']}")[2])
+        self.add_to(doc)
+        second = self.fx.request(other_than=(doc["id"],))
+        self.click(second, "agree")
+        self.assertIn("It waits until you decide", self.ends(proc, 0))
+        self.assertTrue(self.fx.fired("planted"))
+
+    def add_to(self, doc):
+        with open(os.path.join(self.fx.gitdir, "rebase-merge", "git-rebase-todo"), "a") as fh:
+            fh.write("exec true\n")
+
+    def test_a_server_that_crashed_while_it_waits_comes_back(self):
+        self.fx.stop_server()
+        self.edit_guard(SERVER_EVERY="1.0")
+        self.fx.plant()
+        proc = self.start()
+        doc = self.fx.request()
+        store = self.fx.review.store
+        gd.wait_for(lambda: lifecycle.running_server(store), what="a review server")
+        first = lifecycle.running_server(store)["pid"]
+        os.kill(first, signal.SIGKILL)
+        gd.wait_for(lambda: (lifecycle.running_server(store) or {"pid": first})["pid"] != first,
+                    what="a new review server")
+        approval.decide(self.fx.state, doc["id"], "reject", doc["digest"])
+        self.ends(proc, 1)
+
+    def test_a_time_limit_counts_as_reject(self):
+        """The installation sets none; the configuration can."""
         self.fx.install(wait=1.5)
         self.fx.plant()
         proc = self.start()
@@ -675,12 +760,12 @@ class Ends(Base):
         self.assertIn("nobody decided within 1.5 seconds, so nothing was run", text)
         self.assert_over(doc, "which counts as Reject. Nothing was run.")
 
-    def test_the_installed_limit_is_ten_minutes(self):
+    def test_the_installation_sets_no_limit(self):
         from review import guardhost
         with mock.patch.object(guardhost.shutil, "which", return_value="/usr/bin/docker"):
             text = guardhost._config_text({"HOME": "/home/me"}).decode()
         cfg = guard.parse_config(text, "x")
-        self.assertEqual(cfg.wait, 600)
+        self.assertEqual(cfg.wait, float("inf"))
         self.assertEqual(cfg.scripts, gs.SCRIPTS)
         self.assertEqual(cfg.review_state, "/home/me/.local/state/boxa/review")
 
@@ -773,6 +858,28 @@ class WithoutDocker(Base):
         text = self.ends(proc, 0)
         self.assertIn("no Container could be paused", text)
         self.assertTrue(self.fx.fired("second"))
+
+    def test_a_harmless_state_is_asked_about_too(self):
+        self.fx.switch("down")
+        self.fx.plant(line="noop\n")
+        proc = self.start()
+        doc = self.fx.request()
+        self.assertEqual((doc["programs"], doc["findings"]), (0, []))
+        desktop, server = rs.Recorder(), self.fx.server
+        self.fx.review.notify_requests(desktop, server.instance, server.base_url)
+        self.assertIn("Docker does not answer", desktop.notifications[0]["body"])
+        html = self.browser(doc).get(f"/g/{doc['id']}")[2]
+        self.assertIn(approval.NO_PROGRAMS, html)
+        self.assertIn("nothing can be paused", html)
+        self.click(doc, "agree")
+        self.assertIn("because Docker does not answer", self.ends(proc, 0))
+        self.assertFalse(self.in_progress())
+
+    def test_without_a_rebase_there_is_nothing_to_ask(self):
+        self.fx.switch("down")
+        text = self.fx.guard("rebase", "--continue").stderr
+        self.assertIn("no rebase is in progress", text)
+        self.assertEqual(approval.records(self.fx.state), [])
 
     def test_an_engine_that_goes_away_after_the_display_needs_a_new_decision(self):
         self.fx.plant()

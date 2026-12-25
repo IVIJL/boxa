@@ -11,7 +11,8 @@ and no port. Per request::
     <id>.json      the request: written once, never changed
     <id>.lock      locked (``flock``) by the guard for as long as it lives
     <id>.outcome   how the wait ended: a decision, or the guard's own word
-                   for a time limit, a changed state or a caller that is gone
+                   for a changed state, a caller that is gone or a time limit
+                   (the installation sets none)
     <id>.result    what the guard then did
 
 ``<id>.outcome`` is created with ``link``, which fails when it exists. So a
@@ -28,6 +29,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -37,13 +39,14 @@ from typing import Optional
 
 from . import fsops
 
-__all__ = ["ACTIONS", "DEFAULT_LIMIT", "Ended", "Request", "RequestError", "decide", "describe",
+__all__ = ["ACTIONS", "DEFAULT_LIMIT", "NO_PROGRAMS", "Ended", "Request", "RequestError", "decide", "describe",
            "find", "follow", "is_waiting", "load", "prune", "records", "short", "state_dir_for",
            "waiting"]
 
 SCHEMA = "boxa.guard.request/1"
 ACTIONS = ("agree", "reject", "abort")
-DEFAULT_LIMIT = 600.0  # seconds; no decision until then counts as Reject
+DEFAULT_LIMIT = math.inf  # seconds; the owner may decide the next day
+NO_PROGRAMS = "None in the state shown here."
 RETENTION = 24 * 3600.0
 MAX_BYTES = 32 * 1024 * 1024
 _ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -134,7 +137,8 @@ class Request:
     def __init__(self, state_dir: str, doc: dict, limit: float) -> None:
         self.id = secrets.token_hex(16)
         now = time.time()
-        self.doc = dict(doc, schema=SCHEMA, id=self.id, created=now, expires=now + limit)
+        self.doc = dict(doc, schema=SCHEMA, id=self.id, created=now,
+                        expires=now + limit if math.isfinite(limit) else None)
         self.doc["digest"] = _digest(self.doc)
         # The clock that goes on while the machine sleeps.
         self.deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + limit
@@ -213,7 +217,8 @@ def load(state_dir: str, req_id: str) -> Optional[dict]:
 
 
 def is_waiting(doc: dict) -> bool:
-    return doc["alive"] and doc["outcome"] is None and time.time() < doc["expires"]
+    return doc["alive"] and doc["outcome"] is None \
+        and (doc["expires"] is None or time.time() < doc["expires"])
 
 
 def records(state_dir: str) -> list:
@@ -293,8 +298,7 @@ def describe(doc: dict) -> tuple:
     work = doc["op"] or "rebase or cherry-pick"
     if outcome is None:
         if is_waiting(doc):
-            return True, ("It waits for your decision until "
-                          + time.strftime("%H:%M:%S", time.localtime(doc["expires"])) + ".")
+            return True, "It waits until you decide."
         return False, "The command that waited is gone. Nothing was run."
     if outcome == "reject":
         return True, f"Rejected. Nothing was run and the {work} is still in progress."

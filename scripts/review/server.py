@@ -105,6 +105,17 @@ class ReviewServer:
             self._sessions[hashlib.sha256(value.encode()).hexdigest()] = {"created": now, "seen": now}
         return value
 
+    @staticmethod
+    def _over(sess: dict, now: float) -> bool:
+        return now - sess["seen"] > SESSION_IDLE_SECONDS \
+            or now - sess["created"] > SESSION_MAX_SECONDS
+
+    def has_session(self) -> bool:
+        """Can some browser still use the pages?"""
+        now = self.clock()
+        with self._slock:
+            return any(not self._over(s, now) for s in self._sessions.values())
+
     def session_for(self, cookie_header: Optional[str]) -> Optional[str]:
         """Return the session key for our cookie, or None. Others are ignored."""
         if not cookie_header:
@@ -119,7 +130,7 @@ class ReviewServer:
                 sess = self._sessions.get(key)
                 if sess is None:
                     continue
-                if now - sess["seen"] > SESSION_IDLE_SECONDS or now - sess["created"] > SESSION_MAX_SECONDS:
+                if self._over(sess, now):
                     del self._sessions[key]
                     continue
                 sess["seen"] = now
@@ -279,7 +290,8 @@ class ReviewServer:
                 nxt = server.service.store.consume_ticket(secret, server.instance)
                 if nxt is None:
                     return self._plain(403, "This launch link is invalid, expired or already "
-                                            "used. Run boxa review open on the host.")
+                                            "used. Run boxa review open on the host. While a "
+                                            "Git command waits, a new notification comes.")
                 if not _NEXT_RE.match(nxt):
                     nxt = "/"
                 value = server.new_session()

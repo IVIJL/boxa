@@ -50,7 +50,6 @@ __all__ = [
 
 RETENTION_SECONDS = 30 * 24 * 3600
 TICKET_TTL_SECONDS = 120
-MAX_TICKET_TTL_SECONDS = 3600  # one in a notification lives as long as its request
 MAX_BLOB_BYTES = 256 * 1024
 
 PENDING = "pending"
@@ -249,10 +248,11 @@ class Store:
                 pass
 
     def create_ticket(self, instance: str, next_path: str,
-                      ttl: float = TICKET_TTL_SECONDS) -> str:
-        """Mint a single-use launch secret; only its hash is written."""
+                      ttl: Optional[float] = TICKET_TTL_SECONDS) -> str:
+        """Mint a single-use launch secret; only its hash is written. Without
+        a ``ttl`` it lives until :meth:`drop_ticket` or the end of the server."""
         secret = secrets.token_urlsafe(32)
-        doc = {"instance": instance, "expires": self.clock() + min(ttl, MAX_TICKET_TTL_SECONDS),
+        doc = {"instance": instance, "expires": None if ttl is None else self.clock() + ttl,
                "next": next_path}
         dfd = fsops.open_dir_nofollow(self._p("tickets"))
         try:
@@ -288,18 +288,32 @@ class Store:
             doc = json.loads(raw)
         except ValueError:
             return None
-        if doc.get("instance") != instance or self.clock() > float(doc.get("expires", 0)):
+        expires = doc.get("expires", 0)
+        if doc.get("instance") != instance or (expires is not None and self.clock() > expires):
             return None
         nxt = doc.get("next", "/")
         return nxt if isinstance(nxt, str) else "/"
 
+    def has_ticket(self, secret_hash: str) -> bool:
+        return os.path.exists(os.path.join(self._p("tickets"), secret_hash))
+
+    def drop_ticket(self, secret_hash: str) -> None:
+        try:
+            os.unlink(os.path.join(self._p("tickets"), secret_hash))
+        except FileNotFoundError:
+            pass
+
     def prune_tickets(self) -> None:
         tdir = self._p("tickets")
+        instance = (self.read_server_info() or {}).get("instance")
         for name in os.listdir(tdir):
             path = os.path.join(tdir, name)
             try:
-                if self.clock() - os.lstat(path).st_mtime > MAX_TICKET_TTL_SECONDS:
-                    os.unlink(path)
+                if self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS:
+                    doc = self._read_json(path) or {}
+                    # One without an end belongs to a request of the running server.
+                    if doc.get("expires", 0) is not None or doc.get("instance") != instance:
+                        os.unlink(path)
             except FileNotFoundError:
                 pass
 
