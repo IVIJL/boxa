@@ -85,3 +85,8 @@ None. Shares the page and the fingerprint with issue [18](18-rebase-approval.md)
 - **A link was sent after the end of the server** (`cli.py`). The sweep went on when a notification took longer than 5 seconds, and this also held for waiting Git commands (issue 18) and proposals. Now nothing is sent once the server ends, and the farewell waits for the one being sent, at most 40 seconds. What was not sent is not recorded, so the next server announces it. `server.json` goes away before that wait, and a launched server waits up to 60 seconds (was 15) for one that ends.
 - Tests: 5 new in `test_review_danger.py`. All review tests and `test_host_python.py`: 526, 0 skipped.
 - Found while fixing: a NUL byte in `rebase-merge/head-name` or `orig-head` ended the page and `boxa review show` with an error instead of a reason. Such a state is now shown as one that cannot be read, and nothing can be decided about it there. 1 new test.
+
+**2026-12-25, Codex final review, round 2:** round 1 closed, one new finding [P2], reproduced with a failing test and fixed.
+
+- **Slow notifications added up at the end of the server** (`danger.py`, `cli.py`). One in flight and one farewell per state could hold the server's lock longer than the 60 seconds a new server waits, so no server was left. All of the end now has one deadline of 40 seconds, after which no notification is started, and the new server waits 90 seconds. A state left without a notification gets one from the next server.
+- Tests: 1 new. All review tests and `test_host_python.py`: 528, 0 skipped.

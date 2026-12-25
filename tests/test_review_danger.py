@@ -1050,6 +1050,30 @@ class Announce(Base):
         self.assertIn("boxa review show", last[0]["body"])
         self.assertEqual(len(self.alerts(self.desktop)), 1)
 
+    def test_slow_notifications_do_not_add_up_at_the_end_of_the_server(self):
+        """The next server waits for the lock, but not without a limit."""
+        self.fx.plant()
+        self.fx.git("worktree", "add", "-q", "--detach", self.fx.project + "/second")
+        where = os.path.join(self.fx.gitdir, "worktrees", "second", "rebase-merge")
+        shutil.copytree(os.path.join(self.fx.gitdir, "rebase-merge"), where)
+        self.assertEqual(len(self.svc.states.found()[0]), 2)
+        desktop = self.desktop
+        end = self.serve(desktop)
+        gd.wait_for(lambda: len(self.alerts(desktop)) == 2)
+        warn = desktop.warn
+
+        def slow(*args, **kw):
+            time.sleep(1.5)
+            return warn(*args, **kw)
+        with mock.patch.object(desktop, "warn", slow), mock.patch.object(cli, "SEND_WAIT", 1.0):
+            end()
+        self.assertEqual(len(desktop.warnings), 1)
+        # The next server still tells about both, without a new alert.
+        end = self.serve(desktop)
+        gd.wait_for(lambda: len(desktop.notifications) == 4)
+        end()
+        self.assertEqual(len(self.alerts(desktop)), 2)
+
     def held_back(self):
         """A server whose notification for a waiting Git command does not come
         back, and a state that appears meanwhile: ``(desktop, end)``. The

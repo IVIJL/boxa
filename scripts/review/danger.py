@@ -656,10 +656,11 @@ class States:
         self._save(doc)
         return True
 
-    def farewell(self, platform) -> None:
+    def farewell(self, platform, until: float) -> None:
         """The server ends, and with it every link. A state that is still there
-        keeps a notification, now without a click."""
-        with self._lock(LOCK_WAIT) as held:
+        keeps a notification, now without a click. After ``until`` none is
+        sent any more: the next server waits, and announces it."""
+        with self._lock(max(5.0, until - time.monotonic())) as held:
             if not held:
                 return
             platform.clear([])
@@ -668,6 +669,8 @@ class States:
                     if doc.get(s.id, {}).get("announced") == s.lines and not doc[s.id].get("kept")]
             groups = [left] if len(left) >= SUMMARY_THRESHOLD else [[s] for s in left]
             for group in groups if left else []:
+                if time.monotonic() >= until:
+                    return
                 self._send(platform, doc, group, "", "", quiet=True)
 
     def release_left_paused(self) -> None:

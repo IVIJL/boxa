@@ -189,11 +189,12 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
     finally:
         server.shutdown()
         svc.store.clear_server_info(server.instance)
+        until = time.monotonic() + SEND_WAIT  # for all of it: the next server waits for the lock
         sender.close(SEND_WAIT)  # before the farewell, which takes back what was sent
         worker.join(timeout=5)
         try:
             if not args.no_notify:  # no link may outlive the server it leads to
-                svc.states.farewell(platform)
+                svc.states.farewell(platform, until)
         except Exception as exc:  # noqa: BLE001 - the server ends anyway
             print(f"boxa review: its notifications were not removed ({exc.__class__.__name__})",
                   file=sys.stderr, flush=True)

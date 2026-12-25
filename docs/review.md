@@ -239,9 +239,10 @@ lead nowhere:
 - **macOS** with `terminal-notifier`: replaced and removed one by one, not all
   at the end of the server.
 
-A server that ends sends nothing more, and waits up to 40 seconds for a
-notification that is being sent before it takes them back. What was not sent,
-the next server announces.
+A server that ends sends no link any more, and waits up to 40 seconds for a
+notification that is being sent before it takes them back. After those 40
+seconds it also starts no notification without a click. What was not sent, the
+next server announces.
 
 The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
 removes nothing. Until the next server starts, a click on such a toast ends in
