@@ -1,6 +1,6 @@
 # 02 — `boxa stop` with an unknown name stops nothing
 
-Status: done
+Status: in-progress
 
 ## Parent
 
@@ -8,19 +8,23 @@ None — found in host test 13 of `protected-changes`, no ADR covers it.
 
 ## What to build
 
-`boxa stop NAME` for a Container that does not exist prints "is not running" and
-then opens the picker with all other boxes and "* Stop all". The flags stay in
-force, so with `--clean` one wrong key deletes the volumes of another Project.
-Whoever names a box means that box. The command says that there is no such
-Container and ends with an error. Without a name the picker stays as it is.
+`boxa stop NAME` for a Container that does not exist stops nothing by itself. It
+says that there is no such Container and opens the same picker as `boxa stop`
+without a name, so the owner chooses the box he meant. Only what a person chooses
+there is stopped, never another box on its own. Without a terminal there is
+nobody to choose: it is an error and nothing is stopped.
+
+(Changed 2026-12-25 on the owner's word. The first version ended with an error
+and no picker, see Comments.)
 
 ## Acceptance criteria
 
-- [x] `boxa stop NAME` and `boxa stop NAME --clean` without such a Container stop and remove nothing, open no picker and end with 1. The message names the Container and shows how to see the existing ones.
-- [x] With `--clean` the message says that the data of a Project without a Container is removed with `boxa remove`.
-- [x] `boxa stop` and `boxa stop --clean` without a name open the picker as today.
-- [x] Other commands that take a name and fall back to a picker are listed in Comments. Those that stop or delete something get the same rule; the harmless ones stay.
-- [x] Tests run the command through a real pty and prove that no `docker stop`, `docker rm` or `docker volume rm` was called. `boxa help` and the completions fit.
+- [ ] `boxa stop NAME` and `boxa stop NAME --clean` without such a Container say so and open the same picker, with the same entries, as without a name. Before a choice nothing is stopped or removed.
+- [ ] Nothing is chosen without a person: also with a single box left there is a question, and Esc, `q`, an empty answer, Ctrl-C and the end of input stop nothing and end with 1.
+- [ ] With `--clean` the picker says, above the choices and before the choice, that the data of the chosen box is deleted too. The same for `boxa stop --clean` without a name.
+- [ ] Without a terminal the command stops nothing, prints which Container does not exist and how to list the existing ones, and ends with 1.
+- [ ] `allow-for --stop NAME`, `agent-browser stop NAME` and `agent-browser allow-for --stop NAME` offer their picker again as before `2ce46e6`, by the same rule: nothing ends without a choice. ADR 0010 says so again.
+- [ ] Tests run the commands through a real pty, choose, cancel and count every `docker stop`, `docker rm` and `docker volume rm`. `boxa help` and the completions fit.
 
 ## Blocked by
 
@@ -51,3 +55,5 @@ Commands that take a name and fall back to a picker:
 - `shellcheck docker-run.sh` still reports SC2034 for `HOST_PYTHON`, as before this change.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-25, owner, after the review:** "02 should rightly stop nothing, but it should offer the choice of all, the same as when I give `boxa stop`, so the person picks from the list the one he meant; it must not happen that some other one is switched off without a person's choice." The error without a picker from `2ce46e6` goes away, the criteria above are the new ones.
