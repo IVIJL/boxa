@@ -18,6 +18,9 @@ There is no systemd service.
   a lock file or a ``server.json`` left behind by a crash never counts. A
   server runs when the lock is held *and* ``server.json`` names a live
   process.
+* ``sender.lock`` is held by the server or its watcher and inherited by
+  PowerShell senders, even after both die. The next server or watcher waits
+  at most ``SENDER_WAIT`` for it, so a hung sender cannot silence them.
 * ``lifecycle.lock`` serializes starting and ending. A launcher holds it
   while it looks for a server and starts one; a server holds it while it
   decides to end and removes its ``server.json``. A launcher therefore never
@@ -43,12 +46,14 @@ from .policy import load_policy
 from .store import Store
 
 __all__ = ["PROTECTION_LABEL", "IDLE_INTERVAL", "IDLE_FAILURES", "START_WAIT", "SERVER_LOCK_WAIT",
-           "MANUAL_START", "protected_containers", "running_server", "acquire_server_lock",
+           "SENDER_WAIT", "MANUAL_START", "protected_containers", "running_server",
+           "acquire_server_lock", "acquire_sender_lock",
            "lifecycle_lock", "ensure_server", "IdleWatch"]
 
 PROTECTION_LABEL = "boxa.git-protection"
 LIFECYCLE_LOCK = "lifecycle.lock"
 SERVER_LOCK = "server.lock"
+SENDER_LOCK = "sender.lock"
 SERVER_LOG = "server.log"
 # How often a launched server looks for protected Containers.
 IDLE_INTERVAL = 5.0
@@ -57,6 +62,7 @@ IDLE_INTERVAL = 5.0
 IDLE_FAILURES = 3
 # How long a launcher waits for the server it started to report ready.
 START_WAIT = 20.0
+SENDER_WAIT = 30.0  # one PowerShell notification, including an orphaned sender
 # How long a launched server waits for the lock of a server that is ending,
 # which may wait for notifications: it starts none after 40 s (cli.SEND_WAIT),
 # and one takes up to 40 s.
@@ -83,41 +89,40 @@ def protected_containers() -> Optional[list]:
     return proc.stdout.split()
 
 
-def _flock_wait(fd: int, op: int, wait: float) -> bool:
+def _acquire_lock(state_dir: str, name: str, wait: float) -> Optional[int]:
+    fd = os.open(os.path.join(state_dir, name),
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     deadline = time.monotonic() + wait
     while True:
         try:
-            fcntl.flock(fd, op | fcntl.LOCK_NB)
-            return True
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
         except BlockingIOError:
             if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.05)
-
-
-def _open_lock(state_dir: str, name: str) -> int:
-    return os.open(os.path.join(state_dir, name),
-                   os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                os.close(fd)
+                return None
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
 
 
 @contextmanager
 def lifecycle_lock(state_dir: str, wait: float) -> Iterator[bool]:
     """Yields True when the lock is held, False after ``wait`` seconds."""
-    fd = _open_lock(state_dir, LIFECYCLE_LOCK)
+    fd = _acquire_lock(state_dir, LIFECYCLE_LOCK, wait)
     try:
-        yield _flock_wait(fd, fcntl.LOCK_EX, wait)
+        yield fd is not None
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def acquire_server_lock(state_dir: str, wait: float) -> Optional[int]:
-    """The server's own lock, held until its fd is closed; None when another
-    server holds it for longer than ``wait`` seconds."""
-    fd = _open_lock(state_dir, SERVER_LOCK)
-    if _flock_wait(fd, fcntl.LOCK_EX, wait):
-        return fd
-    os.close(fd)
-    return None
+    """The server's own lock; None when held for longer than ``wait`` seconds."""
+    return _acquire_lock(state_dir, SERVER_LOCK, wait)
+
+
+def acquire_sender_lock(state_dir: str, wait: float) -> Optional[int]:
+    """The senders' lock, held until every inherited copy of its fd is closed."""
+    return _acquire_lock(state_dir, SENDER_LOCK, wait)
 
 
 def _pid_alive(pid: int) -> bool:

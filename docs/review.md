@@ -239,9 +239,10 @@ A link leads to one running server, so Boxa takes notifications back when they
 lead nowhere:
 
 - **WSL2**: a toast goes away when its proposal, Git command or rebase state is
-  decided or gone, and all of them when the server ends. A rebase state that is
-  still there then keeps a notification without a click that names the terminal
-  command. A new toast for the same thing takes the place of the old one.
+  decided or gone, and all of them when the server ends. A rebase state and a
+  Git command that still wait then keep a notification without a click that
+  names the terminal command. It is in the notification centre and does not pop
+  up again. A new toast for the same thing takes the place of the old one.
 - **Linux**: a click asks for the server that runs then, so it does not depend
   on the old one. When it cannot open the page, a second notification says why.
   Old notifications are not removed. The warning the launcher sends when no
@@ -254,14 +255,27 @@ notification that is being sent before it takes them back. After those 40
 seconds it also starts no notification without a click. What was not sent, the
 next server announces.
 
-The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
-removes nothing. Until the next server starts, a click on such a toast ends in
-the browser's connection error, and Windows removes the toast. That is why the
-first line of a DANGER notification has the command, "Click, or run: boxa review
-show". Read it before you click; `boxa review list` has it too. The next server
-replaces the notifications of what is still there and removes those of rebase
-states and Git commands that ended. An address that can always answer
-would need a permanent service, and there is none.
+A server that is killed (`kill -9`, a crash, the end of its terminal) cannot do
+that itself. A small process that it starts next to it (`scripts/review/watch.py`)
+waits for its end and then does the same in its place. While holding the server's
+lock it first takes `sender.lock`, waiting up to 30 seconds for any PowerShell
+sender left behind. The next server takes that lock too, even if both the old
+server and watcher were killed; this wait does not delay readiness. Both pass
+the lock to their senders and go on after 30 seconds even if it is still held. The
+whole takeover gets 40 seconds to start desktop calls, including that wait; a
+call already started can take another 30 seconds. What was not sent, the next
+server announces. It does not start a new server; the next `boxa` start or attach
+does, and until then `boxa review list` and `boxa review show` work without one.
+A server that starts while this process holds `server.lock` waits for it.
+With `--no-notify` there is no such process or sender-lock wait.
+
+The limit: what ends both at once, such as `wsl --shutdown`, removes nothing,
+and until the replacement after a kill the old link is still there. A click on
+such a toast ends in the browser's connection error, and Windows removes the toast.
+`boxa review show` still shows what waits. The next server replaces the
+notifications of what is still there and removes those of rebase states and Git
+commands that ended. An address that can always answer would need a permanent
+service, and there is none.
 
 A link that was used or has ended opens a page that says which it is, and
 leads to what waits now. In a browser that still has its session a used link
@@ -283,7 +297,8 @@ The launcher sends the same DANGER notification when a protected Container
 starts without a terminal (T3), unless the server did, and it opens the same
 page; on a terminal it prints the `DANGER` block.
 
-**Not verified:** WSL mirrored mode, native Linux with `notify-send`, macOS,
+**Not verified:** the replacement after a kill with real Windows notifications,
+WSL mirrored mode, native Linux with `notify-send`, macOS,
 a proposal from a real boxa Container through its mounted outbox, and
 `wslpath` with a changed automount root on a real WSL. These are tested in
 a Container only, with real processes and a stand-in for the host engine

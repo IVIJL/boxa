@@ -28,8 +28,8 @@ review server runs that could show a page.
 **An old notification.** A link leads to one running server, so a notification
 must not outlive it. On WSL2 every toast has the id of what it announces as its
 tag: a new one with that tag takes the place of the old one, also silently
-(``quiet``), and :meth:`Platform.clear` removes it. Nothing removes the toasts
-of a server that was killed until the next one replaces them. On Linux nothing
+(``quiet``), and :meth:`Platform.clear` removes it. For a server that was
+killed :mod:`review.watch` does that. On Linux nothing
 has to be removed: a click asks for the server that runs then.
 
 **What Windows shows.** A popup has the title and four lines of the body, the
@@ -73,6 +73,8 @@ def cut(name: str, limit: int = 20) -> str:
 
 
 class Platform:
+    sender_fds = ()  # only PowerShell inherits these, to keep sender.lock until it ends
+
     def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
                hint: str = OPEN_HINT, danger: bool = False, quiet: bool = False) -> bool:
         """``hint`` is the last line: how to do the same in a terminal. It is
@@ -223,7 +225,8 @@ class RealPlatform(Platform):
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
             proc = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+                                  stderr=subprocess.DEVNULL, timeout=timeout, check=False,
+                                  pass_fds=self.sender_fds, start_new_session=True)
         except (OSError, subprocess.TimeoutExpired):
             return False
         return proc.returncode == 0

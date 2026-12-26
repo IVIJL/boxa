@@ -1,6 +1,6 @@
 # 16 — The build does not copy `__pycache__` into the image
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -17,8 +17,8 @@ the host before. The effect is small.
 
 - [x] A `.dockerignore` keeps `__pycache__` and `*.pyc` out of the image. Everything the `Dockerfile` copies today is still there.
 - [x] A test holds it without a `docker build`.
-- [ ] Host run: no `__pycache__` under `/usr/local/share/boxa` in an image from a checkout in which the tests ran.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings-2.md`.
+- [x] Host run: no `__pycache__` under `/usr/local/share/boxa` in an image from a checkout in which the tests ran.
+  Passed 2026-12-26 on `5dcdcb9`: 69 `.pyc` files in the source, 0 in the image.
 
 ## Blocked by
 

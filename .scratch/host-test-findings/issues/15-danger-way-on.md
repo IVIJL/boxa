@@ -24,8 +24,9 @@ one (31 characters each, the limit is 36).
 - [x] The first line of the notification is the one proposed above and has no ID. With several states (`boxa review list`) and for a waiting Git command the wording is the same.
 - [x] The text fits the limit of issue [07](07-danger-toast-shows-the-way-on.md).
 - [x] `docs/review.md` and `docs/protected-git.md` match.
+- [x] After the server was killed, the notification is replaced without a new alert by one without a link that names the terminal command. A click while the server runs stays as it is. (Added 2026-12-26, owner's decision.)
 - [ ] Host run on WSL2: with the server killed, the owner says from the notification alone what to do, and it works.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings-2.md`.
+  Failed 2026-12-26 on `5dcdcb9`, see the comment. Open again. Guide: `.scratch/tmp/handoffs/host-test-findings-3.md`.
 
 ## Blocked by
 
@@ -49,3 +50,25 @@ None — can start immediately.
 - Not looked at: why one notification took more than 6 s.
 
 **2026-12-26, Codex final review of 14 to 17** (uncommitted diff on `e7ad9fd`, `gpt-6.1-sol`, effort high, thread `01a2b192-1ab9-75e1-96b4-255c0a98f46a`): clean in round 2. Round 1 had one finding [P1], in 14, fixed.
+
+**2026-12-26, host run on `5dcdcb9`** (`.scratch/tmp/handoffs/host-test-findings-2-result.md`, step 3): the texts, `show` without an ID and the orderly end passed. After `kill -9` the owner clicked, because the text offers it, got the browser's connection error, and Windows had removed the notification with the command. The owner: "I would click on it to see the show / there was a connection error, so useless, and now the notification is gone too".
+
+**2026-12-26, owner:** "I want to watch the server" (variant b of the host agent): after the crash the notification is quietly replaced by "In a terminal: boxa review show", the click stays in normal operation. A crash of the whole WSL is a known limit.
+
+**2026-12-26, implementation of the watcher:**
+
+- `scripts/review/watch.py`: `boxa review serve` starts a process in a session of its own that waits on a pipe only the server holds. No polling, no pid. A server that ends in order writes a word first; otherwise the process does the same as the orderly end (`ReviewService.farewell`). It holds the server's lock meanwhile, so it never touches the notifications of the next server.
+- It does not start a server, as decided. A state found but not yet recorded as announced when the kill came is announced as an alert, because no server may come for a long time.
+- Also changed at the orderly end: a Git command that still waits keeps a notification without a click. Before, all of its notifications went away.
+- A server started by hand now waits for the lock when no server runs, instead of saying "already running" while the notifications are replaced.
+- A kill in the moment between showing a notification and writing that down gives a second alert, now with the terminal command: the process cannot know whether the first one was shown.
+- Proposed changes lose their notification, as at the orderly end; the next server announces them again.
+- A replaced notification that was still on the screen goes to the notification centre and does not pop up again.
+- Tests: `tests/test_review_watch.py`, with real processes, `kill -9`, SIGHUP and SIGTERM to the whole process group, and a stand-in for `powershell.exe`; one new in `test_review_lifecycle.py`.
+
+**2026-12-26, Codex final review of the watcher** (uncommitted diff on `5dcdcb9`, `gpt-6.1-sol`, effort high, thread `01a2b1ca-fd60-7012-92d9-6d36aba197aa`): three rounds, three findings [P2] fixed, one defended.
+
+- Fixed: a `powershell.exe` that outlives the killed server could put the dead link back over the replacement. Senders now inherit `sender.lock`; the watcher and the next server wait for it, at most 30 s.
+- Fixed: the whole takeover has one deadline of 40 s, so a new server does not give up waiting for the lock.
+- Fixed: a new server that got the lock before the watcher did not wait for the old sender.
+- Defended: when server and watcher are both killed during a send, and a new server is started and ended within the same seconds, the old link can come back. It needs four events within the seconds of one send and costs one stale notification; waiting there would hold Ctrl-C for up to 30 s.

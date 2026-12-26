@@ -48,7 +48,7 @@ import threading
 import time
 from typing import Optional
 
-from . import approval, danger, gitlayout, guard, guardhost, lifecycle
+from . import approval, danger, gitlayout, guard, guardhost, lifecycle, watch
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
@@ -60,7 +60,7 @@ __all__ = ["main", "SWEEP_INTERVAL", "GC_INTERVAL"]
 
 SWEEP_INTERVAL = 1.0
 GC_INTERVAL = 3600.0
-SEND_WAIT = 40.0  # the end waits for a notification being sent; Windows gets 30 s for one
+SEND_WAIT = watch.SEND_WAIT  # the end waits for a notification being sent; Windows gets 30 s
 _ROOT_RE = re.compile(r"^/r/[0-9a-f]{16}$")
 _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -120,10 +120,15 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
               query: lifecycle.Query = lifecycle.protected_containers) -> int:
     until_idle = getattr(args, "until_idle", False)
     svc.start()
-    # A launched server may meet one that is still ending; it waits for its
-    # lock. A server started by hand only rides out a launcher's probe.
-    lock_fd = lifecycle.acquire_server_lock(
-        svc.store.root, lifecycle.SERVER_LOCK_WAIT if until_idle else 1.0)
+    # A server may meet one that is still ending, or the process that cleans up
+    # after a killed one; it waits for the lock. One started by hand does not
+    # wait next to a server that runs.
+    limit = time.monotonic() + lifecycle.SERVER_LOCK_WAIT
+    while True:
+        lock_fd = lifecycle.acquire_server_lock(svc.store.root, 1.0)
+        if lock_fd is not None or time.monotonic() >= limit or \
+                not (until_idle or lifecycle.running_server(svc.store) is None):
+            break
     if lock_fd is None:
         return _err("a review server is already running for this state directory")
     server = ReviewServer(svc, args.port)
@@ -131,7 +136,13 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
     svc.store.write_server_info({"instance": server.instance, "port": server.port,
                                  "root": server.root, "pid": os.getpid(),
                                  "started_at": time.time()})
-    idle, sender = None, _Sender(platform)
+    idle, sender, watcher = None, _Sender(platform), None
+    if not args.no_notify:
+        try:
+            watcher = watch.Watch(svc.paths, server.instance)
+        except OSError as exc:
+            print(f"boxa review: nothing takes the notifications back if this server is killed "
+                  f"({exc})", file=sys.stderr, flush=True)
 
     def needed() -> Optional[list]:
         """A waiting Git command keeps the server like a Container does."""
@@ -143,6 +154,14 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
         idle = lifecycle.IdleWatch(svc.store, server.instance, needed, interval)
 
     def loop() -> None:
+        if not args.no_notify:
+            deadline = time.monotonic() + lifecycle.SENDER_WAIT
+            while not stop.is_set():
+                sender_fd = lifecycle.acquire_sender_lock(svc.store.root, 0)
+                platform.sender_fds = (sender_fd,) if sender_fd is not None else ()
+                if sender_fd is not None or time.monotonic() >= deadline:
+                    break
+                stop.wait(min(0.05, max(0, deadline - time.monotonic())))
         last_gc = 0.0
         while not stop.is_set():
             try:
@@ -194,10 +213,15 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
         worker.join(timeout=5)
         try:
             if not args.no_notify:  # no link may outlive the server it leads to
-                svc.states.farewell(platform, until)
+                svc.farewell(platform, until)
         except Exception as exc:  # noqa: BLE001 - the server ends anyway
             print(f"boxa review: its notifications were not removed ({exc.__class__.__name__})",
                   file=sys.stderr, flush=True)
+        for fd in platform.sender_fds:
+            os.close(fd)
+        platform.sender_fds = ()
+        if watcher:
+            watcher.end()
         os.close(lock_fd)
     return 0
 

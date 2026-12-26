@@ -173,7 +173,9 @@ class Processes(unittest.TestCase):
         rs.set_protected(self.env, ["c0ffee"])
         self.run_ensure()
         old = lifecycle.running_server(self.store)
-        os.kill(old["pid"], signal.SIGKILL)
+        # With the process that would clean up, as `wsl --shutdown` does.
+        for pid in rs.review_watchers(self.f.home) + [old["pid"]]:
+            os.kill(pid, signal.SIGKILL)
         self.assertTrue(wait_until(lambda: lifecycle.running_server(self.store) is None))
         state = self.f.paths.state_dir
         self.assertTrue(os.path.exists(os.path.join(state, "server.lock")), "no stale lock file")
@@ -381,6 +383,15 @@ class ServeInProcess(unittest.TestCase):
         self.assertTrue(ready.wait(10))
         self.containers = []
         thread.join(10)
+
+    def test_a_server_started_by_hand_waits_for_what_follows_a_killed_one(self):
+        """:mod:`review.watch` holds the lock while it works; no server runs."""
+        fd = lifecycle.acquire_server_lock(self.f.paths.state_dir, 0)
+        _, ready, result, _, _ = self.serve(until_idle=False)
+        self.assertFalse(ready.wait(2.5))
+        self.assertEqual(result, {}, "refused, although no server runs")
+        os.close(fd)
+        self.assertTrue(ready.wait(10))
 
     def test_a_server_started_by_hand_is_refused_next_to_a_running_one_and_never_idles(self):
         thread, ready, _, _, _ = self.serve(until_idle=False)

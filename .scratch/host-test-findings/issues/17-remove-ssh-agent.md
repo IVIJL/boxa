@@ -1,6 +1,6 @@
 # 17 — `boxa remove` ends the Project's `ssh-agent`
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -17,8 +17,8 @@ still holds the loaded keys until the host restarts.
 - [x] `boxa remove`, by name, by path and with "* Remove all", ends the agent of each removed Project and deletes its directory.
 - [x] Only an agent that Boxa proves to be this Project's is ended (owner file, socket). The agent of another Project and the user's own stay.
 - [x] An agent that has already ended, or a directory without one, is cleaned up without an error. A failure is reported and does not leave the rest of the removal undone.
-- [ ] Host run with a loaded key.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings-2.md`.
+- [x] Host run with a loaded key.
+  Passed 2026-12-26 on `5dcdcb9`: only the agent and the directory of the removed Project went away.
 
 ## Blocked by
 

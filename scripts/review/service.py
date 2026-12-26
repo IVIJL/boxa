@@ -408,19 +408,33 @@ class ReviewService:
         for doc in due:
             secret = self.store.create_ticket(instance, f"/g/{doc['id']}", None)
             self._requests_announced[doc["id"]] = hashlib.sha256(secret.encode()).hexdigest()
-            what = f"`git {doc['op']}`" if doc["op"] else "A Git command"
-            names = ", ".join(os.path.basename(p) for p in doc["projects"])
-            why = (f"would run {doc['programs']} program(s)" if doc["programs"]
-                   else "waits: Docker does not answer" if doc["down"]
-                   else "waits: its state changed")
-            # The command first: Windows cuts the end (review.platform).
-            body = (f"{way_in('boxa review show', True)}\n"
-                    f"{what} in {cut(names)} {why}. Nothing runs yet.")
-            if platform.notify("Git waits for your decision", body, f"{base_url}/auth/{secret}",
+            if platform.notify(*self._request_alert(doc, True), f"{base_url}/auth/{secret}",
                                doc["id"], hint="") is False:
                 self.log("notification not delivered for a waiting Git command: no working "
                          "desktop notification backend")
         return len(due)
+
+    @staticmethod
+    def _request_alert(doc: dict, page: bool) -> tuple:
+        """``(title, body)`` of the notification of a waiting Git command."""
+        what = f"`git {doc['op']}`" if doc["op"] else "A Git command"
+        names = ", ".join(os.path.basename(p) for p in doc["projects"])
+        why = (f"would run {doc['programs']} program(s)" if doc["programs"]
+               else "waits: Docker does not answer" if doc["down"]
+               else "waits: its state changed")
+        # The command first: Windows cuts the end (review.platform).
+        return "Git waits for your decision", (f"{way_in('boxa review show', page)}\n"
+                                               f"{what} in {cut(names)} {why}. Nothing runs yet.")
+
+    def farewell(self, platform, until: float) -> None:
+        """The server ends, or was killed (:mod:`review.watch`), and every link
+        with it. All notifications go; a rebase state and a Git command that
+        still wait keep one without a click. After ``until`` none is sent."""
+        self.states.farewell(platform, until)
+        for doc in approval.waiting(self.guard_dir):
+            if time.monotonic() >= until:
+                return
+            platform.warn(*self._request_alert(doc, False), doc["id"], quiet=True)
 
     # --- decisions ----------------------------------------------------------
 

@@ -190,6 +190,16 @@ def set_protected(env: dict, ids: list) -> None:
 
 def review_servers(home: str) -> list:
     """PIDs of live ``boxa review serve`` processes whose HOME is ``home``."""
+    return _processes(home, lambda argv: b"serve" in argv
+                      and any(b"review.cli" in a for a in argv))
+
+
+def review_watchers(home: str) -> list:
+    """PIDs of the processes that wait for the end of those servers."""
+    return _processes(home, lambda argv: any(b"review.watch" in a for a in argv))
+
+
+def _processes(home: str, wanted) -> list:
     found = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -201,23 +211,23 @@ def review_servers(home: str) -> list:
                 environ = fh.read().split(b"\0")
         except OSError:
             continue
-        if b"serve" in argv and any(b"review.cli" in a for a in argv) \
-                and f"HOME={home}".encode() in environ:
+        if wanted(argv) and f"HOME={home}".encode() in environ:
             found.append(int(name))
     return sorted(found)
 
 
 def stop_review_servers(home: str) -> None:
-    """Kill every review server a test started (cleanup)."""
+    """Kill every review server a test started (cleanup), first the processes
+    that would work on in its place."""
     import signal
     import time
-    for pid in review_servers(home):
+    for pid in review_watchers(home) + review_servers(home):
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 10
-    while review_servers(home) and time.monotonic() < deadline:
+    while review_watchers(home) + review_servers(home) and time.monotonic() < deadline:
         time.sleep(0.05)
 
 
