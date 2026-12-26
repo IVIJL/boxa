@@ -243,7 +243,8 @@ _boxa::json_bool() {
 #   https         -> _boxa::run_https_upgrade (defined in docker-run.sh; in
 #                    scope when `boxa doctor` runs in-process)
 #   mcp-onboarding -> scripts/ensure-mcp-onboarding.sh (interactive offer)
-#   keep-awake    -> scripts/ensure-keep-awake.sh enable
+#   keep-awake    -> scripts/ensure-keep-awake.sh enable, in the recorded
+#                    autostart mode
 #   claude-token  -> re-exec the `boxa claude-token` command
 # Returns the action's exit status.
 boxa::repair_elective() {
@@ -276,7 +277,7 @@ boxa::repair_elective() {
             "$BOXA_DIR/scripts/ensure-mcp-onboarding.sh"
             ;;
         keep-awake)
-            "$BOXA_DIR/scripts/ensure-keep-awake.sh" enable
+            "$BOXA_DIR/scripts/ensure-keep-awake.sh" enable --autostart recorded
             ;;
         agent-identity)
             "$BOXA_DIR/scripts/ensure-agent-identity.sh" enable
@@ -465,6 +466,10 @@ boxa::provisioning_has_step() {
 #                     naming the step explicitly. With ids: repair exactly
 #                     those steps. Unknown ids are rejected.
 #
+# With BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true, `fix` leaves a missing keep-awake
+# alone: doctor has just failed to add its firewall rule, and `enable` would ask
+# for the same rule again.
+#
 # Requires BOXA_DIR to point at the repo root (set by docker-run.sh).
 # Results are reported through the global arrays below, reset on each call:
 #   BOXA_PROVISIONING_REPAIRED — ids of steps that performed actions
@@ -568,6 +573,12 @@ boxa::run_provisioning() {
                     fi
                     if ! $has_ids && [ "$state" = declined ]; then
                         BOXA_PROVISIONING_DECLINED+=("$id")
+                        continue
+                    fi
+                    if [ "$id" = keep-awake ] \
+                        && [ "${BOXA_PROVISIONING_HOLD_KEEP_AWAKE:-false}" = true ]; then
+                        echo "keep-awake: skipped in this run, because its repair would ask for the Windows firewall rule again. Repair both later with: boxa doctor --fix keep-awake"
+                        BOXA_PROVISIONING_MISSING+=("$id")
                         continue
                     fi
                     if boxa::repair_elective "$id"; then

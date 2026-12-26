@@ -38,6 +38,7 @@ _boxa() {
                 'connections:List cross-boxa TCP forwards'
                 'build:Build/rebuild the boxa image'
                 'update:Update boxa (pull repo + rebuild image)'
+                'doctor:Check or repair host provisioning'
                 'uninstall:Remove everything (containers, volumes, image)'
                 'prune:Remove Docker build cache and dangling images'
                 'claude-token:Generate/regenerate Claude Code token'
@@ -166,6 +167,33 @@ _boxa() {
                         flags=('--global:Set the global forge.conf scope')
                         _describe 'forge flags' flags
                         _boxa_containers
+                    fi
+                    ;;
+                doctor)
+                    if (( CURRENT == 3 )); then
+                        local -a flags
+                        flags=('--fix:Repair what is missing, or only the named steps')
+                        _describe 'doctor flags' flags
+                    elif [[ $words[3] == --fix && $words[4] == ownership && CURRENT -gt 4 ]]; then
+                        _boxa_containers
+                    elif [[ $words[3] == --fix ]]; then
+                        # Step ids of lib/provisioning.sh, the Windows items of
+                        # doctor, and the Project-scoped `ownership`.
+                        local -a steps
+                        steps=(
+                            'windows-dns:Windows DNS (NRPT) rule for .test (WSL2, UAC)'
+                            'windows-ca:mkcert root CA in Windows (WSL2, UAC)'
+                            'windows-firewall:Windows firewall rule of keep-awake (WSL2, UAC)'
+                            'ownership:Project bind-mount ownership'
+                            host-python mkcert allow-for-host-state
+                            agent-browser-helpers agent-browser-host-state
+                            wsl-mount-guard upstream-agent-browser-skill
+                            agent-allowlist-example boxa-skill completions
+                            keep-awake agent-identity ssh-gate git-guard
+                            mcp-onboarding claude-token https t3-lab t3-web
+                            host-binaries git docker docker-group boxa-symlink go
+                        )
+                        _describe 'doctor steps' steps
                     fi
                     ;;
                 cursor|code|remove)

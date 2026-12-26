@@ -763,7 +763,8 @@ step** registry independently of any repo change. By default it repairs
 every **Unconditional step**, reports every missing **Elective step** and
 **Environment prerequisite**, and asks for sudo only at the moment a step
 needs it. `--fix` additionally repairs **Elective steps** (all of them,
-or named ones via `--fix <step>`).
+or named ones via `--fix <step>`) and what is missing of the Windows host
+state on WSL2.
 _Avoid_: boxa check, boxa repair, boxa heal
 
 ## Relationships

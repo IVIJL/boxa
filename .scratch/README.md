@@ -9,7 +9,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
-| WSL host-state drift detection | Issues [01](wsl-host-state-drift-detection/issues/01-detect-missing-windows-nrpt-and-ca.md) → [02](wsl-host-state-drift-detection/issues/02-repair-windows-host-state.md) | AFK batch 01 → 02 (native Opus 5.6), then one Codex review of the whole feature, then the host test of 02. | 2026-12-26 |
+| WSL host-state drift detection | Issues [01](wsl-host-state-drift-detection/issues/01-detect-missing-windows-nrpt-and-ca.md) → [02](wsl-host-state-drift-detection/issues/02-repair-windows-host-state.md) | AFK batch 01 → 02 (native Opus 5.6): 01 done (`cf0ccc5`), 02 in progress. Then one Codex review of the whole feature, then the host test of 02. | 2026-12-26 |
 
 ### Planned
 

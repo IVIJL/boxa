@@ -52,6 +52,7 @@ case "${1:-}" in
         fi
         ;;
     enable)
+        printf '%s\n' "$*" > "$BOXA_DIR/_keep_awake_enable"
         printf 'ok\n' > "$BOXA_DIR/_keep_awake_state"
         ;;
     go-prereq)
@@ -260,7 +261,28 @@ check "probe keep-awake declined" "declined" "$(boxa::provisioning_probe keep-aw
 boxa::run_provisioning fix keep-awake >/dev/null
 check "fix keep-awake reuses enable" "keep-awake" "${BOXA_PROVISIONING_REPAIRED[*]}"
 check "fix keep-awake reaches ok" "ok" "$(boxa::provisioning_probe keep-awake)"
-rm -f "$tmp/_keep_awake_state"
+check "fix keep-awake keeps the autostart mode" "enable --autostart recorded" \
+    "$(cat "$tmp/_keep_awake_enable")"
+rm -f "$tmp/_keep_awake_state" "$tmp/_keep_awake_enable"
+export BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true
+check "held keep-awake says so" "yes" \
+    "$([[ "$(boxa::run_provisioning fix keep-awake)" == *'keep-awake: skipped in this run'* ]] \
+        && printf yes || printf no)"
+boxa::run_provisioning fix keep-awake >/dev/null
+check "held keep-awake stays missing" "keep-awake" "${BOXA_PROVISIONING_MISSING[*]}"
+check "held keep-awake is not enabled" "no" \
+    "$([ -e "$tmp/_keep_awake_enable" ] && printf yes || printf no)"
+unset BOXA_PROVISIONING_HOLD_KEEP_AWAKE
+
+# `boxa doctor --fix <TAB>` offers every registry step and the Windows items.
+for file in _boxa boxa.bash; do
+    offered="$(sed -n '/^        *doctor)/,/;;/p' "$REPO_DIR/completions/$file" | tr -cs 'a-z0-9-' '\n')"
+    absent=""
+    for id in "${BOXA_PROVISIONING_STEPS[@]%%|*}" windows-dns windows-ca windows-firewall; do
+        grep -qx -- "$id" <<< "$offered" || absent+="$id "
+    done
+    check "$file offers every doctor step" "" "$absent"
+done
 
 # Doctor summary keeps elective disable guidance after repairing the step.
 doctor_cli_dir="$tmp/doctor-cli"

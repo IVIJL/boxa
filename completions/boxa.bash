@@ -43,7 +43,7 @@ _boxa() {
     # `prev` reserved for future use; reference it once to satisfy shellcheck.
     : "${prev:-}"
 
-    local top_commands="help ls mem ssh forge stop remove port ports connect connections build update uninstall prune claude-token allow deny blocked allow-for agent-browser cursor code t3 clip ssh-config sync-skills dns-install dns-status dns-uninstall"
+    local top_commands="help ls mem ssh forge stop remove port ports connect connections build update doctor uninstall prune claude-token allow deny blocked allow-for agent-browser cursor code t3 clip ssh-config sync-skills dns-install dns-status dns-uninstall"
 
     # Top-level subcommand
     if [ "$cword" -eq 1 ]; then
@@ -105,6 +105,21 @@ _boxa() {
             elif [ "${words[2]:-}" = on ] || [ "${words[2]:-}" = off ]; then
                 # shellcheck disable=SC2207
                 COMPREPLY=( $(compgen -W "--global $(_boxa_containers_bash)" -- "$cur") )
+            fi
+            ;;
+        doctor)
+            # Step ids of lib/provisioning.sh, the Windows items of doctor, and
+            # the Project-scoped `ownership`.
+            if [ "$cword" -eq 2 ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "--fix" -- "$cur") )
+            elif [ "${words[2]}" = --fix ] && [ "${words[3]}" = ownership ] \
+                && [ "$cword" -gt 3 ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "$(_boxa_containers_bash)" -- "$cur") )
+            elif [ "${words[2]}" = --fix ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "windows-dns windows-ca windows-firewall ownership host-python mkcert allow-for-host-state agent-browser-helpers agent-browser-host-state wsl-mount-guard upstream-agent-browser-skill agent-allowlist-example boxa-skill completions keep-awake agent-identity ssh-gate git-guard mcp-onboarding claude-token https t3-lab t3-web host-binaries git docker docker-group boxa-symlink go" -- "$cur") )
             fi
             ;;
         stop|remove|cursor|code)

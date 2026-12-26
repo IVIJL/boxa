@@ -79,7 +79,10 @@ the real resolution path told the truth.
    confirmed drift makes `doctor` exit 1. It never changes
    `active_domain`: if a missing rule counted as a broken path, the
    degraded state would refuse to install that very rule. A query that
-   fails or times out is `unknown`, never drift.
+   fails or times out is `unknown`, never drift. Only `doctor --fix`
+   repairs it, each item on its own and without touching `dns.conf`. A
+   `.test` rule for another DNS server is a conflict: boxa never adds a
+   second rule next to it, neither there nor in `dns-install`.
 
 ## Consequences
 

@@ -224,7 +224,12 @@ changing anything:
 | `windows-firewall` | the firewall rule of [keep-awake](keep-awake.md) | keep-awake enabled, not with mirrored networking |
 | `wsl-libc` | a `.test` name through `getent hosts`, as programs in the distro resolve it | as `windows-dns`, while `boxa_dns` runs |
 
-`missing` comes with its repair command, `boxa doctor --fix <item>`. `conflict`
+`missing` comes with its repair command, `boxa doctor --fix <item>`. A bare
+`boxa doctor --fix` repairs every missing item. Windows asks (UAC) once per
+item; a declined prompt is a failure of that run only, nothing is remembered and
+`dns.conf`, `https.conf` and the keep-awake autostart stay as they are. The
+repair of `windows-ca` also restores the Firefox policy `ImportEnterpriseRoots`,
+and `windows-firewall` needs a running keep-awake daemon. `conflict`
 means a `.test` rule for another DNS server, which Boxa leaves to you.
 `unknown` means that Windows gave no answer in time. With `missing`, `conflict`
 or a `wsl-libc` failure next to a healthy rule, `boxa doctor` exits 1.
@@ -253,7 +258,8 @@ What `--enable-https` does:
 1. Runs `mkcert -install` on the native trust store (Linux NSS / macOS Keychain
    / WSL2-distro NSS).
 2. **WSL2 only:** installs the CA into the Windows `LocalMachine\Root` store via
-   UAC-elevated `certutil.exe`, and merges `ImportEnterpriseRoots=true` into
+   UAC-elevated PowerShell (it imports only the certificate whose SHA-256 was
+   computed in WSL2), and merges `ImportEnterpriseRoots=true` into
    Firefox's `policies.json` if Firefox is installed (org-managed policies are
    preserved).
 3. Flips `~/.config/boxa/https.conf` `active=true`.

@@ -1315,6 +1315,9 @@ rm -f "$KEEP_AWAKE_TEST_CONNECT"
 rm -f "$XDG_CONFIG_HOME/boxa/keep-awake.conf"
 : > "$KEEP_AWAKE_TEST_LOG"
 windows_terminal_output="$("$KEEP_AWAKE" enable --autostart terminal)"
+"$KEEP_AWAKE" enable --autostart recorded >/dev/null
+assert_eq "enable --autostart recorded keeps terminal" "autostart=terminal" \
+    "$(grep '^autostart=' "$XDG_CONFIG_HOME/boxa/keep-awake.conf")"
 assert_eq "Windows terminal mode creates no daemon task" false \
     "$(file_exists "$KEEP_AWAKE_TEST_TASK")"
 assert_eq "Windows terminal mode creates no tray task" false \

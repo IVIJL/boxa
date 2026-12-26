@@ -219,12 +219,12 @@ _dns::install_linux_nm() {
 # tools). Both ultimately route to 127.0.0.1:53 inside WSL2 via WSL2
 # localhost forwarding. Either side may fail independently; we keep what
 # worked and warn loudly about the rest. Returns 0 when all applicable sides
-# are configured, 1 when nothing applicable is configured, and 2 for a partial
-# setup. Normal install accepts rc=2 as "local mode is at least partially
-# functional"; automatic recovery requires rc=0 before advertising .test
-# again.
+# are configured, 1 when nothing applicable is configured, 2 for a partial
+# setup, and 3 when Windows sends .test to another DNS server. Normal install
+# accepts rc=2 as "local mode is at least partially functional"; automatic
+# recovery requires rc=0 before advertising .test again.
 _dns::install_wsl2() {
-    local linux_applicable=0 linux_ok=0 windows_ok=0
+    local linux_applicable=0 linux_ok=0 windows_ok=0 nrpt_rc=0
     _DNS_WSL2_INSTALL_FAILURE=""
 
     if command -v systemctl >/dev/null 2>&1 \
@@ -238,9 +238,18 @@ _dns::install_wsl2() {
     fi
 
     if command -v powershell.exe >/dev/null 2>&1; then
-        if _dns::install_wsl2_nrpt; then
-            windows_ok=1
+        # Without this look, recovery would open UAC on every Container start
+        # only to find the same foreign rule again.
+        case "$(_dns::windows_facts true "" "")" in
+            dns=ok)        ;;
+            dns=conflict*) _dns::warn_nrpt_conflict; nrpt_rc=3 ;;
+            *)             _dns::install_wsl2_nrpt || nrpt_rc=$? ;;
+        esac
+        if [ "$nrpt_rc" -eq 3 ]; then
+            _DNS_WSL2_INSTALL_FAILURE="Windows has a .${BOXA_LOCAL_TLD} DNS (NRPT) rule for another server"
+            return 3
         fi
+        [ "$nrpt_rc" -ne 0 ] || windows_ok=1
     else
         _warn "powershell.exe not found — cannot configure Windows NRPT. Run from a WSL2 distro with Windows interop enabled."
     fi
@@ -266,11 +275,44 @@ _dns::install_wsl2() {
     return 2
 }
 
-# Encode the NRPT-add script as UTF-16LE base64 so the elevated PowerShell
-# child reads it as a single -EncodedCommand argument, side-stepping the
-# nested quoting nightmare of Start-Process -ArgumentList. UAC prompt
-# appears here; user declining is detected by Get-DnsClientNrptRule
-# returning the rule absent after the call.
+# Run a script in an elevated PowerShell (the UAC prompt appears here) and
+# return its exit code. Both layers travel as UTF-16LE base64, which side-steps
+# the nested quoting of Start-Process -ArgumentList. `-PassThru` is the only way
+# to observe ExitCode; without it Start-Process returns nothing.
+#
+# Two codes belong to the wrapper, so the script must not use them:
+#   3  The user declined (Win32 error 1223, ERROR_CANCELLED). Start-Process
+#      wraps the Win32Exception into an InvalidOperationException that keeps
+#      only its localised message, so the message is what gets compared.
+#   1  Any other Start-Process error (missing exe, COM init failure, etc.).
+#
+# `-ErrorAction Stop` is load-bearing: by default Start-Process emits the
+# UAC-cancel as a NON-terminating error, which exits the try-block without ever
+# reaching the catch.
+_dns::run_elevated() {
+    local encoded_inner outer encoded_outer rc=0
+    encoded_inner="$(printf '%s' "$1" | iconv -t UTF-16LE | base64 -w0)"
+    outer="try { \$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-EncodedCommand','${encoded_inner}'; exit \$p.ExitCode } catch { if (\$_.Exception.Message.Contains([ComponentModel.Win32Exception]::new(1223).Message)) { exit 3 } exit 1 }"
+    encoded_outer="$(printf '%s' "$outer" | iconv -t UTF-16LE | base64 -w0)"
+    powershell.exe -NoProfile -EncodedCommand "$encoded_outer" >/dev/null 2>&1 || rc=$?
+    return "$rc"
+}
+
+# PowerShell lines that set $rules (the .test rules) and $servers (theirs).
+_dns::nrpt_lookup() {
+    cat <<PS_LOOKUP
+    \$rules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { \$_.Namespace -contains '.${BOXA_LOCAL_TLD}' })
+    \$servers = @(\$rules | ForEach-Object { \$_.NameServers } | Where-Object { \$_ } | ForEach-Object { [string]\$_ })
+PS_LOOKUP
+}
+
+_dns::warn_nrpt_conflict() {
+    _warn "Windows already has a DNS (NRPT) rule for .${BOXA_LOCAL_TLD} that points to another server — boxa added nothing. Resolve it by hand (see: boxa dns-status)."
+}
+
+# Add the Windows NRPT rule, and nothing else. Returns 0 only when Windows
+# shows the rule afterwards, 3 when a .test rule for another server is there (a
+# second one is never added next to it), 1 for a declined UAC and any failure.
 _dns::install_wsl2_nrpt() {
     if ! command -v iconv >/dev/null 2>&1 || ! command -v base64 >/dev/null 2>&1; then
         _warn "iconv / base64 missing — cannot encode PowerShell command for NRPT setup."
@@ -278,16 +320,31 @@ _dns::install_wsl2_nrpt() {
     fi
     local tld="$BOXA_LOCAL_TLD"
     local ps_cmd
-    ps_cmd="if (-not (Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { \$_.Namespace -eq '.${tld}' -and \$_.NameServers -contains '127.0.0.1' })) { Add-DnsClientNrptRule -Namespace '.${tld}' -NameServers '127.0.0.1' }"
-    local encoded
-    encoded="$(printf '%s' "$ps_cmd" | iconv -t UTF-16LE | base64 -w0)"
-    _info "Adding Windows NRPT rule (UAC will prompt)..."
-    if ! powershell.exe -NoProfile -Command \
-        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-EncodedCommand','$encoded'" \
-        >/dev/null 2>&1; then
-        _warn "Windows NRPT setup failed or UAC declined — Windows browser will not resolve .${tld} URLs in local mode."
-        return 1
-    fi
+    # The rules are read again here: they can change while UAC waits.
+    ps_cmd="\$ErrorActionPreference = 'Stop'
+try {
+$(_dns::nrpt_lookup)
+    if (\$servers -contains '127.0.0.1') { exit 0 }
+    if (\$rules.Count -gt 0) { exit 4 }
+    \$null = Add-DnsClientNrptRule -Namespace '.${tld}' -NameServers '127.0.0.1'
+} catch { exit 2 }
+exit 0"
+    _info "Adding the Windows DNS (NRPT) rule .${tld} -> 127.0.0.1 (UAC will prompt)..."
+    # Tells doctor that the user was already asked for the rule in this run.
+    [ -z "${_BOXA_NRPT_ATTEMPT_FILE:-}" ] || echo asked > "$_BOXA_NRPT_ATTEMPT_FILE"
+    local rc=0 reason
+    _dns::run_elevated "$ps_cmd" || rc=$?
+    case "$rc" in
+        0)
+            [ "$(_dns::windows_facts true "" "")" != "dns=ok" ] || return 0
+            reason="Windows does not show the new NRPT rule"
+            ;;
+        3) reason="UAC was declined, the Windows NRPT rule was not added" ;;
+        4) _dns::warn_nrpt_conflict; return 3 ;;
+        *) reason="Windows NRPT setup failed (exit $rc)" ;;
+    esac
+    _warn "$reason — Windows browser will not resolve .${tld} URLs in local mode."
+    return 1
 }
 
 # --- Post-verify -------------------------------------------------------------
@@ -594,8 +651,7 @@ _dns::windows_facts() {
     if [ -n "$want_dns" ]; then
         ps_cmd+="
 try {
-    \$rules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { \$_.Namespace -contains '.${BOXA_LOCAL_TLD}' })
-    \$servers = @(\$rules | ForEach-Object { \$_.NameServers } | Where-Object { \$_ } | ForEach-Object { [string]\$_ })
+$(_dns::nrpt_lookup)
     if (\$rules.Count -eq 0) { 'dns=missing' }
     elseif (\$servers -contains '127.0.0.1') { 'dns=ok' }
     else { 'dns=conflict ' + (\$servers -join ' ') }
@@ -878,7 +934,7 @@ _dns::auto_transition() {
                         _dns::write_mode local "$BOXA_LOCAL_TLD" "$provider"
                         _ok ".test DNS restored — boxa installed the host DNS artifacts and switched back automatically."
                         ;;
-                    1|2)
+                    *)
                         # Do not advertise .test until both host sides are
                         # provisioned. The writers emitted their precise WARNs;
                         # repeat the failed side in the persistent loud banner.
@@ -1029,9 +1085,12 @@ _dns::install() {
     fi
 
     if [ "$setup_rc" -ne 0 ]; then
+        # rc=3 is kept apart: a foreign .test rule in Windows is not a partial
+        # setup, the user has to resolve it.
+        [ "$setup_rc" -eq 3 ] || setup_rc=1
         if [ "$mode_pref" = "local" ]; then
             _fail "--local requested but resolver setup failed."
-            return 1
+            return "$setup_rc"
         fi
         # FIXABLE failure under auto mode → degraded state. Persist
         # preferred=local (intent) + active_domain=sslip (what works now), so
@@ -1039,8 +1098,12 @@ _dns::install() {
         # `.test` ones, while self-heal still knows local was wanted. Loud +
         # non-zero so the user (and install.sh's action list) can't miss it.
         _dns::write_mode local "$DEFAULT_EXTERNAL_DOMAIN" "$DEFAULT_EXTERNAL_PROVIDER"
-        _dns::degraded_banner
-        return 1
+        if [ "$setup_rc" -eq 3 ]; then
+            _dns::degraded_banner "" "" "$_DNS_WSL2_INSTALL_FAILURE"
+        else
+            _dns::degraded_banner
+        fi
+        return "$setup_rc"
     fi
 
     _dns::write_mode local "$BOXA_LOCAL_TLD" "$DEFAULT_EXTERNAL_PROVIDER"
@@ -1156,7 +1219,7 @@ _dns::record_ca_install() {
 # Map _dns::detect_platform output to the lib/https.sh trust-store taxonomy
 # (linux | macos | windows). WSL2 maps to `linux` because phase 1's mkcert
 # -install only writes the WSL2-distro's Linux trust store; the Windows-side
-# certutil pass that earns the `windows` tag lands in phase 6.
+# import that earns the `windows` tag lands in phase 6.
 _dns::ca_platform_tag() {
     case "$(_dns::detect_platform)" in
         macos)                        printf 'macos' ;;
@@ -1358,11 +1421,26 @@ _dns::purge_ca() {
 
 # --- HTTPS enable / disable (Phase 6) ----------------------------------------
 
+# Print a PowerShell single-quoted literal. PowerShell ends one at the
+# typographic single quotes (U+2018 to U+201B) too.
+_dns::powershell_literal() {
+    local text="$1" quote
+    for quote in "'" $'\xe2\x80\x98' $'\xe2\x80\x99' $'\xe2\x80\x9a' $'\xe2\x80\x9b'; do
+        text="${text//"$quote"/$quote$quote}"
+    done
+    printf "'%s'" "$text"
+}
+
 # Install the mkcert root CA into the Windows trust store from inside a WSL2
 # distro. One elevated PowerShell child handles both the Windows Root store
-# (`certutil.exe -addstore -f Root`) and the Firefox enterprise-roots policy
+# (`LocalMachine\Root`) and the Firefox enterprise-roots policy
 # (`policies.json` with `Certificates.ImportEnterpriseRoots=true`), so the
 # user only sees a single UAC prompt across both browsers' trust paths.
+#
+# The certificate is staged in the user's %TEMP%, where any process of that user
+# can swap it before the elevated child reads it. The child therefore reads the
+# bytes once, compares their SHA-256 with the value computed here, and imports
+# exactly those bytes from memory. Older mkcert roots are left alone.
 #
 # The Firefox `policies.json` is merged, not overwritten: an existing
 # org-managed policy keeps every other key it already had. We add the
@@ -1377,9 +1455,9 @@ _dns::purge_ca() {
 #      while transient failures (rc=1) still let the next `boxa update`
 #      offer the prompt again.
 #   1  Any other failure: missing powershell.exe / wslpath / iconv / base64,
-#      unreachable Windows %TEMP%, certutil rejection (corporate policy
-#      block), Start-Process error, staging copy failure, etc. — all
-#      treated as transient/setup conditions by the caller.
+#      unreachable Windows %TEMP%, a swapped certificate, a rejected import
+#      (corporate policy block), Start-Process error, staging failure, etc.
+#      — all treated as transient/setup conditions by the caller.
 _dns::install_windows_ca() {
     if ! command -v powershell.exe >/dev/null 2>&1; then
         _warn "powershell.exe not found — cannot install CA into Windows trust store."
@@ -1400,10 +1478,16 @@ _dns::install_windows_ca() {
         return 1
     fi
 
-    # Stage rootCA.pem into Windows %TEMP%. Elevated certutil only needs read
-    # access; placing it under the calling user's TEMP keeps cleanup trivial
-    # and side-steps writability quirks of C:\Windows\Temp on locked-down
-    # corporate machines.
+    local sha256
+    if ! sha256="$(_mkcert::ca_der_digest sha256 64)"; then
+        _warn "Could not read $caroot/rootCA.pem as a certificate — cannot install it into the Windows trust store."
+        return 1
+    fi
+
+    # Stage the root CA into Windows %TEMP%, as DER, so that the digest covers
+    # the whole file. The elevated child only needs read access; placing it
+    # under the calling user's TEMP keeps cleanup trivial and side-steps
+    # writability quirks of C:\Windows\Temp on locked-down corporate machines.
     local win_temp_raw win_temp_linux
     win_temp_raw="$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')"
     if [ -z "$win_temp_raw" ]; then
@@ -1415,9 +1499,10 @@ _dns::install_windows_ca() {
         _warn "Windows %TEMP% ($win_temp_raw) is not reachable from WSL2 — cannot stage CA."
         return 1
     fi
-    local staged_linux="$win_temp_linux/boxa-rootCA.pem"
-    if ! cp "$caroot/rootCA.pem" "$staged_linux"; then
-        _warn "Failed to copy rootCA.pem to $staged_linux."
+    local staged_linux="$win_temp_linux/boxa-rootCA.cer"
+    if ! openssl x509 -in "$caroot/rootCA.pem" -outform DER -out "$staged_linux" 2>/dev/null; then
+        _warn "Failed to write the root CA to $staged_linux."
+        rm -f "$staged_linux"
         return 1
     fi
     local staged_win
@@ -1428,15 +1513,19 @@ _dns::install_windows_ca() {
         return 1
     fi
 
-    # Inner script runs elevated. Single-quoted PowerShell literals carry the
-    # path verbatim, so we only need to make sure $staged_win contains no
-    # single quotes — Windows TEMP paths never do.
+    # Inner script runs elevated.
     local inner
     inner="$(cat <<PS_INNER
 \$ErrorActionPreference = 'Stop'
 try {
-    & certutil.exe -addstore -f Root '${staged_win}' | Out-Null
-    if (\$LASTEXITCODE -ne 0) { exit 2 }
+    \$bytes = [IO.File]::ReadAllBytes($(_dns::powershell_literal "$staged_win"))
+    \$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(\$bytes)) -replace '-', ''
+    if (\$hash -ne '${sha256}') { exit 4 }
+    \$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(\$bytes)
+    \$store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+    \$store.Open('ReadWrite')
+    \$store.Add(\$cert)
+    \$store.Close()
 } catch {
     exit 2
 }
@@ -1471,47 +1560,22 @@ exit 0
 PS_INNER
 )"
 
-    local encoded_inner
-    encoded_inner="$(printf '%s' "$inner" | iconv -t UTF-16LE | base64 -w0)"
-
-    # Outer wrapper does the Start-Process -Verb RunAs (the UAC trigger) and
-    # propagates the elevated child's exit code so this function can see
-    # whether certutil actually succeeded. `-PassThru` is the only way to
-    # observe ExitCode; without it Start-Process returns nothing.
-    #
-    # We special-case the UAC-cancel signal: Start-Process throws
-    # System.ComponentModel.Win32Exception with NativeErrorCode 1223
-    # ("ERROR_CANCELLED" — the operation was canceled by the user) when
-    # the user clicks "No" on the UAC dialog. Surfacing that as a
-    # distinct exit code (3 from PowerShell, mapped to rc=2 in this
-    # function) lets the caller treat it as an explicit user decline
-    # and persist `optout=true`, while every other Start-Process error
-    # path (missing exe, COM init failure, etc.) folds into rc=1 and
-    # leaves optout untouched so the next update offers the prompt
-    # again.
-    #
-    # `-ErrorAction Stop` is load-bearing: by default Start-Process emits
-    # the UAC-cancel as a NON-terminating error, which leaves the typed
-    # `catch [Win32Exception]` block dormant and exits the try-block
-    # without ever hitting our exit 3. Forcing terminating-error mode
-    # routes the cancel through the catch as documented.
-    local outer
-    outer="try { \$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-EncodedCommand','${encoded_inner}'; exit \$p.ExitCode } catch [System.ComponentModel.Win32Exception] { if (\$_.Exception.NativeErrorCode -eq 1223) { exit 3 } exit 1 } catch { exit 1 }"
-    local encoded_outer
-    encoded_outer="$(printf '%s' "$outer" | iconv -t UTF-16LE | base64 -w0)"
-
-    _info "Installing root CA into Windows trust store (UAC will prompt)..."
+    _info "Adding the mkcert root CA to Windows (LocalMachine\\Root) and letting Firefox trust it (policy ImportEnterpriseRoots); UAC will prompt..."
     local rc=0
-    powershell.exe -NoProfile -EncodedCommand "$encoded_outer" >/dev/null 2>&1 || rc=$?
+    _dns::run_elevated "$inner" || rc=$?
     rm -f "$staged_linux"
     case "$rc" in
         0)  return 0 ;;
         3)
-            _warn "Windows CA install canceled at UAC prompt — boxa will record opt-out and stop asking on future updates."
+            _warn "UAC was declined — the root CA was not added to Windows."
             return 2
             ;;
+        4)
+            _warn "The certificate staged in $win_temp_raw was changed by another program — nothing was imported into Windows."
+            return 1
+            ;;
         *)
-            _warn "Windows CA install failed (exit $rc) — browsers on Windows will not trust boxa certs. Next 'boxa update' will retry."
+            _warn "Windows CA install failed (exit $rc) — browsers on Windows will not trust boxa certs."
             return 1
             ;;
     esac
@@ -1523,7 +1587,7 @@ PS_INNER
 #      _dns::install_ca auto-provisions the mkcert binary itself when the
 #      pinned version isn't on disk yet, so users who installed boxa
 #      before HTTPS Phase 1 shipped don't have to re-run install.sh.
-#   2. On WSL2, additionally install the CA into the Windows side (certutil
+#   2. On WSL2, additionally install the CA into the Windows side (Root store
 #      + Firefox policy) — the only step that fires UAC.
 #   3. Flip https.conf `active=true` + `optout=false` and tag the platforms.
 #
@@ -1560,10 +1624,13 @@ _dns::enable_https() {
             # rc=2 is the dedicated UAC-cancel signal — the only branch
             # where the user has unambiguously said "no, do not enable
             # HTTPS". Every other non-zero rc is environmental (missing
-            # tooling, certutil rejection, COM init failure), so we leave
+            # tooling, a rejected import, COM init failure), so we leave
             # `optout` untouched and let the next `boxa update` retry.
             if [ "$wca_rc" -eq 2 ]; then
                 boxa::write_https_field optout true || true
+                _warn "Boxa recorded the HTTPS opt-out and stops asking on future updates."
+            else
+                _warn "Next 'boxa update' will offer HTTPS again."
             fi
             return 1
         fi
@@ -1834,6 +1901,7 @@ main() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             install|status|uninstall|purge-ca|probe|drift|auto-transition) action="$1" ;;
+            repair-windows-dns|repair-windows-ca) action="$1" ;;
             --local)          mode_pref="local" ;;
             --external)       mode_pref="external" ;;
             --auto)           mode_pref="auto" ;;
@@ -1855,6 +1923,8 @@ main() {
             # CA install below share a single auth moment (see _dns::prime_sudo).
             _dns::prime_sudo
             _dns::install "$mode_pref" || rc=$?
+            # A foreign .test rule (3) is an ordinary failure for the shell.
+            [ "$rc" -ne 3 ] || rc=1
             # CA install is intentionally best-effort for `dns-install` —
             # DNS resolver setup can succeed on a host where mkcert is missing
             # or where the user cancels sudo / Touch ID. Tightening
@@ -1868,6 +1938,10 @@ main() {
         probe)          _dns::probe_report  || rc=$? ;;
         drift)          _dns::drift_report  || rc=$? ;;
         auto-transition) _dns::auto_transition || rc=$? ;;
+        # One Windows item each, for `boxa doctor --fix`: no dns.conf, no
+        # https.conf, no resolver drop-in.
+        repair-windows-dns) _dns::install_wsl2_nrpt  || rc=$? ;;
+        repair-windows-ca)  _dns::install_windows_ca || rc=$? ;;
         uninstall)      _dns::uninstall     || rc=$? ;;
         purge-ca)       _dns::purge_ca      || rc=$? ;;
         enable-https|disable-https)
@@ -1893,7 +1967,10 @@ main() {
             esac
             ;;
     esac
-    [ "$action" != "status" ] && print_warnings
+    case "$action" in
+        status|repair-*) ;;
+        *) print_warnings ;;
+    esac
     return "$rc"
 }
 

@@ -125,11 +125,15 @@ the already-installed CA.
 
 1. **Linux side:** `mkcert -install` writes the CA to the user-local NSS
    DB. No sudo.
-2. **Windows side:** copy `rootCA.pem` to a `/mnt/c/...` staging path,
+2. **Windows side:** write the root CA as DER to a `/mnt/c/...` staging path,
    then `powershell.exe Start-Process -Verb RunAs` runs a single
    PowerShell script:
-   - `certutil.exe -addstore -f Root <path>` → Windows trust store
-     (covers Chrome / Edge / Brave / native Windows clients)
+   - Read the staged file once, compare its SHA-256 with the value
+     computed in WSL2, and add that certificate from memory to
+     `LocalMachine\Root` → Windows trust store (covers Chrome / Edge /
+     Brave / native Windows clients). The staging path is writable for
+     every process of the user, so the elevated child must not trust it
+     (changed 2026-12-26, before that `certutil.exe -addstore` on the path)
    - Write `C:\Program Files\Mozilla Firefox\distribution\policies.json`
      with `{"policies":{"Certificates":{"ImportEnterpriseRoots":true}}}`
      → Firefox reads from Windows trust store instead of its own NSS
@@ -268,7 +272,7 @@ Per ADR 0007's "no silent failures" stance and
 |------------------------------------------------------|-----------------------------------------------------------|
 | `mkcert` binary missing                              | `install.sh` fetches from GitHub releases, SHA-256 verify |
 | UAC declined during `dns-install --enable-https`     | `optout=true`, WARN, HTTP-only continues                  |
-| `certutil` errors out (corporate policy block)       | `active=false`, WARN, HTTP-only                           |
+| Windows import fails (corporate policy block)        | `active=false`, WARN, HTTP-only                           |
 | Firefox not installed                                | Skip `policies.json` step; Win store still covers others  |
 | Port 443 occupied (pre-flight)                       | `active=false`, WARN with offending PID, HTTP-only        |
 | mkcert version too old                               | `install.sh` re-fetches                                   |

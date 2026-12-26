@@ -1,6 +1,6 @@
 # 02 — Repair missing Windows host state from `boxa doctor --fix`
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Parent
 
@@ -65,15 +65,15 @@ Each repair changes only its own item.
 
 ## Acceptance criteria
 
-- [ ] Each item alone: named `--fix` makes exactly one elevated call and changes only that item; the report afterwards is `ok`.
-- [ ] Bare `--fix` with all three missing repairs all three, keeps autostart `terminal`, and does not run `enable` because of the rule.
-- [ ] Declined UAC: exit 1, clear text, one prompt per item also for the firewall rule in a bare `--fix` and for the NRPT rule when the resolver drop-in is missing too, `https.conf`, `dns.conf` and keep-awake state unchanged, asked again next time.
-- [ ] `--fix windows-ca` with a missing resolver drop-in does not start the DNS installer.
-- [ ] Foreign `.test` rule: nothing added, exit 1, also for `dns-install --local`.
+- [x] Each item alone: named `--fix` makes exactly one elevated call and changes only that item; the report afterwards is `ok`.
+- [x] Bare `--fix` with all three missing repairs all three, keeps autostart `terminal`, and does not run `enable` because of the rule.
+- [x] Declined UAC: exit 1, clear text, one prompt per item also for the firewall rule in a bare `--fix` and for the NRPT rule when the resolver drop-in is missing too, `https.conf`, `dns.conf` and keep-awake state unchanged, asked again next time.
+- [x] `--fix windows-ca` with a missing resolver drop-in does not start the DNS installer.
+- [x] Foreign `.test` rule: nothing added, exit 1, also for `dns-install --local`.
 - [ ] A certificate swapped after staging is not imported. A `%TEMP%` path with an apostrophe works.
-- [ ] Unknown id exits 3 before any repair. Mixed Windows and registry ids work.
-- [ ] Healthy host and hosts without WSL2: `--fix` behaves as before.
-- [ ] Tests with stubs that record elevated calls; docs, help and completions updated.
+- [x] Unknown id exits 3 before any repair. Mixed Windows and registry ids work.
+- [x] Healthy host and hosts without WSL2: `--fix` behaves as before.
+- [x] Tests with stubs that record elevated calls; docs, help and completions updated.
 - [ ] Live on the host: rule, CA and firewall rule removed one at a time, each reported, each repaired. Guide: `.scratch/tmp/handoffs/wsl-drift-host-test.md`.
 
 ## Blocked by
@@ -81,3 +81,27 @@ Each repair changes only its own item.
 - [01 — Detect missing Windows host state](01-detect-missing-windows-nrpt-and-ca.md)
 
 ## Comments
+
+2026-12-26 — Implemented. `doctor --fix` knows the three items, repairs them
+before the registry steps and lets one new drift report decide. The writers are
+`dns-install.sh repair-windows-dns` and `repair-windows-ca`, and `heal-firewall`.
+The CA is staged as DER, hashed and imported from the same bytes. Tests:
+`tests/windows-host-repair.sh` (new; a small stub Windows that counts UAC prompts),
+`tests/keep-awake.sh`, `tests/dns-install.sh`, `tests/test_provisioning.sh`,
+`tests/help.sh`.
+Deviations: (1) A declined UAC is recognised by the message of Win32 error 1223,
+also in `ensure-keep-awake.sh`: `Start-Process` wraps the `Win32Exception`, so
+the old typed `catch` would have reported a plain failure. As a result a decline in
+`--enable-https` now really records the opt-out, as ADR 0008 says. (2) keep-awake is
+skipped after a failed firewall repair also when both are named in one `--fix`:
+one prompt per item. (3) `_dns::install_wsl2` looks at the rules without elevation
+first; otherwise a foreign `.test` rule would open UAC on every Container start.
+An existing rule therefore opens no UAC in `dns-install` any more.
+To know: with a stopped keep-awake daemon a bare `--fix` repairs neither the
+rule nor keep-awake (spec 4 and 9) and names `boxa doctor --fix keep-awake`, which
+does both with one prompt.
+Not exercised: a real Windows. The stub does not run PowerShell, it only
+recognises the scripts, so the hash check, the import and the recognition of a
+decline still need the host test
+(`.scratch/tmp/handoffs/wsl-drift-host-test.md`). That is why the criterion
+about the swapped certificate stays open.

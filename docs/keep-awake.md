@@ -21,7 +21,8 @@ UAC leaves mirrored/loopback operation available but the NAT gateway path
 blocked; enablement continues and `status` / `doctor` identify the missing rule
 as the likely cause. `boxa doctor` reports a missing rule also while the daemon
 is reachable without it, as `windows-firewall` under
-[Windows host state](networking.md#windows-host-state-wsl2). Disable and
+[Windows host state](networking.md#windows-host-state-wsl2), and
+`boxa doctor --fix windows-firewall` adds only the rule. Disable and
 uninstall remove the rule best effort.
 
 ```bash
@@ -60,7 +61,8 @@ entirely user-managed.
 
 The installer offers this elective once. A decline is remembered; plain
 `boxa doctor` reports it without changing the choice. Enable it later with
-`boxa keep-awake enable` or `boxa doctor --fix keep-awake`.
+`boxa keep-awake enable` or `boxa doctor --fix keep-awake`; the latter keeps the
+recorded autostart mode.
 
 ### T3 Lab in terminal mode
 

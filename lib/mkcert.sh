@@ -144,18 +144,23 @@ _mkcert::ca_fingerprint() {
     _mkcert::_sha256_file "$caroot/rootCA.pem"
 }
 
-# Print the thumbprint under which Windows lists the current root CA: SHA-1 of
-# the DER certificate, 40 hexadecimal digits. Fails when rootCA.pem cannot be
-# read as a certificate.
-_mkcert::ca_thumbprint() {
-    local caroot thumbprint
+# Print a digest of the current root CA certificate in DER form, as exactly
+# <digits> hexadecimal digits: `_mkcert::ca_der_digest <algorithm> <digits>`.
+# Fails when rootCA.pem cannot be read as a certificate.
+_mkcert::ca_der_digest() {
+    local algorithm="$1" digits="$2" caroot digest
     caroot="$(_mkcert::caroot)" || return 1
-    thumbprint="$(openssl x509 -in "$caroot/rootCA.pem" -noout -fingerprint -sha1 2>/dev/null)" \
+    digest="$(openssl x509 -in "$caroot/rootCA.pem" -noout -fingerprint "-$algorithm" 2>/dev/null)" \
         || return 1
-    thumbprint="${thumbprint#*=}"
-    thumbprint="${thumbprint//:/}"
-    [[ "$thumbprint" =~ ^[0-9A-Fa-f]{40}$ ]] || return 1
-    printf '%s' "$thumbprint"
+    digest="${digest#*=}"
+    digest="${digest//:/}"
+    [ "${#digest}" -eq "$digits" ] && [[ "$digest" =~ ^[0-9A-Fa-f]+$ ]] || return 1
+    printf '%s' "$digest"
+}
+
+# Print the thumbprint under which Windows lists the current root CA.
+_mkcert::ca_thumbprint() {
+    _mkcert::ca_der_digest sha1 40
 }
 
 # Install the mkcert local root CA into the host's native trust store.

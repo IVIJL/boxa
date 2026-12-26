@@ -86,6 +86,11 @@ for command in dns-status dns-uninstall; do
         "--disable-https" "$(run_boxa "$command" --help)"
 done
 
+doctor_help="$(run_boxa help doctor)"
+for item in windows-dns windows-ca windows-firewall; do
+    assert_contains "doctor help documents $item" "  $item " "$doctor_help"
+done
+
 fallback_help="$(run_boxa help ls)"
 assert_contains "fallback prints overview line" \
     "boxa ls                        List running containers" "$fallback_help"

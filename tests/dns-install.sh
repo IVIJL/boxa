@@ -196,6 +196,19 @@ assert_eq "WSL provisioning partial: fresh --local still succeeds" "0" "$rc"
 assert_eq "WSL provisioning partial: fresh --local stays local" \
     "test" "$(conf_val active_domain)"
 
+# A .test rule for another server is no partial success.
+_dns::install_linux_resolved() { touch "$wsl_artifacts/resolved"; }
+_dns::install_wsl2_nrpt() { return 3; }
+_dns::install_wsl2 >/dev/null 2>&1; rc=$?
+assert_eq "WSL foreign rule: own return value" "3" "$rc"
+conf_before="$(cat "$BOXA_DNS_CONF")"
+_dns::install local >/dev/null 2>&1; rc=$?
+assert_eq "WSL foreign rule: --local fails with it" "3" "$rc"
+assert_eq "WSL foreign rule: --local keeps dns.conf" "$conf_before" "$(cat "$BOXA_DNS_CONF")"
+out="$(_dns::install auto 2>&1)"; rc=$?
+assert_eq "WSL foreign rule: auto fails with it" "3" "$rc"
+assert_match "WSL foreign rule: auto names the reason" "$out" 'NOT set up completely: .*rule for another server'
+
 _dns::install_linux_resolved() { touch "$wsl_artifacts/resolved"; }
 _dns::install_wsl2_nrpt() { touch "$wsl_artifacts/nrpt"; }
 

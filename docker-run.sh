@@ -317,10 +317,17 @@ silently repairs unconditional steps and reports skipped or declined elective
 steps. Bare --fix repairs missing elective steps; declined electives must be
 named explicitly. Run plain boxa doctor to list the available ids. See ADR 0017.
 
+On WSL2 doctor also checks what Boxa installed in Windows. Only --fix repairs
+it, and Windows then asks for permission (UAC) once per missing item:
+  windows-dns       Windows DNS (NRPT) rule for .test
+  windows-ca        mkcert root CA and the Firefox policy that trusts it
+  windows-firewall  firewall rule of keep-awake
+
 Examples:
   boxa doctor
   boxa doctor --fix
   boxa doctor --fix mcp-onboarding
+  boxa doctor --fix windows-dns windows-ca
   boxa doctor --fix ownership [project|path]
 
 The ownership step is Project-scoped and requires its Container to be running.
@@ -5333,11 +5340,64 @@ if [ "$MODE" = "doctor" ]; then
 
     # What boxa installed on the Windows host and what is there now. Read-only;
     # the report is empty outside WSL2.
-    _doctor_check_windows_host_state() {
+    _doctor_read_windows_host_state() {
         [ -x "$BOXA_DIR/scripts/dns-install.sh" ] || return 0
         windows_host_state::read \
             < <("$BOXA_DIR/scripts/dns-install.sh" drift 2>/dev/null || true)
-        windows_host_state::print
+    }
+
+    # Repairs of the Windows side. They are not provisioning steps: they have no
+    # remembered choice, and their state can be `unknown` or `conflict`.
+    DOCTOR_WINDOWS_ITEMS=(windows-dns windows-ca windows-firewall)
+    DOCTOR_WINDOWS_TRIED=()
+    DOCTOR_WINDOWS_REFUSED=()
+    BOXA_PROVISIONING_HOLD_KEEP_AWAKE=false
+
+    # Repair every item that the drift report calls missing. Arguments: the items
+    # asked for by name; none means all. Each writer says itself what it changes
+    # and that Windows will ask (UAC). Whether a repair worked is decided by the
+    # next drift report, not by exit codes.
+    _doctor_repair_windows_items() {
+        local item state detail rc
+        for item in "${DOCTOR_WINDOWS_ITEMS[@]}"; do
+            [ "$#" -eq 0 ] || [[ " $* " == *" $item "* ]] || continue
+            state="$(windows_host_state::get "$item")"
+            detail="$(windows_host_state::get "$item-detail")"
+            [ -n "$state" ] || { state="n/a"; detail="not a WSL2 host"; }
+            case "$state" in
+                missing) ;;
+                unknown|conflict)
+                    echo "$item: $state, not repaired: $detail"
+                    [ "$#" -eq 0 ] || DOCTOR_WINDOWS_REFUSED+=("$item")
+                    continue
+                    ;;
+                *)
+                    [ "$#" -eq 0 ] \
+                        || echo "$item: $state${detail:+ ($detail)}, nothing to repair."
+                    continue
+                    ;;
+            esac
+            DOCTOR_WINDOWS_TRIED+=("$item")
+            case "$item" in
+                windows-dns)
+                    if [ "$DOCTOR_NRPT_ASKED" = true ]; then
+                        echo "windows-dns: not asked for again in this run. Try again with: boxa doctor --fix windows-dns"
+                    else
+                        "$BOXA_DIR/scripts/dns-install.sh" repair-windows-dns || true
+                    fi
+                    ;;
+                windows-ca)
+                    "$BOXA_DIR/scripts/dns-install.sh" repair-windows-ca || true
+                    ;;
+                windows-firewall)
+                    rc=0
+                    "$BOXA_DIR/scripts/ensure-keep-awake.sh" heal-firewall || rc=$?
+                    [ "$rc" -eq 0 ] || BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true
+                    [ "$rc" -ne 3 ] \
+                        || echo "windows-firewall: not repaired, the keep-awake daemon is not running. Start it and add the rule with: boxa doctor --fix keep-awake"
+                    ;;
+            esac
+        done
     }
 
     # Parse `[--fix [step…]]`.
@@ -5361,11 +5421,39 @@ if [ "$MODE" = "doctor" ]; then
         esac
     done
 
+    # Check every name before anything runs, and split the Windows items from the
+    # steps of the registry.
+    DOCTOR_WINDOWS_STEPS=()
+    DOCTOR_REGISTRY_STEPS=()
+    _valid_ids=("${BOXA_PROVISIONING_STEPS[@]%%|*}" "${DOCTOR_WINDOWS_ITEMS[@]}")
+    for _step in "${DOCTOR_FIX_STEPS[@]}"; do
+        if [[ " ${DOCTOR_WINDOWS_ITEMS[*]} " == *" $_step "* ]]; then
+            DOCTOR_WINDOWS_STEPS+=("$_step")
+        elif [[ " ${_valid_ids[*]} " == *" $_step "* ]]; then
+            DOCTOR_REGISTRY_STEPS+=("$_step")
+        else
+            echo "boxa doctor: unknown step '$_step'" >&2
+            echo "" >&2
+            echo "Valid step ids:" >&2
+            printf '  - %s\n' "${_valid_ids[@]}" >&2
+            exit 3
+        fi
+    done
+
     # DNS host artifacts are unconditional once a sticky local preference is
     # present. The shared dns-install path probes WSL2 before writing either
     # artifact, so doctor repairs skipped artifacts only after the functional
     # path heals and never removes or re-prompts for them while it is broken.
-    _boxa::self_heal_resolver_drop_in
+    # Not for a repair of named Windows items only: it would add its own UAC
+    # prompt. The file tells whether it asked for the NRPT rule.
+    DOCTOR_NRPT_ASKED=false
+    if [ "${#DOCTOR_WINDOWS_STEPS[@]}" -eq 0 ] \
+        || [ "${#DOCTOR_REGISTRY_STEPS[@]}" -gt 0 ]; then
+        _nrpt_attempt="$(mktemp)" || _nrpt_attempt=""
+        _BOXA_NRPT_ATTEMPT_FILE="$_nrpt_attempt" _boxa::self_heal_resolver_drop_in
+        [ ! -s "$_nrpt_attempt" ] || DOCTOR_NRPT_ASKED=true
+        rm -f "$_nrpt_attempt"
+    fi
 
     _doctor_print_step() {
         case "$1" in
@@ -5451,33 +5539,57 @@ if [ "$MODE" = "doctor" ]; then
     if $DOCTOR_FIX; then
         # Repair mode. With step ids: repair exactly those. Without: repair all
         # unconditional steps plus every elective that was never decided.
+        #
+        # The Windows side goes first: without the firewall rule keep-awake looks
+        # broken, and its repair would reinstall it only because of the rule.
+        _windows_state_read=false
         if [ "${#DOCTOR_FIX_STEPS[@]}" -gt 0 ]; then
             echo "Running boxa doctor --fix ${DOCTOR_FIX_STEPS[*]}..."
             echo ""
-            # Capture the real status in an errexit-safe way: `set -e` is active
-            # (line 15), so a bare non-zero call would abort before we read $?,
-            # and `if ! cmd` would make $? the negation (always 0), masking rc 3
-            # (unknown id). `|| _rc=$?` is both errexit-safe and rc-preserving.
-            _rc=0
-            boxa::run_provisioning fix "${DOCTOR_FIX_STEPS[@]}" || _rc=$?
-            if [ "$_rc" -ne 0 ]; then
-                if [ "$_rc" -eq 3 ]; then
-                    echo "" >&2
-                    echo "Valid step ids:" >&2
-                    for _entry in "${BOXA_PROVISIONING_STEPS[@]}"; do
-                        echo "  - ${_entry%%|*}" >&2
-                    done
-                fi
-                exit "$_rc"
+            if [ "${#DOCTOR_WINDOWS_STEPS[@]}" -gt 0 ]; then
+                _doctor_read_windows_host_state
+                _windows_state_read=true
+                _doctor_repair_windows_items "${DOCTOR_WINDOWS_STEPS[@]}"
+            fi
+            if [ "${#DOCTOR_REGISTRY_STEPS[@]}" -gt 0 ]; then
+                boxa::run_provisioning fix "${DOCTOR_REGISTRY_STEPS[@]}"
+            else
+                # Without ids it would repair everything.
+                BOXA_PROVISIONING_REPAIRED=()
+                BOXA_PROVISIONING_OK=()
+                BOXA_PROVISIONING_FAILED=()
+                BOXA_PROVISIONING_SKIPPED=()
+                BOXA_PROVISIONING_MISSING=()
+                BOXA_PROVISIONING_DECLINED=()
+                BOXA_PROVISIONING_PREREQ_MISSING=()
             fi
         else
             echo "Running boxa doctor --fix (unconditional + missing elective steps)..."
             echo ""
+            _doctor_read_windows_host_state
+            _windows_state_read=true
+            _doctor_repair_windows_items
             boxa::run_provisioning fix
         fi
         _doctor_probe_dns_path
         _doctor_print_dns_path
-        _doctor_check_windows_host_state
+        # The first report still holds when no repair ran after it.
+        if [ "$_windows_state_read" = false ] \
+            || [ "${#DOCTOR_WINDOWS_TRIED[@]}" -gt 0 ] \
+            || [ "${#BOXA_PROVISIONING_REPAIRED[@]}" -gt 0 ] \
+            || [ "${#BOXA_PROVISIONING_FAILED[@]}" -gt 0 ] \
+            || [ "${#BOXA_PROVISIONING_MISSING[@]}" -gt 0 ]; then
+            _doctor_read_windows_host_state
+        fi
+        windows_host_state::print
+        for _step in "${DOCTOR_WINDOWS_TRIED[@]}"; do
+            if [ "$(windows_host_state::get "$_step")" = ok ]; then
+                BOXA_PROVISIONING_REPAIRED+=("$_step")
+            else
+                BOXA_PROVISIONING_FAILED+=("$_step")
+            fi
+        done
+        BOXA_PROVISIONING_FAILED+=("${DOCTOR_WINDOWS_REFUSED[@]}")
         _doctor_print_summary
         if [ "${#BOXA_PROVISIONING_MISSING[@]}" -gt 0 ]; then
             echo "Still not configured after --fix (the repair did not resolve these):"
@@ -5494,7 +5606,8 @@ if [ "$MODE" = "doctor" ]; then
         boxa::run_provisioning default
         _doctor_probe_dns_path
         _doctor_print_dns_path
-        _doctor_check_windows_host_state
+        _doctor_read_windows_host_state
+        windows_host_state::print
         _doctor_print_summary
         if [ "${#BOXA_PROVISIONING_MISSING[@]}" -gt 0 ]; then
             echo "Not configured (elective — run the command to set up):"

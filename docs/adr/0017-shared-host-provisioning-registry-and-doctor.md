@@ -101,6 +101,12 @@ this is the repeatable repair path the system lacked.
   explicit name permits repairing a previously declined elective. Step ids
   come from the registry, which is also what `doctor`'s report prints back as
   ready-to-run commands.
+- **Windows items** (added 2026-12-26) — `windows-dns`, `windows-ca` and
+  `windows-firewall` of the Windows host state (ADR 0024 § 7) are accepted by
+  `--fix` too, but live in `doctor`, not in the registry: a declined UAC is not
+  a remembered choice, and `unknown` or `conflict` is never repaired. They run
+  before the registry steps, because keep-awake looks broken without its
+  firewall rule.
 
 There is deliberately **no read-only/`--check` mode**: anything Unconditional is
 immutable-and-mandatory, so the default already just fixes it. Reporting an

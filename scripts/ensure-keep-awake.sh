@@ -51,7 +51,8 @@ Options for offer:
   --interactive      Force the prompt (test seam).
 
 Options for enable:
-  --autostart MODE   Start mode: system (default), terminal, or none.
+  --autostart MODE   Start mode: system (default), terminal, none, or recorded
+                     (the mode of the last enable).
 
 Options for teardown:
   --keep-connection  Leave Host connection removal to the caller's sweep.
@@ -168,12 +169,13 @@ keep_awake::expected_firewall_rule() {
     printf '%s\n' "$KEEP_AWAKE_FIREWALL_RULE_NAME"
 }
 
+# Exit 3 = the user declined; see _dns::run_elevated in dns-install.sh.
 keep_awake::run_elevated_powershell() {
     local inner="$1" encoded_inner outer encoded_outer rc=0
     command -v iconv >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 \
         || return 127
     encoded_inner="$(printf '%s' "$inner" | iconv -t UTF-16LE | base64 -w0)"
-    outer="try { \$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-EncodedCommand','${encoded_inner}'; exit \$p.ExitCode } catch [System.ComponentModel.Win32Exception] { if (\$_.Exception.NativeErrorCode -eq 1223) { exit 3 } exit 1 } catch { exit 1 }"
+    outer="try { \$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-EncodedCommand','${encoded_inner}'; exit \$p.ExitCode } catch { if (\$_.Exception.Message.Contains([ComponentModel.Win32Exception]::new(1223).Message)) { exit 3 } exit 1 }"
     encoded_outer="$(printf '%s' "$outer" | iconv -t UTF-16LE | base64 -w0)"
     powershell.exe -NoProfile -EncodedCommand "$encoded_outer" >/dev/null 2>&1 || rc=$?
     return "$rc"
@@ -234,7 +236,8 @@ EOF
 # only situation in which the rule matters, so healthy hosts never pay for the
 # interop calls below and never see an unprompted UAC dialog. Requires evidence
 # that the daemon really is running — elevating to unblock a port nothing
-# listens on would prompt the user for nothing.
+# listens on would prompt the user for nothing. Returns 3 when only that running
+# daemon is missing, so that `boxa doctor --fix` can say so.
 keep_awake::heal_firewall_rule() {
     local rc=0
     # Harnesses that exercise the relay against mock daemons run against the
@@ -246,7 +249,7 @@ keep_awake::heal_firewall_rule() {
     [ "$(keep_awake::state_field enabled 2>/dev/null || true)" = true ] || return 1
     keep_awake::firewall_rule_present || rc=$?
     [ "$rc" -eq 1 ] || return 1
-    keep_awake::daemon_running || return 1
+    keep_awake::daemon_running || return 3
     keep_awake::ensure_firewall_rule || return 1
     printf 'keep-awake: installed the missing Windows firewall rule "%s"; retrying the daemon.\n' \
         "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME" >&2
@@ -981,6 +984,8 @@ keep_awake::enable() {
             return 2
         fi
         autostart_mode="$2"
+        [ "$autostart_mode" != recorded ] \
+            || autostart_mode="$(keep_awake::autostart_mode)"
     fi
     case "$autostart_mode" in
         system|terminal|none) ;;
