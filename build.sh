@@ -403,8 +403,10 @@ NEW_IMAGE_ID=$(docker images -q "$IMAGE" 2>/dev/null || true)
 echo ""
 echo "=== Cleanup ==="
 
-# Remove old boxa image if it became dangling (replaced by new build)
-if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+# Remove old boxa image if it became dangling (replaced by new build). An image
+# with another tag stays: `docker rmi <id>` would take its last tag with it.
+if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$NEW_IMAGE_ID" ] \
+    && [ "$(docker image inspect --format '{{len .RepoTags}}' "$OLD_IMAGE_ID" 2>/dev/null)" = 0 ]; then
     echo "Removing old boxa image ($OLD_IMAGE_ID)..."
     docker rmi "$OLD_IMAGE_ID" 2>/dev/null || true
 fi
