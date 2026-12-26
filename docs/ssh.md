@@ -39,6 +39,10 @@ reality: the binary gate, Project agent liveness, and key fingerprints.
 Changing `ssh.conf` does not change that report
 until the Container is recreated.
 
+`boxa remove` ends the ssh-agent of the removed Project and deletes its
+directory. When the agent cannot be stopped, Boxa says so and keeps the
+directory, because the agent may still hold keys.
+
 The **SSH gate** controls only the signing socket. It does not control the
 separate [Boxa SSH config](#boxa-ssh-config) mount, and it does not grant network
 access to an SSH server. Allow an external server through the

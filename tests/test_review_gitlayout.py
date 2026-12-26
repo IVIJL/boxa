@@ -698,7 +698,7 @@ class RebaseState(Base):
         note = plat.warnings[0]
         self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
         self.assertIn("DANGER: do NOT continue the rebase", note["title"])
-        self.assertIn("boxa review show " + svc.states.found()[0][0].id[:8], note["body"])
+        self.assertIn("boxa review show\n", note["body"])
         self.assertTrue(any("DANGER: rebase state" in line for line in self.fx.log), self.fx.log)
         with open(self.todo, "a") as fh:
             fh.write("exec echo more\n")
@@ -870,7 +870,7 @@ class MergeStrategyState(Base):
         note = plat.warnings[0]
         self.assertEqual(note["title"], "DANGER: do NOT continue cherry-pick")
         self.assertNotIn("AGENT-TEXT", note["title"] + note["body"])
-        self.assertIn("boxa review show ", note["body"])
+        self.assertIn("boxa review show\n", note["body"])
         self.assertTrue(any("DANGER: cherry-pick state" in line for line in self.fx.log),
                         self.fx.log)
 

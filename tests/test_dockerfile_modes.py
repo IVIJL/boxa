@@ -1,4 +1,5 @@
-"""The build sets the mode of every file the Dockerfile copies.
+"""The build sets the mode of every file the Dockerfile copies, and leaves out
+what Python compiled on the host.
 
 ``COPY`` keeps the modes of the build context, so a checkout made under
 ``umask 077`` gave an image whose commands ``node`` could not run. The rules
@@ -96,6 +97,11 @@ class DockerfileModes(unittest.TestCase):
             text = fh.read()
         self.assertGreater(sum(n == "COPY" for n, _ in instructions(text)), 40)
         self.assertEqual(problems(text), [])
+
+    def test_the_context_has_no_compiled_python_and_everything_else(self):
+        with open(os.path.join(REPO, ".dockerignore")) as fh:
+            rules = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
+        self.assertEqual(rules, ["**/__pycache__", "**/*.pyc"])
 
     def test_what_is_narrow_on_purpose_stays_narrow(self):
         """No recursive chmod reaches it, and nothing gives it another mode later."""

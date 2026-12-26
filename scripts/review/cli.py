@@ -330,6 +330,30 @@ _QUESTIONS = {
              "decides nothing: "}
 
 
+def cmd_show(svc: ReviewService) -> int:
+    """``show`` without an id, as the notifications name it: what waits, when
+    it is one thing, or the list. A kept state is not announced, so it does
+    not count. Nor does one whose programs a waiting command shows: that
+    command decides about it."""
+    svc.load_policy()
+    svc.store.ensure()
+    states, unread = svc.states.found()
+    commands = approval.waiting(svc.guard_dir)
+    states = [s for s in states if not svc.states.is_kept(s) and not any(
+        s.key in d["projects"] and {f["message"] for f in s.findings} <= set(d["findings"])
+        for d in commands)]
+    for key in unread:
+        print(f"boxa review: the rebase state of {gitlayout._printable(key)} cannot be read",
+              file=sys.stderr)
+    if len(states) + len(commands) != 1:
+        if not states and not commands:
+            print("No Git command and no new rebase or cherry-pick state waits for you.")
+        return cmd_list(svc)
+    if states:
+        return cmd_state(svc, "show", states[0])
+    return cmd_request(svc, "show", commands[0]["id"])
+
+
 def cmd_request(svc: ReviewService, action: str, req_id: str) -> int:
     """``show``, ``agree``, ``reject`` and ``abort`` of a waiting Git command."""
     svc.load_policy()
@@ -565,13 +589,15 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
     p_serve.add_argument("--idle-interval", type=float, default=None, help=argparse.SUPPRESS)
     sub.add_parser("status", help="show whether the review server runs")
     sub.add_parser("list", help="list pending proposals and waiting Git commands")
-    for name, text in (("show", "print a waiting Git command or a dangerous rebase state in full"),
+    for name, text in (("show", "print a waiting Git command or a dangerous rebase state in full; "
+                                "without an id the one that waits, or the list"),
                        ("remove", "take the program lines out of a rebase or cherry-pick state"),
                        ("keep", "do not announce a rebase or cherry-pick state until it changes"),
                        ("agree", "let it run the programs shown and go on"),
                        ("reject", "end it; nothing runs and the rebase stays in progress"),
                        ("abort", "run git rebase --abort or cherry-pick --abort")):
-        sub.add_parser(name, help=text).add_argument("request")
+        sub.add_parser(name, help=text).add_argument(
+            "request", nargs="?" if name == "show" else None)
     p_open = sub.add_parser("open", help="open a fresh authorized browser session")
     p_open.add_argument("proposal", nargs="?")
     p_channel = sub.add_parser("channel", help="create and print a Project's outbox directory")
@@ -603,6 +629,8 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
             return cmd_list(svc)
         if args.cmd == "open":
             return cmd_open(svc, args.proposal, platform)
+        if args.cmd == "show" and args.request is None:
+            return cmd_show(svc)
         if args.cmd in ("show", *danger.ACTIONS):
             svc.load_policy()
             svc.store.ensure()

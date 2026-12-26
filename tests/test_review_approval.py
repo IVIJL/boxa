@@ -535,7 +535,7 @@ class Session(Base):
         self.assertEqual(svc.notify_requests(desktop, server.instance, server.base_url), 0)
         note = desktop.notifications[0]
         words = json.dumps([note["title"], note["body"], note["hint"]])
-        self.assertIn("boxa review show " + self.doc["id"][:8], words)
+        self.assertIn("Click, or run: boxa review show\\n", words)
         self.assertIn("proj", words)
         self.assertNotIn("touch", words)  # nothing the agent wrote
         from review.platform import safe_review_url
@@ -1071,6 +1071,14 @@ class TerminalOnly(Base):
         term.expect("decides nothing: ")
         term.send(text)
         return term.finish(), term.text
+
+    def test_show_without_an_id(self):
+        """The state of the rebase is found too, but the command stands for it."""
+        self.assertIn("rebase in .git  1 program(s)", self.review("list").stdout)
+        self.assertEqual(self.review("show").stdout, self.review("show", self.id).stdout)
+        self.assertIn("boxa review agree " + self.id, self.review("show").stdout)
+        for action in approval.ACTIONS:  # nothing is decided without naming it
+            self.assertEqual(self.review(action).returncode, 2)
 
     def test_list_show_and_agree(self):
         listed = self.review("list").stdout

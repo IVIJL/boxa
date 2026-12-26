@@ -30,8 +30,8 @@ Introduce `lib/picker.sh` as the single owner of interactive selection.
 switch is verbose and error-prone; a separate name is cheap.
 
 ```bash
-picker::one  --prompt "<p>" [--header "<h>"] [--first-option "<s>"]   # single
-picker::many --prompt "<p>" [--header "<h>"] [--first-option "<s>"]   # multi
+picker::one  --prompt "<p>" [--header "<h>"] [--first-option "<s>"] [--last-option "<s>"]   # single
+picker::many --prompt "<p>" [--header "<h>"] [--first-option "<s>"] [--last-option "<s>"]   # multi
 ```
 
 **Stdin = items, stdout = selection.** Items arrive as one-per-line on
@@ -45,6 +45,16 @@ its own sentinel to detect "expand all". This keeps the picker neutral
 about what "all" means — `pick_container` interprets it as "stop all
 running", `remove` as "wipe all volumes", `blocked` as "allow every blocked
 domain".
+
+**`--last-option` for an option that must not be preselected.** fzf preselects
+the first line, so with `--first-option "* Stop all"` Enter alone stopped every
+Container. `--last-option` puts the sentinel at the end of the menu, in the
+fallback too, where it gets the next letter after the first-options. fzf always
+gets `--cycle`, so Up from the first line reaches it with one key. Such a menu
+also gets `--no-sort`: fzf otherwise puts the best match first, and "al" + Enter
+took "* Stop all" instead of `boxa-alpha`. `--no-tac` keeps a user's
+`FZF_DEFAULT_OPTS` from turning the list around. `boxa stop` uses it, and
+`boxa remove` for "* Remove all" and "* Purge all paths" (added 2026-12-26).
 
 **Unified fallback UX:** numbered list, `a` shortcut for first-option,
 `q` to cancel. `picker::many` accepts comma-separated indices (`1,3,5`,

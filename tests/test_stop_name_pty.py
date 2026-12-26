@@ -79,7 +79,7 @@ DESTRUCTIVE = ("stop ", "rm ", "volume rm ", "kill ")
 
 # "q", an empty answer, Esc, Ctrl-C and the end of input.
 CANCELS = (b"q\n", b"\n", b"\x1b\n", b"\x03", b"\x04")
-CHOICES = ["a) * Stop all", "1) boxa-alpha", "2) boxa-beta", "3) boxa-ended"]
+CHOICES = ["1) boxa-alpha", "2) boxa-beta", "3) boxa-ended", "a) * Stop all"]
 NO_CONTAINER = "There is no Container boxa-nosuch. Nothing is stopped before you choose."
 CLEAN_WARNING = (
     "--clean: the data of the Container you choose is deleted too\n"
@@ -133,7 +133,7 @@ class StopNamePtyTest(unittest.TestCase):
                     code, output = self._boxa(args, answer)
                     self.assertEqual(code, 1, output)
                     self.assertEqual(self._destructive_calls(), [])
-                    above = output.partition("  a) ")[0]
+                    above = output.partition("  1) ")[0]
                     self.assertEqual(
                         re.findall(r"^  [a0-9]\) .*$", output, re.M),
                         [f"  {choice}" for choice in CHOICES],

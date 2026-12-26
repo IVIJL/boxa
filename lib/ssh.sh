@@ -1132,6 +1132,45 @@ _boxa::ssh_stop_project_agent() {
     return 1
 }
 
+# End the per-project ssh-agent of a removed Project and delete its directory.
+# 0: removed, 1: failed and said why, 2: there was none.
+_boxa::ssh_remove_project_agent() (
+    project_path="$1"
+    agents_dir="$(_boxa::ssh_project_agents_dir)"
+    agent_dir="$(_boxa::ssh_project_agent_dir "$project_path")" || return 1
+    [[ "${agent_dir#"$agents_dir"/}" =~ ^[0-9a-f]{24}$ ]] || return 1
+    [ -e "$agent_dir" ] || [ -L "$agent_dir" ] || return 2
+    socket_path="$(_boxa::ssh_project_agent_socket_path "$project_path")" \
+        || return 1
+    owner="$agent_dir/project-path"
+    # The owner file is written before the agent starts. A directory with
+    # neither is the rest of a start that was interrupted.
+    if [ -e "$owner" ] || [ -S "$socket_path" ]; then
+        if [ ! -f "$owner" ] || [ "$(cat "$owner")" != "$project_path" ]; then
+            printf '  ERROR: %s does not belong to %s; it was left as it is.\n' \
+                "$agent_dir" "$project_path" >&2
+            return 1
+        fi
+    fi
+    stopped=true
+    _boxa::ssh_stop_project_agent "$project_path" || stopped=false
+    # An agent without a usable agent.env is not found above, but still lives.
+    # Only a refused connection (2) shows that nobody holds the keys any more.
+    if [ -S "$socket_path" ]; then
+        status=0
+        SSH_AUTH_SOCK="$socket_path" ssh-add -l >/dev/null 2>&1 || status=$?
+        [ "$status" -eq 2 ] || stopped=false
+    fi
+    if [ "$stopped" = false ]; then
+        printf '  ERROR: the ssh-agent of %s could not be stopped and may still hold keys.\n' \
+            "$project_path" >&2
+        printf '  End it by hand, then run the removal again with this path. Its socket: %s\n' \
+            "$socket_path" >&2
+        return 1
+    fi
+    rm -rf -- "$agent_dir" || return 1
+)
+
 _boxa::ssh_load_agent_key_into_project() {
     local project_path="$1"
 

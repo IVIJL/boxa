@@ -51,7 +51,7 @@ from typing import Callable, Iterator, Optional
 
 from . import approval, fsops, gitlayout, guard, guardhost
 from .gitcheck import git_env, host_git_env, parse_config
-from .platform import cut
+from .platform import cut, way_in
 
 __all__ = ["ACTIONS", "SUMMARY_TAG", "SUMMARY_THRESHOLD", "RETRY", "State", "States", "alert",
            "engine_config", "worker"]
@@ -118,19 +118,13 @@ def engine_config(paths, env: Optional[dict] = None) -> guard.Config:
         review_state=paths.state_dir, scripts=_SCRIPTS_DIR)
 
 
-def _way_in(command: str, page: bool) -> str:
-    """The first line of the body, often the only one Windows shows. Without a
-    page it must not look as if a click would open something."""
-    return ("See it: " if page else "Terminal: ") + command
-
-
 def alert(state: State, page: bool = True) -> tuple:
     """``(title, body)`` of the notification. It names the Project and the
     count only: the lines and strategy names are the agent's text. All of it
     has to fit what Windows shows (:mod:`review.platform`)."""
     what = "the rebase yet" if state.op == "rebase" else state.op
     return (f"DANGER: do NOT continue {what}",
-            _way_in(f"boxa review show {approval.short(state.id)}", page)
+            way_in("boxa review show", page)
             + f"\nProject {cut(os.path.basename(state.key))}: {state.programs} program(s) would run "
             f"on this machine. Git guard: {'' if guardhost.guarded() else 'not '}installed.")
 
@@ -139,7 +133,7 @@ def _summary(group: list, page: bool) -> tuple:
     """The same for several states at once. The title takes two lines."""
     names = ", ".join(sorted({os.path.basename(s.key) for s in group}))
     return ("DANGER: do NOT continue a rebase or cherry-pick yet",
-            _way_in("boxa review list", page)
+            way_in("boxa review list", page)
             + f"\n{len(group)} states would run programs in {cut(names, 34)}.")
 
 

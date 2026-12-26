@@ -1,0 +1,4 @@
+# What ran on the host before must not change the image: the Dockerfile copies
+# whole directories with Python code.
+**/__pycache__
+**/*.pyc

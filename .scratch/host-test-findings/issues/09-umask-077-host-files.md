@@ -1,6 +1,6 @@
 # 09 — A narrow umask breaks no file that others read, and no narrow file gets wide
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -30,8 +30,8 @@ them being narrow. First prove what is there, then change it.
   Not repaired, with the reason in Comments: `docker.list`, the mkcert certificate in the system store and `/etc/wsl.conf`.
 - [x] Under `umask 022` the results are the same as before.
   One wanted difference: a new `/etc/wsl.conf` is 644. It was 600 under every umask, see Comments.
-- [ ] Host run. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-  Open. Guide: the step for issue 09 there, still to be written.
+- [x] Host run. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-26 on `f5404d9`, see the comment.
 
 ## Blocked by
 
@@ -96,3 +96,5 @@ Umask of the caller: no script changes it. `umask 022` stands only in subshells 
 Tests: new `tests/test_system_files.py` (19; a host in a `golang:1.22` container with a stand-in for `sudo` that treats the umask like the real one), 2 more in `test_dockerfile_modes`, 1 more in `test_t3_web`. 27 mutations, each caught. All `tests/*.sh` without `integration-*` pass (41 files), review tests 536 run, no failure. `shellcheck` clean.
 
 **2026-12-25, Codex final review, second part** (`aac30ad..f5404d9`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 3. Round 2 had one finding [P2], a test of issue 09 wrote into the caller's `projects.json` when `XDG_CONFIG_HOME` is set; fixed in `cacab22`.
+
+**2026-12-26, host run:** step 6. `boxa doctor` found the DNS file with mode 600 and set it to 644 with the same content; `*.test` resolved as before. With `~/.gitconfig` at 600 the Container has `640 root:node` and Git works there. The Windows part of `dns-install.sh` was skipped, because `powershell.exe` was not in the `PATH` of the agent's shell; it writes none of the files of this issue. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

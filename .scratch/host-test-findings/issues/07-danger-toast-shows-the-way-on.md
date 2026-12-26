@@ -1,6 +1,6 @@
 # 07 — A DANGER notification shows what to do in the lines Windows displays
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -27,8 +27,8 @@ The most useful words have to come first, short enough to be seen.
 - [x] The summary for several states and the "Git waits for your decision" notification are checked for the same fault, and changed in the same way when they have it.
 - [x] One state is still one notification: replacing, withdrawing and the quiet replacement after a server restart behave as before.
 - [x] Texts in `docs/` that quote the notification match.
-- [ ] Host run on WSL2: the owner reads the command in the popup and says what the notification centre shows. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`, step 4b. The four lines are computed from the measured popup, no Windows showed the new text yet.
+- [x] Host run on WSL2: the owner reads the command in the popup and says what the notification centre shows. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-26 on `f5404d9`, see the comment. That the text is not enough for the owner is issue [15](15-danger-way-on.md).
 
 ## Blocked by
 
@@ -52,3 +52,5 @@ None — can start immediately.
 - Tests: 3 new, 1 extended, 5 adjusted to the new text. All review tests and `test_host_python.py`: 531 pass, 0 skipped. Each new test failed with the old text, without cutting the names, and with other mutations.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 5. The popup shows the title and the whole body, nothing cut. The notification centre shows the title and the command with its ID, not the line about the Project. The owner did not type the command: it cannot be copied, and typing the ID is a nuisance. With the server killed he saw that something bad had happened, but not what to do. Both are issue [15](15-danger-way-on.md). Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

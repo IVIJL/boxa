@@ -29,7 +29,8 @@ boxa review list                             list pending proposals, waiting Git
 boxa review open [ID]                        authorize a fresh browser session and open the
                                              list, a proposal, a waiting Git command or a rebase
                                              state
-boxa review show ID                          print a waiting Git command or a rebase state in full
+boxa review show [ID]                        print a waiting Git command or a rebase state in
+                                             full; without an ID the one that waits, or the list
 boxa review agree|reject|abort ID            decide a waiting Git command, after a `yes` on the
                                              terminal
 boxa review remove|abort|keep ID             the same for a rebase state
@@ -222,9 +223,12 @@ there, and opens the page of that state. The text also says whether plain
 
 Windows shows the title and four lines of a notification, its notification
 centre less. So these notifications are short and start with the terminal
-command: "See it: boxa review show ID" when a click opens the page, "Terminal:
-boxa review show ID" when it opens nothing. Three or more states at once give
-one notification that names `boxa review list`. Long Project names are cut.
+command: "Click, or run: boxa review show" when a click opens the page, "In a
+terminal: boxa review show" when it opens nothing. The command needs no ID,
+because a notification cannot be copied from: it shows the one thing that waits,
+or the list when there are more. A state you keep does not count. Three or more
+states at once give one notification that names `boxa review list`. Long Project
+names are cut.
 
 If no backend can deliver a notification, the server logs that and points to
 `boxa review list`.
@@ -253,8 +257,8 @@ next server announces.
 The limit: a server that is killed (`kill -9`, a crash, `wsl --shutdown`)
 removes nothing. Until the next server starts, a click on such a toast ends in
 the browser's connection error, and Windows removes the toast. That is why the
-first line of a DANGER notification has the command, "See it: boxa review show
-ID". Read it before you click; `boxa review list` has it too. The next server
+first line of a DANGER notification has the command, "Click, or run: boxa review
+show". Read it before you click; `boxa review list` has it too. The next server
 replaces the notifications of what is still there and removes those of rebase
 states and Git commands that ended. An address that can always answer
 would need a permanent service, and there is none.

@@ -3853,7 +3853,8 @@ reload_firewall_in_containers() {
 }
 
 # Thin wrapper around picker::one for boxa containers.
-# $1 = prompt text, $2 = optionally "with_all" to add "stop all" sentinel,
+# $1 = prompt text, $2 = optionally "with_all" to add the "stop all" sentinel
+# at the end, so that Enter alone never stops everything,
 # $3 = optional text above the choices.
 # Returns selected name on stdout, 1 on cancel/empty.
 pick_container() {
@@ -3867,7 +3868,7 @@ pick_container() {
     fi
 
     local args=(--prompt "$prompt")
-    [ "$with_all" = "with_all" ] && args+=(--first-option "* Stop all")
+    [ "$with_all" = "with_all" ] && args+=(--last-option "* Stop all")
     [ -n "$header" ] && args+=(--header "$header")
     printf '%s\n' "$running" | picker::one "${args[@]}"
 }
@@ -6574,6 +6575,7 @@ if [ "$MODE" = "remove" ]; then
         local requested="$1" purge_all_mappings="${2:-false}"
         local target mapping_name legacy_match=false path path_token selected
         local found=false running_name index path_choice
+        local agent_status agent_failed=false
         local -a paths=() path_tokens=() path_choices=()
         local -A resolved_names=()
 
@@ -6624,7 +6626,7 @@ if [ "$MODE" = "remove" ]; then
                 done
                 selected="$(printf '%s\n' "${path_choices[@]}" | picker::one \
                     --prompt "Purge Project path:" \
-                    --first-option "* Purge all paths")" || return 1
+                    --last-option "* Purge all paths")" || return 1
                 if [ "$selected" != "* Purge all paths" ]; then
                     for index in "${!path_choices[@]}"; do
                         if [ "${path_choices[$index]}" = "$selected" ]; then
@@ -6659,12 +6661,20 @@ if [ "$MODE" = "remove" ]; then
             for path in "${paths[@]}"; do
                 purge_project_path_config "$path" || return 1
                 [ "$_BOXA_REMOVE_CONFIG_FOUND" = false ] || found=true
+                agent_status=0
+                _boxa::ssh_remove_project_agent "$path" || agent_status=$?
+                case "$agent_status" in
+                    0) echo "  Removed ssh-agent: $path"; found=true ;;
+                    2) echo "  Note: no ssh-agent for $path." ;;
+                    *) agent_failed=true; found=true ;;
+                esac
             done
         fi
         if [ "$found" = false ]; then
             echo "nothing to remove for $requested" >&2
             return 1
         fi
+        [ "$agent_failed" = false ]
     }
 
     if [ -n "$PROJECT_FILTER" ]; then
@@ -6680,7 +6690,7 @@ if [ "$MODE" = "remove" ]; then
     fi
 
     selected=$(printf '%s\n' "$removal_targets" \
-        | picker::one --prompt "Remove project:" --first-option "* Remove all") || exit 1
+        | picker::one --prompt "Remove project:" --last-option "* Remove all") || exit 1
 
     if [ "$selected" = "* Remove all" ]; then
         while IFS= read -r proj; do

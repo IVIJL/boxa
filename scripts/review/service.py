@@ -22,7 +22,7 @@ from .apply import Conflict, activate, current_digest, recover
 from .classify import classify
 from .gitcheck import MemberError, check_member, member_mode, parse_member
 from .paths import Paths, check_locations
-from .platform import cut
+from .platform import cut, way_in
 from .policy import Policy, load_policy
 from .request import MAX_REQUEST_BYTES, OpRequest, RequestError, parse_any
 from .store import (APPLIED, PENDING, REJECTED, RETENTION_SECONDS, STALE, SUPERSEDED,
@@ -414,7 +414,7 @@ class ReviewService:
                    else "waits: Docker does not answer" if doc["down"]
                    else "waits: its state changed")
             # The command first: Windows cuts the end (review.platform).
-            body = (f"See it: boxa review show {approval.short(doc['id'])}\n"
+            body = (f"{way_in('boxa review show', True)}\n"
                     f"{what} in {cut(names)} {why}. Nothing runs yet.")
             if platform.notify("Git waits for your decision", body, f"{base_url}/auth/{secret}",
                                doc["id"], hint="") is False:

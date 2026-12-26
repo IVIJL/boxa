@@ -1,6 +1,6 @@
 # 08 — The pause test measures with a clock that cannot be set
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -21,8 +21,8 @@ has to measure with a clock nobody sets.
 - [x] It still fails when the Container is not paused, and when it is paused twice (shown by mutation).
 - [x] The other tests of `tests/test_review_*.py` and the production code in `scripts/review/` are searched for durations, deadlines and expiries measured with the wall clock. Each one is either changed to a monotonic clock or listed in Comments with the reason why it stays. The two minutes of a launch link and the wait of the guard are among them.
 - [x] A change in production code comes with a test that steps the clock through a stand-in, not the machine's clock.
-- [ ] Host run: the class `Pause` passes five times in a row on the host whose clock jumps. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-      Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`. The owner corrected the clock, so the run shows the real `docker pause` without jumps.
+- [x] Host run: the class `Pause` passes five times in a row on the host whose clock jumps. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-25 on `f5404d9`, without clock jumps (the owner had corrected the clock), see the comment.
 
 ## Blocked by
 
@@ -59,3 +59,5 @@ Stays on the wall clock:
 Tests: 4 new (three in `SteppedClock`, one in `Ends`), 2 changed. Each fails by mutation: the link, its cleanup, the session and the guard's limit back on the wall clock, `expires` left out, the Container not paused, paused twice. All review tests and `test_host_python.py`: 534 of 535 pass, 0 skipped; the class `Pause` alone then 5 times 20 of 20. The one failure is not about the clock: `test_nothing_the_agent_writes_after_the_pause_reaches_git` saw `pause` twice. Likely cause, not proven: the `docker` stand-in ends with an error when a process is gone between its listing and the signal, and the guard pauses again. Not changed here.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 1. The class `Pause` passed 5 times, 20 tests each, 0 skipped, with the real `docker pause`. The proof against a stepped clock stays with the tests in the Container. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

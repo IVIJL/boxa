@@ -94,6 +94,16 @@ class Platform:
         empty list. A backend that cannot does nothing."""
 
 
+_CLICK, _TERMINAL = "Click, or run: ", "In a terminal: "
+
+
+def way_in(command: str, page: bool) -> str:
+    """The first line of a short notification, often the only one Windows
+    shows. Without a page it must not look as if a click would open something.
+    The command has no id: nobody can copy it from a notification."""
+    return (_CLICK if page else _TERMINAL) + command
+
+
 def _tag(proposal_id: Optional[str]) -> str:
     """Windows before 1703 takes 16 characters."""
     return (proposal_id or "summary")[:16]
@@ -248,6 +258,8 @@ class RealPlatform(Platform):
             if shutil.which("osascript"):
                 script = ("on run argv\ndisplay notification (item 2 of argv) with title "
                           "(item 1 of argv)\nend run")
+                if body.startswith(_CLICK):  # it cannot be clicked here
+                    body = _TERMINAL + body[len(_CLICK):]
                 return _detach(["osascript", "-e", script, title,
                                 f"{body} — {hint}" if hint else body])
             return False

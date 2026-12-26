@@ -388,6 +388,26 @@ class HostCommands(unittest.TestCase):
 
 
 
+class NoClickOnMacOS(unittest.TestCase):
+    def test_osascript_does_not_offer_a_click(self):
+        """Only terminal-notifier can be clicked there."""
+        sent = []
+        body = review_platform.way_in("boxa review show", True) + "\nProject app"
+        for tool, words in (("osascript", "In a terminal: boxa review show\nProject app"),
+                            ("terminal-notifier", body)):
+            with self.subTest(tool), \
+                    mock.patch.object(review_platform.sys, "platform", "darwin"), \
+                    mock.patch.object(review_platform, "_is_wsl", return_value=False), \
+                    mock.patch.object(review_platform.shutil, "which",
+                                      side_effect=lambda name: name == tool), \
+                    mock.patch.object(review_platform, "_detach",
+                                      side_effect=lambda argv: sent.append(argv) or True):
+                self.assertTrue(review_platform.RealPlatform(["open"]).notify(
+                    "t", body, "http://127.0.0.1:1/r/" + "0" * 16 + "/", "a" * 32, hint=""))
+                self.assertEqual(sent[-1][0], tool)
+                self.assertIn(words, sent[-1])
+
+
 class BackendMissing(unittest.TestCase):
     """Host test 03, finding 2: a service PATH without Windows tools."""
 

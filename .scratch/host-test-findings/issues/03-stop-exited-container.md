@@ -1,6 +1,6 @@
 # 03 — `boxa stop` reports no error for a Container that already ended
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -21,8 +21,8 @@ nothing to clean up there. An error from a running Container must stay an error.
 - [x] A running Container whose inner Docker does not answer still gives today's error and exit code.
 - [x] A Container that ends between the check and the cleanup is treated like one that had ended. A paused Container and one that is restarting: what happens is decided, tested and written down.
 - [x] The steps on the host side that do not need the running Container (Agent-browser session, a live Allow-for window) still happen for an exited one, as far as they do today.
-- [ ] Host run with a real Container after `docker stop`. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`. It should include `docker pause`, which this Container cannot do.
+- [x] Host run with a real Container after `docker stop`. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-26 on `f5404d9`, see the comment.
 
 ## Blocked by
 
@@ -44,3 +44,5 @@ Issue [02](02-stop-unknown-name.md): the same part of `docker-run.sh` and the sa
 - `shellcheck docker-run.sh` still reports only SC2034 for `HOST_PYTHON`, as before this change.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 3. After `docker stop` the Container is removed without an error line, exit 0. After `docker pause` both error lines and exit 1, and the Container is gone, as decided. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

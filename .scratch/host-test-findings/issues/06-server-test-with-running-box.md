@@ -1,6 +1,6 @@
 # 06 — The review tests do not see the machine's own Containers
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -21,8 +21,8 @@ use, that is always the case on the host.
 - [x] The tests also do not pause, stop or change such a foreign Container.
 - [x] The label and the query of the real server stay as they are. No switch for tests in production code that a user or a Container could set by accident.
 - [x] The test still proves that the server stays because of the waiting command and ends after it (shown by mutation).
-- [ ] Host run while a protected box runs.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+- [x] Host run while a protected box runs.
+  Passed 2026-12-25 on `f5404d9`, see the comment.
 
 ## Blocked by
 
@@ -43,3 +43,5 @@ None — can start immediately.
 - Not changed: `test_missing_or_foreign_csrf_refused` in `tests/test_review_session.py` stays a known flake (about 1 run in 16), outside this batch.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 1. `test_review_approval` 72 and `test_review_lifecycle` 20 pass, 0 skipped, next to a foreign Container with the label. It was `Up` at every check, never paused. `docker events` showed nothing for it, but that the listener worked was not checked. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

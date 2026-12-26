@@ -894,6 +894,12 @@ class WhatWindowsShows(Base):
         self.assertLessEqual(len(body), self.LINES, body)
         self.assertTrue(body[0].endswith(command), body)
 
+    def assert_way_in(self, note, page):
+        """The owner did not take a bare command for one, and could not copy
+        its id (issue host-test-findings 15)."""
+        self.assertTrue(note["body"].startswith("Click, or run: boxa " if page else
+                                                "In a terminal: boxa "), note["body"])
+
     def sent(self, states, page):
         """What the server, or the launcher without one, sends for ``states``."""
         desktop, server = rs.Recorder(), self.fx.server
@@ -918,11 +924,11 @@ class WhatWindowsShows(Base):
                     state = self.state(key, op, programs)
                     note = self.sent([state], page)
                     self.assertEqual(note["title"], title)
-                    self.assert_fits(note, "boxa review show " + state.id[:8])
+                    self.assert_fits(note, "boxa review show")
                     self.assertIn(os.path.basename(key)[:17], note["body"])
                     self.assertIn(f"{programs} program(s)", note["body"])
                     self.assertNotIn("AGENT", json.dumps(note))
-                    self.assertEqual(note["body"].startswith("Terminal: "), not page)
+                    self.assert_way_in(note, page)
 
     def test_several_states(self):
         for keys in (["/p/app"] * 3, [self.LONG + str(i) for i in range(12)],
@@ -933,9 +939,9 @@ class WhatWindowsShows(Base):
                                       for i, k in enumerate(keys)], page)
                     self.assertIn("NOT continue a rebase or cherry-pick", note["title"])
                     self.assert_fits(note, "boxa review list")
+                    self.assert_way_in(note, page)
                     self.assertIn(f"{len(keys)} states", note["body"])
                     self.assertNotIn("AGENT", json.dumps(note))
-                    self.assertEqual(note["body"].startswith("Terminal: "), not page)
 
     def test_a_waiting_git_command(self):
         server = self.fx.server
@@ -954,7 +960,8 @@ class WhatWindowsShows(Base):
                         finally:
                             request.close()
                         note, = desktop.notifications
-                        self.assert_fits(note, "boxa review show " + note["proposal"][:8])
+                        self.assert_fits(note, "boxa review show")
+                        self.assert_way_in(note, True)
                         self.assertNotIn("AGENT", json.dumps(note))
 
 
@@ -975,7 +982,7 @@ class Announce(Base):
         note, server, state = self.desktop.notifications[0], self.fx.server, self.one()
         self.assertTrue(note["danger"])
         self.assertIn("DANGER", note["title"])
-        self.assertIn("boxa review show " + state.id[:8], note["body"].split("\n")[0])
+        self.assertEqual("Click, or run: boxa review show", note["body"].split("\n")[0])
         self.assertNotIn("touch", json.dumps(note))
         person, path = rs.Browser(server), note["url"][len(server.base_url):]
         status, headers, _ = person.get(path)
@@ -1028,7 +1035,7 @@ class Announce(Base):
         self.launcher(self.desktop)
         self.assertEqual(self.desktop.notifications, [])
         self.assertEqual(self.desktop.warnings[0]["body"].split("\n")[0],
-                         "Terminal: boxa review show " + self.one().id[:8])
+                         "In a terminal: boxa review show")
         # The server that starts later puts its link in the same notification.
         self.fx.server_lock = os.open(os.devnull, os.O_RDONLY)
         self.fx.server = rs.start_server(self.svc)
@@ -1330,6 +1337,44 @@ class TerminalOnly(Base):
             self.assertIn(text, out)
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\u202e", out)
+
+    def findings(self):
+        return [f["message"] for f in self.one().findings]
+
+    def test_show_without_an_id(self):
+        shown = self.review("show")
+        self.assertEqual((shown.returncode, shown.stdout),
+                         (0, self.review("show", self.id).stdout), shown.stderr)
+        self.assertIn(f"boxa review remove {self.id}", shown.stdout)
+        for action in danger.ACTIONS:  # nothing is decided without naming it
+            self.assertEqual(self.review(action).returncode, 2)
+        with self.subTest("two"):
+            head = os.path.join(self.fx.gitdir, "sequencer")
+            os.mkdir(head)
+            with open(os.path.join(head, "opts"), "w") as fh:
+                fh.write("[options]\n\tstrategy = evil\n")
+            with open(os.path.join(head, "todo"), "w") as fh:
+                fh.write("pick " + self.fx.out("rev-parse", "HEAD") + "\n")
+            self.assertEqual(len(self.svc.states.found()[0]), 2)
+            self.assertEqual(self.review("show").stdout, self.review("list").stdout)
+            shutil.rmtree(head)
+        with self.subTest("a command that does not show this state"):
+            for other in ({"projects": ["/p/other"], "findings": self.findings()},
+                          {"projects": [self.fx.project], "findings": self.findings()[1:]}):
+                with mock.patch.object(cli.approval, "waiting", return_value=[other]), \
+                        mock.patch.object(cli, "cmd_list", return_value=7):
+                    self.assertEqual(cli.main(["show"], env={"HOME": self.fx.home}), 7)
+        with self.subTest("kept"):
+            self.answer("keep", "yes\n").finish()
+            out = self.review("show").stdout
+            self.assertIn("no new rebase or cherry-pick state waits", out)
+            self.assertIn("  kept\n", out)
+        with self.subTest("a Project that cannot be read"), \
+                mock.patch.object(danger, "states_of", side_effect=OSError), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["show"], env={"HOME": self.fx.home}), 0)
+            self.assertIn("cannot be read", err.getvalue())
 
     def test_remove(self):
         term = self.answer("remove", "no\n")

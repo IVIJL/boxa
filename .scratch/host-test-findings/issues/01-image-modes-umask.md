@@ -1,6 +1,6 @@
 # 01 — Build a usable image also with umask 077
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -21,8 +21,8 @@ Python code. The image has to be the same whatever the umask of the checkout was
 - [x] A test finds a `COPY` whose mode depends on the checkout, so a new one cannot bring the fault back. It runs without a `docker build`.
 - [x] The image of a normal checkout (`umask 022`) has the same modes as before, or the difference is listed with the reason.
 - [x] It is checked whether `install.sh` and `boxa update` under `umask 077` leave a checkout from which something else fails on the host (a file another user has to read, for example `boxa-agent`). A fault found there is written down in Comments; fix it here only when it is the same small change.
-- [ ] Host run: an image built from a checkout with `600`/`700` works for uid 1000. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-  Open. Guide: step 2 there.
+- [x] Host run: an image built from a checkout with `600`/`700` works for uid 1000. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-26 on `f5404d9`, see the comment.
 
 ## Blocked by
 
@@ -48,3 +48,5 @@ None — can start immediately.
 - Tests: `test_dockerfile_modes`, `test_codex_awake`, `test_mcp_broker_entrypoint`, `test_mcp_broker_namespace` 63 OK; `test_provisioning.sh` 74 passed; review tests 535 run, one failure in `test_missing_or_foreign_csrf_refused`, which replaces the last character of a random token with `0` and fails when it already is `0` (1 in 16). Not touched here; alone 3 times OK.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 2. The image from a `600`/`700` checkout runs `boxa-review` and `boxa-job` and has no path that uid 1000 cannot read. Its modes are those of the image from a normal checkout (161 rows). The normal image had 33 rows more, all `__pycache__` from the tests run in that checkout before: issue [16](16-dockerignore-pycache.md). Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

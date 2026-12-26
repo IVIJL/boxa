@@ -1,6 +1,6 @@
 # 05 — The broker's fallback tests do not depend on the host's mount
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -22,8 +22,8 @@ failed. What the tests expect is wrong there, not the broker's script.
 - [x] They still fail when the protection step or the verification is taken out of the script (shown by mutation).
 - [x] The behaviour of 2.39.3 is reproduced in the Container, with that version or with a stand-in that leaves the bind behind, so that the difference is tested here and not only on the host.
 - [x] Production code changes only if the reproduction shows a write that gets through. In that case stop and report it to the owner first.
-- [ ] Host run: `tests.test_review_broker` passes with the host's util-linux. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`, step 1.
+- [x] Host run: `tests.test_review_broker` passes with the host's util-linux. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+  Passed 2026-12-25 on `f5404d9` with util-linux 2.39.3, see the comment.
 
 ## Blocked by
 
@@ -45,3 +45,5 @@ None — can start immediately.
 - Mutations, each in a copy: protection step out, and protection step skipped only in the fallback (both tests fail); store bind made writable (both fail); verification out, and no exit on failure (the second test fails; the first starts from an intact view, so only the second can show these).
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 1. `test_review_broker` 7 pass, 0 skipped. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

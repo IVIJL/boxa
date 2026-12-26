@@ -255,7 +255,7 @@ class RebaseWarningAtStart(Base):
         self.assertEqual(len(rec.warnings), 1)
         title, body = rec.warnings[0]["title"], rec.warnings[0]["body"]
         self.assertEqual(title, "DANGER: do NOT continue the rebase yet")
-        self.assertTrue(body.startswith("Terminal: boxa review show "), body)
+        self.assertTrue(body.startswith("In a terminal: boxa review show\n"), body)
         self.assertNotIn("AGENT-TEXT", title + body)
         self.assertIn("DANGER", err.getvalue())
 

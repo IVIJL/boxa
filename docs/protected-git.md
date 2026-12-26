@@ -423,7 +423,7 @@ the report is made hard to miss:
   and sends one notification titled "DANGER: do NOT continue the rebase
   yet" (or "DANGER: do NOT continue cherry-pick") when such lines or
   strategies appear or change. Its first line is the terminal command
-  `boxa review show ID`, then it names the Project and the count and
+  `boxa review show`, then it names the Project and the count and
   says whether the Git guard is installed. It never shows the lines or names,
   because the agent writes them. It has a red warning icon (Windows toast;
   `notify-send -u critical` on Linux). A click opens
@@ -470,7 +470,8 @@ strategy with its file, what Abort would lose, and the commits already made.
 
 ```
 boxa review list             has a line for every such state
-boxa review show 1a2b3c4d    everything the page shows
+boxa review show 1a2b3c4d    everything the page shows; without the ID the one
+                             thing that waits, or the list
 boxa review remove 1a2b3c4d  shows it, asks for `yes`, then acts
 boxa review abort 1a2b3c4d
 boxa review keep 1a2b3c4d
@@ -637,7 +638,8 @@ in one of two complete ways:
 
   ```
   boxa review list             proposals and waiting Git commands
-  boxa review show 1a2b3c4d    everything the page shows
+  boxa review show 1a2b3c4d    everything the page shows; without the ID the one
+                               thing that waits, or the list
   boxa review agree 1a2b3c4d   shows it, asks for `yes`, then Git goes on
   boxa review reject 1a2b3c4d
   boxa review abort 1a2b3c4d

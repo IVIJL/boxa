@@ -1,6 +1,6 @@
 # 04 — The MCP relay works with /dev/null and a file as stdin
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -22,8 +22,8 @@ the relay should send it and then the end of input, as with a closed pipe.
 - [x] A closed stdin (`<&-`) does not end in a traceback; what happens is tested.
 - [x] Each new test runs the real relay process with the real kind of stdin and fails without the fix.
   Exception: the pipe, pty and socket session tests also pass on the old relay, because they hold behaviour that must not change. They fail when those inputs are treated like a file.
-- [ ] Host run with `docker exec` without `-i`.
-  Open. Guide: `.scratch/tmp/handoffs/host-test-findings.md`.
+- [x] Host run with `docker exec` without `-i`.
+  Passed 2026-12-26 on `f5404d9`, see the comment.
 
 ## Blocked by
 
@@ -42,3 +42,5 @@ None — can start immediately.
 - Also run with `docker exec` without `-i` in a disposable Container (`golang:1.22`, code copied in, broker as the same user): the output and exit 7 arrive; the old relay gives `PermissionError` and exit 1. The host run with the real image and catalog is still open.
 
 **2026-12-25, Codex final review of the batch** (`b655457..9bdeeb8`, `gpt-6.1-sol`, effort high, thread `01a2ad97-521a-7e50-8cd6-3c27d1c4ba00`): clean in round 1.
+
+**2026-12-26, host run:** step 4. With `/dev/null`, a file and a closed stdin the server's whole output and exit 7 arrive, no traceback. Record: `.scratch/tmp/handoffs/host-test-findings-result.md`.

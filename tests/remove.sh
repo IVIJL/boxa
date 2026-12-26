@@ -472,6 +472,92 @@ assert_eq "ambiguous selection keeps the unselected registry path" \
 assert_contains "ambiguous selection keeps the unselected forge section" \
     '[/work/ambiguous-a]' "$(cat "$TEST_CONFIG/forge.conf")"
 
+# The Project's own ssh-agent ends with it; the agent of another Project stays.
+agent_lib() {
+    HOME="$TEST_HOME" bash -c '
+        source "$1/lib/ssh.sh"
+        "${@:2}"
+        rc=$?
+        [ "$2" != _boxa::ssh_ensure_project_agent ] || printf "%s\n" "$SSH_AGENT_PID"
+        exit "$rc"
+    ' _ "$TEST_BOXA_DIR" "$@"
+}
+agent_alive() { kill -0 "$1" 2>/dev/null && echo alive || echo gone; }
+agent_projects() {
+    write_projects '{"/work/agent-a":{"name":"agent-a","lastSeen":"a"},"/work/agent-b":{"name":"agent-b","lastSeen":"b"}}'
+}
+agent_pids=()
+trap 'kill "${agent_pids[@]}" 2>/dev/null; rm -rf "$_TMPROOT"' EXIT
+unset BOXA_SSH_AGENTS_DIR BOXA_AGENT_SOCKET_DIR BOXA_AGENT_SOCKET BOXA_AGENT_SSH_ENV
+
+for how in agent-a /work/agent-a; do
+    reset_stores
+    agent_projects
+    pid_a="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-a)"
+    pid_b="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-b)"
+    agent_pids+=("$pid_a" "$pid_b")
+    dir_a="$(agent_lib _boxa::ssh_project_agent_dir /work/agent-a)"
+    dir_b="$(agent_lib _boxa::ssh_project_agent_dir /work/agent-b)"
+    assert_eq "both ssh-agents run before the removal" "alive alive" \
+        "$(agent_alive "$pid_a") $(agent_alive "$pid_b")"
+    agent_output="$(run_boxa remove "$how" 2>&1)"
+    assert_eq "$how: removal with an ssh-agent succeeds" 0 "$?"
+    assert_contains "$how: removal names the ssh-agent" \
+        "Removed ssh-agent: /work/agent-a" "$agent_output"
+    assert_eq "$how: only the ssh-agent of the removed Project ends" "gone alive" \
+        "$(agent_alive "$pid_a") $(agent_alive "$pid_b")"
+    assert_eq "$how: only its directory is deleted" "missing present" \
+        "$([ -e "$dir_a" ] && echo present || echo missing) $([ -e "$dir_b" ] && echo present || echo missing)"
+    kill "$pid_b"
+done
+
+# Remove all ends every agent.
+reset_stores
+agent_projects
+pid_a="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-a)"
+pid_b="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-b)"
+agent_pids+=("$pid_a" "$pid_b")
+agent_output="$(BOXA_PICKER_TEST_CHOICE=a run_boxa remove 2>&1)"
+assert_eq "Remove all succeeds with ssh-agents" 0 "$?"
+assert_contains "Remove all is the last entry of the picker" \
+    $'  2) agent-b\n  a) * Remove all\n  q) Cancel' "$agent_output"
+assert_eq "Remove all ends every ssh-agent" "gone gone" \
+    "$(agent_alive "$pid_a") $(agent_alive "$pid_b")"
+assert_eq "Remove all leaves no ssh-agent directory" "" \
+    "$(ls "$TEST_CONFIG/ssh-agents")"
+
+# An agent that has ended leaves its socket and directory behind.
+reset_stores
+agent_projects
+pid_a="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-a)"
+dir_a="$(agent_lib _boxa::ssh_project_agent_dir /work/agent-a)"
+kill -KILL "$pid_a"
+agent_output="$(run_boxa remove agent-a 2>&1)"
+assert_eq "the rest of an ended ssh-agent is removed without an error" "0 missing" \
+    "$? $([ -e "$dir_a" ] && echo present || echo missing)"
+agent_output="$(run_boxa remove agent-b 2>&1)"
+assert_eq "a Project without an ssh-agent is no error" 0 "$?"
+assert_contains "a missing ssh-agent is a note" \
+    "Note: no ssh-agent for /work/agent-b." "$agent_output"
+
+# An agent Boxa cannot stop, or one that is not this Project's, is kept.
+for fault in agent.env project-path; do
+    reset_stores
+    agent_projects
+    pid_a="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-a)"
+    agent_pids+=("$pid_a")
+    dir_a="$(agent_lib _boxa::ssh_project_agent_dir /work/agent-a)"
+    echo /work/another > "$dir_a/$fault"
+    agent_output="$(run_boxa remove agent-a 2>&1)"
+    assert_eq "damaged $fault: the removal fails" 1 "$?"
+    assert_contains "damaged $fault: the reason is given" "ERROR: " "$agent_output"
+    assert_eq "damaged $fault: agent and directory stay" "alive present" \
+        "$(agent_alive "$pid_a") $([ -e "$dir_a" ] && echo present || echo missing)"
+    assert_eq "damaged $fault: the rest of the Project is removed" agent-b \
+        "$(jq -r '.projects[].name' "$TEST_CONFIG/projects.json")"
+    kill "$pid_a"
+done
+
 # Only a target absent from every store fails.
 reset_stores
 missing_output="$(run_boxa remove nowhere 2>&1)"

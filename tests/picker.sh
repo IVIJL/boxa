@@ -146,6 +146,40 @@ gamma" "$(run_e2e 1,3 picker::many --prompt "P:")"
 assert_eq "e2e many+first: mixed a,2" "* All
 beta" "$(run_e2e a,2 picker::many --prompt "P:" --first-option "* All")"
 
+# --- last-option: printed at the end, letters go on after first-options -----
+
+assert_eq "e2e one+last: 'a'" "* All" \
+    "$(run_e2e a picker::one --prompt "P:" --last-option "* All")"
+assert_eq "e2e one+last: numbers are the real items" "alpha" \
+    "$(run_e2e 1 picker::one --prompt "P:" --last-option "* All")"
+assert_eq "e2e one+first+last: 'b' is the last-option" "* All" \
+    "$(run_e2e b picker::one --prompt "P:" --last-option "* All" --first-option "* New")"
+assert_eq "e2e many+last: mixed a,2" "* All
+beta" "$(run_e2e a,2 picker::many --prompt "P:" --last-option "* All")"
+assert_eq "e2e one+first+last: order on the screen" "  a) * New
+  1) alpha
+  2) beta
+  b) * All
+  q) Cancel" "$(printf '%s\n' alpha beta \
+    | BOXA_PICKER_TEST_CHOICE=1 picker::one --prompt "P:" --first-option "* New" \
+        --last-option "* All" 2>&1 >/dev/null | grep '^  ')"
+
+last_option_rows="$(
+    # shellcheck disable=SC2317 # Called by picker::one.
+    fzf() {
+        [[ "$*" != *--version* ]] || return 0
+        printf 'cycle, unsorted, not reversed:%s\n' \
+            "$([[ " $* " = *" --cycle "* && " $* " = *" --no-sort --no-tac "* ]] && echo yes)" >&2
+        cat >&2
+        return 130
+    }
+    printf '%s\n' alpha beta \
+        | BOXA_PICKER_FZF=1 picker::one --prompt "P:" --first-option "* New" \
+            --last-option "* All" 2>&1
+)"
+assert_eq "fzf one+first+last: order, also while typing, and up goes to the last" \
+    $'cycle, unsorted, not reversed:yes\n* New\nalpha\nbeta\n* All' "$last_option_rows"
+
 wizard_projects_out="$(
     BOXA_PICKER_FZF=0 BOXA_PICKER_TEST_CHOICE=a,1 \
         bash -c '
@@ -319,7 +353,7 @@ fzf() {
     printf '\nalpha\nbeta\n'
 }
 fzf_stderr_file="$(mktemp "${TMPDIR:-/tmp}/boxa-picker-fzf.XXXXXX")"
-fzf_stdout="$(_picker::fzf many "P:" "Choose items" 0 alpha beta \
+fzf_stdout="$(_picker::fzf many "P:" "Choose items" 0 0 alpha beta \
     2>"$fzf_stderr_file")"
 fzf_stderr="$(<"$fzf_stderr_file")"
 rm -f "$fzf_stderr_file"
@@ -346,7 +380,7 @@ fzf() {
     printf 'FZF_ARGS:%s\n' "$*" >&2
     printf '\nalpha\n'
 }
-legacy_fzf_stderr="$(_picker::fzf one "P:" "" 0 alpha beta 2>&1 1>/dev/null)"
+legacy_fzf_stderr="$(_picker::fzf one "P:" "" 0 0 alpha beta 2>&1 1>/dev/null)"
 unset -f fzf
 if [[ "$legacy_fzf_stderr" = *"FZF_ARGS:"*"--height=40%"* \
     && "$legacy_fzf_stderr" != *"--height=~40%"* \
@@ -373,7 +407,7 @@ fzf() {
     return 1
 }
 aq_stderr_file="$(mktemp "${TMPDIR:-/tmp}/boxa-picker-aq.XXXXXX")"
-aq_stdout="$(_picker::fzf one "Token source:" "" 1 alpha beta 2>"$aq_stderr_file")"
+aq_stdout="$(_picker::fzf one "Token source:" "" 1 0 alpha beta 2>"$aq_stderr_file")"
 aq_status=$?
 aq_stderr="$(<"$aq_stderr_file")"
 rm -f "$aq_stderr_file"
@@ -387,7 +421,7 @@ else
     fail_count=$((fail_count + 1))
 fi
 assert_fail "fzf accept-query off: no-match query still cancels" \
-    _picker::fzf one "P:" "" 0 alpha beta
+    _picker::fzf one "P:" "" 0 0 alpha beta
 
 # Esc (exit 130) cancels even with accept-query on.
 # shellcheck disable=SC2317
@@ -399,7 +433,7 @@ fzf() {
     return 130
 }
 assert_fail "fzf accept-query: Esc cancels despite typed query" \
-    _picker::fzf one "P:" "" 1 alpha beta
+    _picker::fzf one "P:" "" 1 0 alpha beta
 unset -f fzf
 
 # Fallback: the same guarantee without fzf.
