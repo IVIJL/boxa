@@ -67,7 +67,7 @@ privileges, capabilities or host changes are added.
       `0 U 1`, `1 1 U-1`, `U U+1 65536-U` for the actual launching uid U.
 - [x] `docker run --rm -v <project>/tmpdir:/x alpine sh -c 'touch /x/f && chown 70:70 /x/f'`
       inside the Container yields host owner `70:70`; `999:999` likewise.
-- [ ] `postgres:16-alpine` started inside the Container on a bind-mounted
+- [x] `postgres:16-alpine` started inside the Container on a bind-mounted
       pgdata produces `70:70` files; the same pgdata then starts under the
       host engine, and starts again inside the Container, with data intact
       (the 2026-09-14 experiment sequence in `../NOTES.md`).
@@ -136,3 +136,9 @@ None — can start immediately.
   `wait_for_boxa_ready`), unrepresentable-owner check folded into the same
   pass. Forced re-migration of the 1.97M-entry volume: 10 s; Container start
   with migration 20 s, without 7.8 s (same as before the feature).
+- 2026-12-26 postgres round trip, the last open criterion: passed on one
+  bind-mounted pgdata, `postgres:16-alpine`, inner engine 29.10.2 and WSL host
+  engine 29.10.1. Inner (initdb, 1 row) -> host (2 rows) -> inner (3 rows), each
+  with a `docker restart` in between. No restart of its own, every entry owned
+  by uid 70 in all three stages, folder `70:1000` outside the container (the
+  entrypoint changes only the uid), no `chown` by hand. Disposable data, removed.
