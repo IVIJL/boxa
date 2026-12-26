@@ -25,8 +25,9 @@ one (31 characters each, the limit is 36).
 - [x] The text fits the limit of issue [07](07-danger-toast-shows-the-way-on.md).
 - [x] `docs/review.md` and `docs/protected-git.md` match.
 - [x] After the server was killed, the notification is replaced without a new alert by one without a link that names the terminal command. A click while the server runs stays as it is. (Added 2026-12-26, owner's decision.)
+- [ ] After the server was killed, the replacement pops up on the screen. An orderly end stays quiet. (Added 2026-12-26, owner's decision; replaces "without a new alert" above.)
 - [ ] Host run on WSL2: with the server killed, the owner says from the notification alone what to do, and it works.
-  Failed 2026-12-26 on `5dcdcb9`, see the comment. Open again. Guide: `.scratch/tmp/handoffs/host-test-findings-3.md`.
+  Failed 2026-12-26 on `5dcdcb9`, see the comment. On `b9dabad` the command was understood, but the popup had gone from the screen. Repeat with the popup: `.scratch/tmp/handoffs/host-test-findings-4.md`.
 
 ## Blocked by
 
@@ -72,3 +73,16 @@ None — can start immediately.
 - Fixed: the whole takeover has one deadline of 40 s, so a new server does not give up waiting for the lock.
 - Fixed: a new server that got the lock before the watcher did not wait for the old sender.
 - Defended: when server and watcher are both killed during a send, and a new server is started and ended within the same seconds, the old link can come back. It needs four events within the seconds of one send and costs one stale notification; waiting there would hold Ctrl-C for up to 30 s.
+
+**2026-12-26, host run on `b9dabad`** (`.scratch/tmp/handoffs/host-test-findings-3-result.md`): the watcher works as built. Within 0.9 s of `kill -9` the notification was replaced and the process had ended; the return of the server, the click and the orderly end passed too.
+
+- The owner clicked the replacement first, nothing happened and Windows removed it. They would then have opened a terminal and typed the command. They did not say that they ran it; the agent did, with the server dead, and it showed the state.
+- The owner on the window that went away: "if I were not at the computer I would not even know that there is one".
+- **Owner's decision:** the replacement after a crash pops up on the screen. Proposed with it and not objected to: the orderly end stays quiet. Known cost: a warning already dismissed pops up once more after a crash.
+- Not a fault of Boxa: WSL could not start Windows programs for some minutes (`UtilAcceptVsock ... accept4 failed 110`, kernel `page allocation failure: order:7`). No notification can be sent or replaced meanwhile.
+
+**2026-12-26, implementation of the popup:** the watcher sends the replacement as an alert where a quiet one would take the popup off the screen, so only on WSL2 (`quiet_hides` in `scripts/review/platform.py`). This holds for a rebase state and for a Git command that waits. On Linux and macOS a quiet call takes nothing off the screen, so nothing changes there.
+
+- Unchanged: the next server replaces quietly, which takes the popup off the screen again.
+- Tests: one new and two extended; three failures with the watcher from before. `test_review_watch`, `_danger`, `_notify`, `_lifecycle`, `_approval`: 196, OK. No Windows has shown the popup yet.
+- Codex review (uncommitted diff on `b9dabad`, `gpt-6.1-sol`, effort high, thread `01a2b22a-9e80-7bf2-ac3e-8a031ad14ffc`): clean in round 1.

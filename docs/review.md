@@ -257,7 +257,10 @@ next server announces.
 
 A server that is killed (`kill -9`, a crash, the end of its terminal) cannot do
 that itself. A small process that it starts next to it (`scripts/review/watch.py`)
-waits for its end and then does the same in its place. While holding the server's
+waits for its end and then does the same in its place, with one difference: on
+WSL2 the notification without a click pops up again. The replacement takes the
+old one off the screen, and somebody who was away would not learn of it. So one
+that you had already dismissed also comes back once. While holding the server's
 lock it first takes `sender.lock`, waiting up to 30 seconds for any PowerShell
 sender left behind. The next server takes that lock too, even if both the old
 server and watcher were killed; this wait does not delay readiness. Both pass

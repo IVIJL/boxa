@@ -235,6 +235,7 @@ class RealPlatformArgv(unittest.TestCase):
         self.assertRegex(last("script"), r"\$toast\.Tag = \$env:BOXA_TOAST_TAG\n"
                                          r"\$toast\.Group = \$env:BOXA_TOAST_GROUP\n"
                                          r"if \(\$env:BOXA_TOAST_QUIET\) .*SuppressPopup")
+        self.assertTrue(plat.quiet_hides)
         self.assertTrue(plat.warn("T", "B", uid, quiet=True))
         self.assertIn("BOXA_TOAST_TAG=0123456789abcdef\n", last("env"))
         self.assertIn("BOXA_TOAST_QUIET=1\n", last("env"))
@@ -255,6 +256,7 @@ class RealPlatformArgv(unittest.TestCase):
         os.environ["DISPLAY"] = ":99"
         plat = review_platform.RealPlatform([opener, "open"])
         url = "http://127.0.0.1:5/r/0123456789abcdef/auth/" + "a" * 43
+        self.assertFalse(plat.quiet_hides)
         self.assertTrue(plat.notify("T", "B", url, "c" * 32, danger=True, quiet=True))
         threading.Event().wait(0.3)
         self.assertEqual(os.listdir(self.rec), [], "the old one still works")

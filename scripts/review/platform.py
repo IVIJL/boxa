@@ -29,7 +29,8 @@ review server runs that could show a page.
 must not outlive it. On WSL2 every toast has the id of what it announces as its
 tag: a new one with that tag takes the place of the old one, also silently
 (``quiet``), and :meth:`Platform.clear` removes it. For a server that was
-killed :mod:`review.watch` does that. On Linux nothing
+killed :mod:`review.watch` does that, but not silently, because both take the
+popup off the screen (``quiet_hides``). On Linux nothing
 has to be removed: a click asks for the server that runs then.
 
 **What Windows shows.** A popup has the title and four lines of the body, the
@@ -73,6 +74,7 @@ def cut(name: str, limit: int = 20) -> str:
 
 
 class Platform:
+    quiet_hides = False  # a quiet replacement takes the popup off the screen
     sender_fds = ()  # only PowerShell inherits these, to keep sender.lock until it ends
 
     def notify(self, title: str, body: str, url: str, proposal_id: Optional[str],
@@ -212,6 +214,10 @@ class RealPlatform(Platform):
 
     def __init__(self, open_command: list) -> None:
         self.open_command = list(open_command)
+
+    @property
+    def quiet_hides(self) -> bool:
+        return _is_wsl() and _powershell() is not None
 
     def _ps(self, script: str, env_vars: dict, timeout: float = 30) -> bool:
         exe = _powershell()

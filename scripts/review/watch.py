@@ -19,6 +19,10 @@ The whole takeover gets one SEND_WAIT deadline, including that wait: after it
 no desktop call starts, and what was not sent stays due for the next server.
 A call already started gets at most another 30 seconds.
 
+Where a quiet replacement would take the popup off the screen, the replacement
+is an alert: somebody who was away must still find it there. An orderly end
+stays quiet.
+
 It does not start a server. While it works it holds the server's lock, so it
 never touches the notifications of a server started meanwhile: that one waits
 for the lock, or has it already and replaces them itself.
@@ -93,7 +97,8 @@ class _Expired(Exception):
 
 
 class _Desktop:
-    """No desktop call starts after the shared deadline, including removals."""
+    """No desktop call starts after the shared deadline, including removals.
+    What the killed server had on the screen comes back to the screen."""
 
     def __init__(self, platform: Platform, until: float) -> None:
         self._platform, self._until = platform, until
@@ -102,9 +107,10 @@ class _Desktop:
         if time.monotonic() >= self._until:
             raise _Expired
 
-    def warn(self, *args, **kw) -> bool:
+    def warn(self, title: str, body: str, tag: str = "", quiet: bool = False) -> bool:
         self._check()
-        return self._platform.warn(*args, **kw)
+        return self._platform.warn(title, body, tag,
+                                   quiet=quiet and not self._platform.quiet_hides)
 
     def notify(self, *args, **kw) -> bool:
         self._check()

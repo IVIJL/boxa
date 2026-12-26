@@ -8,7 +8,8 @@ Run with:
 What is load-bearing here:
 
   * after ``kill -9`` no notification has a link any more, and those of what
-    still waits name the terminal command, without a new alert;
+    still waits name the terminal command; they pop up again where the
+    replacement takes the old popup off the screen, and only after a kill;
   * a server that ends in order is not cleaned up after a second time;
   * the notifications of the next server are not touched.
 
@@ -59,8 +60,9 @@ class TakeOver(Waiting):
         os.close(self.fx.server_lock)
         return server
 
-    def take_over(self, server):
+    def take_over(self, server, quiet_hides=False):
         desktop = rs.Recorder()
+        desktop.quiet_hides = quiet_hides
         done = watch.take_over(self.fx.paths, server.instance, desktop, self.fx.log.append)
         return done, desktop
 
@@ -84,6 +86,14 @@ class TakeOver(Waiting):
         self.svc.notify_rebase(nxt, "next", server.base_url)
         self.fx.server = None
         self.assertEqual([n["quiet"] for n in nxt.notifications], [True])
+
+    def test_what_still_waits_comes_back_to_the_screen(self):
+        self.fx.plant()
+        req_id = self.request()
+        self.notify()
+        _, desktop = self.take_over(self.killed(), quiet_hides=True)
+        self.assertEqual([(w["tag"], w["quiet"]) for w in desktop.warnings],
+                         [(self.one().id, False), (req_id, False)])
 
     def test_a_state_nobody_has_announced_is_an_alert(self):
         self.fx.plant()
@@ -256,15 +266,15 @@ class Killed(Waiting):
         self.assertLess(conn.getresponse().status, 500)
         return info
 
-    def ends(self, how, proc):
+    def ends(self, how, proc, quiet):
         """Both notifications lost their link, once."""
         how(proc.pid)
         gd.wait_for(lambda: not rs.review_servers(self.fx.home)
                     and not rs.review_watchers(self.fx.home), timeout=30, what="the end of both")
         state, request = self.one().id[:16], self.req_id[:16]
         self.assertEqual(self.toasts()[2:], [("", "", False, ""),
-                                             (state, "", True, TERMINAL),
-                                             (request, "", True, TERMINAL)])
+                                             (state, "", quiet, TERMINAL),
+                                             (request, "", quiet, TERMINAL)])
 
     def test_the_link_goes_after_a_kill_and_after_an_orderly_end(self):
         self.fx.plant()
@@ -275,7 +285,8 @@ class Killed(Waiting):
                     os.unlink(os.path.join(self.shown, name))
                 proc = self.serve()
                 self.assertTrue(all(t[1] for t in self.toasts()), self.toasts())
-                self.ends(lambda pid: os.killpg(pid, signum), proc)
+                self.ends(lambda pid: os.killpg(pid, signum), proc,
+                          quiet=signum == signal.SIGTERM)
 
     def test_an_orphaned_sender_finishes_before_the_replacement(self):
         self.fx.plant()
