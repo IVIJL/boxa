@@ -229,7 +229,8 @@ changing anything:
 item; a declined prompt is a failure of that run only, nothing is remembered and
 `dns.conf`, `https.conf` and the keep-awake autostart stay as they are. The
 repair of `windows-ca` also restores the Firefox policy `ImportEnterpriseRoots`,
-and `windows-firewall` needs a running keep-awake daemon. `conflict`
+and `windows-firewall` needs a running keep-awake daemon; without one, the
+`keep-awake` step of the same run starts it and adds the rule. `conflict`
 means a `.test` rule for another DNS server, which Boxa leaves to you.
 `unknown` means that Windows gave no answer in time. With `missing`, `conflict`
 or a `wsl-libc` failure next to a healthy rule, `boxa doctor` exits 1.

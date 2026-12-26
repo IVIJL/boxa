@@ -55,7 +55,8 @@ Each repair changes only its own item.
    in WSL, and adds that very certificate to `LocalMachine\Root` from memory. A
    mismatch imports nothing. The path is escaped. Older roots are left alone.
 9. **`windows-firewall`** goes through `ensure-keep-awake.sh heal-firewall`. It needs
-   a running daemon; without one say so and exit 1.
+   a running daemon. Without one nobody is asked; a run that includes the
+   `keep-awake` step leaves the rule to it, any other says so and exits 1.
 10. **Before and after.** One line before each repair says what will be changed and
     that Windows will ask (UAC). After all repairs one new drift report decides:
     repaired items are listed as repaired, the rest as failed, exit 1. Declined UAC
@@ -97,9 +98,6 @@ skipped after a failed firewall repair also when both are named in one `--fix`:
 one prompt per item. (3) `_dns::install_wsl2` looks at the rules without elevation
 first; otherwise a foreign `.test` rule would open UAC on every Container start.
 An existing rule therefore opens no UAC in `dns-install` any more.
-To know: with a stopped keep-awake daemon a bare `--fix` repairs neither the
-rule nor keep-awake (spec 4 and 9) and names `boxa doctor --fix keep-awake`, which
-does both with one prompt.
 Not exercised: a real Windows. The stub does not run PowerShell, it only
 recognises the scripts, so the hash check, the import and the recognition of a
 decline still need the host test

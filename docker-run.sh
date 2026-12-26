@@ -5392,9 +5392,22 @@ if [ "$MODE" = "doctor" ]; then
                 windows-firewall)
                     rc=0
                     "$BOXA_DIR/scripts/ensure-keep-awake.sh" heal-firewall || rc=$?
-                    [ "$rc" -eq 0 ] || BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true
-                    [ "$rc" -ne 3 ] \
-                        || echo "windows-firewall: not repaired, the keep-awake daemon is not running. Start it and add the rule with: boxa doctor --fix keep-awake"
+                    case "$rc" in
+                        0) ;;
+                        3)
+                            # No daemon and nobody was asked yet: the usual state
+                            # after a move to another Windows. The keep-awake step
+                            # starts it and adds the rule with one prompt.
+                            if [ "${#DOCTOR_FIX_STEPS[@]}" -eq 0 ] \
+                                || [[ " ${DOCTOR_FIX_STEPS[*]} " == *" keep-awake "* ]]; then
+                                echo "windows-firewall: the keep-awake daemon is not running, left to the keep-awake step."
+                            else
+                                echo "windows-firewall: not repaired, the keep-awake daemon is not running. Start it and add the rule with: boxa doctor --fix keep-awake"
+                            fi
+                            ;;
+                        # shellcheck disable=SC2034  # read by lib/provisioning.sh
+                        *) BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true ;;
+                    esac
                     ;;
             esac
         done

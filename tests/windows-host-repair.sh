@@ -452,6 +452,17 @@ assert_eq "no daemon: exit 1" 1 "$RC"
 assert_eq "no daemon: no prompt" 0 "$(prompts)"
 assert_contains "no daemon: said so" "the keep-awake daemon is not running" "$OUT"
 
+# The keep-awake step starts the daemon and adds the rule, so a run that
+# includes it must reach it: this is a distro on a new Windows.
+for steps in "" "windows-firewall keep-awake"; do
+    # shellcheck disable=SC2086  # a list of steps
+    doctor --fix $steps
+    assert_contains "no daemon, --fix ${steps:-bare}: left to keep-awake" \
+        "left to the keep-awake step" "$OUT"
+    assert_contains "no daemon, --fix ${steps:-bare}: keep-awake is repaired" \
+        "keep-awake enable --autostart recorded" "$(cat "$STEPS_LOG")"
+done
+
 # Named alone, the keep-awake repair runs, in the recorded autostart mode.
 doctor --fix keep-awake
 assert_contains "--fix keep-awake keeps the autostart mode" \
