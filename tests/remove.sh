@@ -1,6 +1,8 @@
 #!/bin/bash
 # Plain-bash integration assertions for `boxa remove` Project-state cleanup.
 # Usage: bash tests/remove.sh
+# The picker of `boxa remove` without a name needs a terminal, see
+# tests/test_remove_pty.py.
 
 set -u
 
@@ -417,44 +419,6 @@ assert_contains "valid-empty projects.json is reported as a note" \
     "Note: no projects.json entry for $empty_projects_path." \
     "$empty_projects_output"
 
-# The interactive union exposes a registry-only Project.
-reset_stores
-write_projects '{"/work/picker-only":{"name":"picker-only","lastSeen":"now"}}'
-picker_output="$(BOXA_PICKER_TEST_CHOICE=1 run_boxa remove 2>&1)"
-picker_rc=$?
-assert_eq "picker selects a config-only Project" 0 "$picker_rc"
-assert_contains "picker union lists the config-only name" picker-only "$picker_output"
-assert_eq "picker selection purges its registry entry" 0 \
-    "$(jq '.projects | length' "$TEST_CONFIG/projects.json")"
-
-# "Remove all" covers both sides of the picker union.
-reset_stores
-write_projects '{"/work/all-config":{"name":"all-config","lastSeen":"now"}}'
-printf '%s\n' boxa-all-volume-history > "$BOXA_REMOVE_TEST_VOLUMES"
-all_output="$(BOXA_PICKER_TEST_CHOICE=a run_boxa remove 2>&1)"
-all_rc=$?
-assert_eq "Remove all succeeds for mixed Project stores" 0 "$all_rc"
-assert_contains "Remove all processes the volume-backed Project" \
-    "Removing data for project: all-volume" "$all_output"
-assert_contains "Remove all processes the config-only Project" \
-    "Removing data for project: all-config" "$all_output"
-assert_eq "Remove all purges the config-only registry entry" 0 \
-    "$(jq '.projects | length' "$TEST_CONFIG/projects.json")"
-assert_eq "Remove all removes the volume-backed Project volume" \
-    boxa-all-volume-history "$(cat "$BOXA_REMOVE_TEST_REMOVED_VOLUMES")"
-
-# A key-registry-only orphan appears by path and is removable from the picker.
-reset_stores
-orphan=/work/registry-orphan
-printf '[%s]\nkey = /keys/orphan\n' "$orphan" \
-    > "$TEST_CONFIG/ssh-key-registry"
-orphan_output="$(BOXA_PICKER_TEST_CHOICE=1 run_boxa remove 2>&1)"
-orphan_rc=$?
-assert_eq "picker selects an unregistered registry path" 0 "$orphan_rc"
-assert_contains "orphan picker row is shown by path" "$orphan" "$orphan_output"
-assert_eq "orphan registry section is purged" 0 \
-    "$(wc -c < "$TEST_CONFIG/ssh-key-registry" | tr -d ' ')"
-
 # Ambiguous names prompt and purge only the explicitly selected path.
 reset_stores
 write_projects '{"/work/ambiguous-a":{"name":"ambiguous","lastSeen":"a"},"/work/ambiguous-b":{"name":"ambiguous","lastSeen":"b"}}'
@@ -510,21 +474,6 @@ for how in agent-a /work/agent-a; do
         "$([ -e "$dir_a" ] && echo present || echo missing) $([ -e "$dir_b" ] && echo present || echo missing)"
     kill "$pid_b"
 done
-
-# Remove all ends every agent.
-reset_stores
-agent_projects
-pid_a="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-a)"
-pid_b="$(agent_lib _boxa::ssh_ensure_project_agent /work/agent-b)"
-agent_pids+=("$pid_a" "$pid_b")
-agent_output="$(BOXA_PICKER_TEST_CHOICE=a run_boxa remove 2>&1)"
-assert_eq "Remove all succeeds with ssh-agents" 0 "$?"
-assert_contains "Remove all is the last entry of the picker" \
-    $'  2) agent-b\n  a) * Remove all\n  q) Cancel' "$agent_output"
-assert_eq "Remove all ends every ssh-agent" "gone gone" \
-    "$(agent_alive "$pid_a") $(agent_alive "$pid_b")"
-assert_eq "Remove all leaves no ssh-agent directory" "" \
-    "$(ls "$TEST_CONFIG/ssh-agents")"
 
 # An agent that has ended leaves its socket and directory behind.
 reset_stores

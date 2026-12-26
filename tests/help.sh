@@ -42,7 +42,7 @@ assert_contains() {
     fi
 }
 
-for command in agent-browser mcp review allow-for mem forge doctor keep-awake build ports connect; do
+for command in agent-browser mcp review allow-for mem forge doctor keep-awake build ports connect remove; do
     direct_help="$(run_boxa "$command" --help)"
     help_command="$(run_boxa help "$command")"
     assert_eq "$command help forms match" "$help_command" "$direct_help"
@@ -106,6 +106,14 @@ assert_contains "stop help documents closeout notification" \
     "raises a Closeout notification" "$stop_help"
 assert_contains "stop help says that clean needs the name in full" \
     "and only of a Project named in full" "$stop_help"
+
+remove_help="$(run_boxa help remove)"
+assert_contains "remove help says that a choice must be typed" \
+    "then type what the picker showed, its name or its path" "$remove_help"
+assert_contains "remove help names the answer for all Projects" \
+    '"* Remove all" you type: remove all.' "$remove_help"
+assert_contains "remove help says that a given name is not asked for" \
+    "With a name or a path you are not asked to confirm" "$remove_help"
 
 overview_help="$(run_boxa help)"
 assert_contains "overview advertises command help" \

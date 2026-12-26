@@ -91,6 +91,12 @@ picker. `boxa stop --clean` without a name opens it without "* Stop all", and
 after the choice, before anything is stopped, asks the person to type the name
 of the Project. A name given on the command line is not asked for again.
 
+`boxa remove` follows the same rule. Without a name or a path it asks, after the
+choice, for exactly what the picker showed: the name, or the path for an entry
+that has only a path. "* Remove all" stays, but it lists the Projects and wants
+the text `remove all`; the list it shows is the list it deletes. The path picker
+for a name with several paths does not ask again: the name was typed.
+
 **`picker::confirm` for that question.** It shows what is deleted, reads one line
 from the terminal and returns 0 only for exactly the `--expect` text. Anything
 else, also an empty answer, Ctrl-C and the end of input, prints the `--refusal`

@@ -445,7 +445,19 @@ Container is an error; `boxa remove` deletes the data of such a Project.
 --reason tags that run and raises a Closeout notification when it completes.
 EOF
             ;;
-        remove)         printf 'boxa remove [name|path]        Remove project data and path-keyed config\n' ;;
+        remove)
+            cat <<'EOF'
+Usage: boxa remove [name|path]
+
+Delete the data of a Project (volumes, routes, HTTPS artifacts, agent-browser
+logs), its registered path, its forge and SSH settings, and its ssh-agent. The
+files of the Project stay. A Project whose Container is running is not removed.
+With a name or a path you are not asked to confirm. Without one you pick the
+Project and then type what the picker showed, its name or its path. For
+"* Remove all" you type: remove all. Any other answer deletes nothing. Without a
+terminal the name or the path is required.
+EOF
+            ;;
         port)           printf 'boxa port <port>               Expose port via Traefik\n' ;;
         connections)    printf 'boxa connections               List cross-boxa and Host TCP forwards\n' ;;
         deny)           printf 'boxa deny [domain]             Remove allowed domain (interactive)\n' ;;
@@ -3883,8 +3895,8 @@ pick_container() {
     printf '%s\n' "$running" | picker::one "${args[@]}"
 }
 
-# List the data that `boxa stop --clean` deletes, one item per line, for the
-# question before it.
+# List the data that `boxa stop --clean` and `boxa remove` delete, one item per
+# line, for the question before it.
 project_data_list() {
     local suffix
     for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
@@ -6611,6 +6623,17 @@ if [ "$MODE" = "remove" ]; then
         return 1
     }
 
+    project_has_data() {
+        local project="$1" suffix
+        for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
+            if docker volume inspect "$(boxa::volume_name "$project" "$suffix")" \
+                    >/dev/null 2>&1; then
+                return 0
+            fi
+        done
+        project_has_route_yamls "$project" || project_has_https_artifacts "$project"
+    }
+
     remove_project_artifacts() {
         local proj="$1" suffix vol volume_count=0 archive_output
         _BOXA_REMOVE_ARTIFACT_FOUND=false
@@ -6771,18 +6794,21 @@ if [ "$MODE" = "remove" ]; then
         fi
     }
 
-    remove_target() {
-        local requested="$1" purge_all_mappings="${2:-false}"
-        local target mapping_name legacy_match=false path path_token selected
-        local found=false running_name index path_choice
-        local agent_status agent_failed=false
-        local -a paths=() path_tokens=() path_choices=()
-        local -A resolved_names=()
+    # A path on one line, for lists and messages.
+    printable_path() {
+        case "$1" in
+            *$'\n'*|*$'\r'*) printf '%q\n' "$1" ;;
+            *) printf '%s\n' "$1" ;;
+        esac
+    }
 
-        if ! _boxa::validate_project_registry; then
-            echo "  ERROR: malformed or unsupported projects.json; removal aborted." >&2
-            return 1
-        fi
+    # Find what a name or a path stands for. Sets _BOXA_REMOVE_TARGET (the name
+    # that owns the data), _BOXA_REMOVE_MAPPING_NAME (the name in projects.json,
+    # empty for a path) and _BOXA_REMOVE_PATHS. Deletes nothing.
+    resolve_removal_target() {
+        local requested="$1" target mapping_name="" legacy_match=false
+        local suffix path_token
+        local -a paths=() path_tokens=()
 
         if [[ "$requested" == /* ]]; then
             target="$(registry_name_for_path "$requested" 2>/dev/null || true)"
@@ -6815,31 +6841,79 @@ if [ "$MODE" = "remove" ]; then
                     || return 1
                 paths+=("$_BOXA_PROJECT_REGISTRY_PATH")
             done
-            if [ "${#paths[@]}" -gt 1 ] \
-                    && [ "$purge_all_mappings" != true ]; then
-                for path in "${paths[@]}"; do
-                    case "$path" in
-                        *$'\n'*|*$'\r'*) printf -v path_choice '%q' "$path" ;;
-                        *) path_choice="$path" ;;
-                    esac
-                    path_choices+=("$path_choice")
+        fi
+        _BOXA_REMOVE_TARGET="$target"
+        _BOXA_REMOVE_MAPPING_NAME="$mapping_name"
+        _BOXA_REMOVE_PATHS=("${paths[@]}")
+    }
+
+    # Say what remove_target deletes for an entry of the picker.
+    describe_removal() {
+        local entry="$1" path
+
+        resolve_removal_target "$entry" || return 1
+        if [[ "$entry" != /* ]]; then
+            echo "This data of the Project $entry is deleted:"
+            project_data_list
+        elif project_has_data "$_BOXA_REMOVE_TARGET"; then
+            # Data is kept by name, so another path can have the same.
+            echo "This is deleted for $entry, with the data of the Project $_BOXA_REMOVE_TARGET:"
+            project_data_list
+        else
+            echo "This is deleted for $entry:"
+        fi
+        echo "  - agent-browser logs of boxa-$_BOXA_REMOVE_TARGET"
+        if [ "${#_BOXA_REMOVE_PATHS[@]}" -gt 1 ]; then
+            echo "  - registered paths with their forge and SSH settings and ssh-agents;"
+            echo "    you choose one or all of them next:"
+            for path in "${_BOXA_REMOVE_PATHS[@]}"; do
+                echo "      $(printable_path "$path")"
+            done
+        elif [ "${#_BOXA_REMOVE_PATHS[@]}" -eq 1 ]; then
+            [[ "$entry" == /* ]] \
+                || echo "  - the registered path $(printable_path "${_BOXA_REMOVE_PATHS[0]}")"
+            echo "  - its forge and SSH settings"
+            echo "  - its ssh-agent"
+        fi
+        echo "The files of the Project stay."
+    }
+
+    remove_target() {
+        local requested="$1" purge_all_mappings="${2:-false}"
+        local target mapping_name path selected
+        local found=false running_name index
+        local agent_status agent_failed=false
+        local -a paths=() path_choices=()
+        local -A resolved_names=()
+
+        if ! _boxa::validate_project_registry; then
+            echo "  ERROR: malformed or unsupported projects.json; removal aborted." >&2
+            return 1
+        fi
+
+        resolve_removal_target "$requested" || return 1
+        target="$_BOXA_REMOVE_TARGET"
+        mapping_name="$_BOXA_REMOVE_MAPPING_NAME"
+        paths=("${_BOXA_REMOVE_PATHS[@]}")
+        if [ "${#paths[@]}" -gt 1 ] && [ "$purge_all_mappings" != true ]; then
+            for path in "${paths[@]}"; do
+                path_choices+=("$(printable_path "$path")")
+            done
+            selected="$(printf '%s\n' "${path_choices[@]}" | picker::one \
+                --prompt "Purge Project path:" \
+                --last-option "* Purge all paths")" || return 1
+            if [ "$selected" != "* Purge all paths" ]; then
+                for index in "${!path_choices[@]}"; do
+                    if [ "${path_choices[$index]}" = "$selected" ]; then
+                        paths=("${paths[$index]}")
+                        break
+                    fi
                 done
-                selected="$(printf '%s\n' "${path_choices[@]}" | picker::one \
-                    --prompt "Purge Project path:" \
-                    --last-option "* Purge all paths")" || return 1
-                if [ "$selected" != "* Purge all paths" ]; then
-                    for index in "${!path_choices[@]}"; do
-                        if [ "${path_choices[$index]}" = "$selected" ]; then
-                            paths=("${paths[$index]}")
-                            break
-                        fi
-                    done
-                fi
             fi
         fi
 
         resolved_names["$target"]=1
-        [ -z "${mapping_name:-}" ] || resolved_names["$mapping_name"]=1
+        [ -z "$mapping_name" ] || resolved_names["$mapping_name"]=1
         for running_name in "${!resolved_names[@]}"; do
             if is_project_running "$running_name"; then
                 echo "Container boxa-${running_name} is running — stop it first." >&2
@@ -6889,8 +6963,37 @@ if [ "$MODE" = "remove" ]; then
         exit 0
     fi
 
+    if ! picker::has_terminal; then
+        echo "ERROR: boxa remove needs the name or the path of the Project without a terminal." >&2
+        echo "Nothing was deleted." >&2
+        exit 1
+    fi
+    # Ctrl-C is a cancel like the others and ends with 1.
+    trap 'exit 1' INT
     selected=$(printf '%s\n' "$removal_targets" \
         | picker::one --prompt "Remove project:" --last-option "* Remove all") || exit 1
+
+    # Data is deleted only after the person types what they chose.
+    if [ "$selected" = "* Remove all" ]; then
+        removal_answer="remove all"
+        removal_prompt="Type \"remove all\" to go on:"
+        removal_header="These Projects are removed:"
+        removal_header+=$'\n'"$(printf '%s\n' "$removal_targets" | sed 's/^/  /')"
+        removal_header+=$'\n'"For each of them this is deleted:"$'\n'"$(project_data_list)"
+        removal_header+=$'\n'"  - agent-browser logs"
+        removal_header+=$'\n'"  - its registered paths, forge and SSH settings"
+        removal_header+=$'\n'"  - its ssh-agent"
+        removal_header+=$'\n'"The files of the Projects stay."
+    else
+        removal_answer="$selected"
+        removal_prompt="Type the name of the Project ($selected) to go on:"
+        [[ "$selected" != /* ]] \
+            || removal_prompt="Type the path of the Project ($selected) to go on:"
+        removal_header="$(describe_removal "$selected")" || exit 1
+    fi
+    picker::confirm --header "$removal_header" --prompt "$removal_prompt" \
+        --expect "$removal_answer" --refusal "Nothing was deleted." || exit 1
+    trap - INT
 
     if [ "$selected" = "* Remove all" ]; then
         while IFS= read -r proj; do
