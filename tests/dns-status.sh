@@ -104,7 +104,7 @@ EOF
 out="$(run_status)"
 assert_match "with-certs: active=true"        "$out" '^  active: +true$'
 assert_match "with-certs: CA fingerprint"     "$out" '^  CA: +sha256:abc123def456$'
-assert_match "with-certs: trust stores"       "$out" '^  trust stores: +linux,windows$'
+assert_match "with-certs: trust stores"       "$out" '^  trust stores: +linux,windows( \(recorded, not verified\))?$'
 assert_match "with-certs: count=2 prefix"     "$out" '^  project certs: +2 \(nearest expiry: '
 # Derive the expected nearest date from the near_future epoch in the same
 # way the renderer does — GNU first, BSD second. Without this we'd be
@@ -128,7 +128,7 @@ out="$(run_status)"
 assert_match "optout: active=false"           "$out" '^  active: +false$'
 assert_match "optout: optout=true"            "$out" '^  optout: +true$'
 assert_match "optout: CA still shown"         "$out" '^  CA: +sha256:abc123def456$'
-assert_match "optout: trust stores linux"     "$out" '^  trust stores: +linux$'
+assert_match "optout: trust stores linux"     "$out" '^  trust stores: +linux( \(recorded, not verified\))?$'
 assert_match "optout: zero project certs"     "$out" '^  project certs: +0$'
 
 # --- Case 4: meta file with missing expires_at -------------------------------

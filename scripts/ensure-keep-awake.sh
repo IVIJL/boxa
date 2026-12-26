@@ -70,6 +70,14 @@ keep_awake::platform() {
     host_platform::detect
 }
 
+# Every PowerShell query that status, probe and doctor reach goes through here:
+# wedged Windows interop must not hold them forever. A timeout gives exit
+# 124/137, which no caller may read as an answer.
+keep_awake::query_powershell() {
+    timeout -k 1 "${BOXA_KEEP_AWAKE_INTEROP_TIMEOUT_SECONDS:-10}" \
+        powershell.exe -NoProfile -NonInteractive -Command "$1" </dev/null
+}
+
 keep_awake::init_paths() {
     KEEP_AWAKE_PLATFORM="$(keep_awake::platform)" || {
         printf 'keep-awake: unsupported host platform.\n' >&2
@@ -121,7 +129,7 @@ keep_awake::init_windows_paths() {
         KEEP_AWAKE_WINDOWS_TRAY_FILE="$(wslpath -w "$KEEP_AWAKE_TRAY_FILE")"
         return 0
     fi
-    windows_local_appdata="$(powershell.exe -NoProfile -NonInteractive -Command \
+    windows_local_appdata="$(keep_awake::query_powershell \
         '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r' | tail -n1)"
     if [ -z "$windows_local_appdata" ]; then
         printf 'keep-awake: could not resolve Windows LocalAppData.\n' >&2
@@ -137,11 +145,27 @@ keep_awake::init_windows_paths() {
     KEEP_AWAKE_WINDOWS_TRAY_FILE="${windows_local_appdata}\\Boxa\\keep-awake-tray.ps1"
 }
 
+# 0 = present, 1 = Windows says there is no such rule, 2 = the query failed.
+# Exit 3 stands for "no rule", because broken interop itself exits 1.
 keep_awake::firewall_rule_present() {
+    local rc=0
     [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] || return 1
-    powershell.exe -NoProfile -NonInteractive -Command \
-        "if (Get-NetFirewallRule -Name '$KEEP_AWAKE_FIREWALL_RULE_NAME' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" \
-        >/dev/null 2>&1
+    keep_awake::query_powershell \
+        "try { \$null = Get-NetFirewallRule -Name '$KEEP_AWAKE_FIREWALL_RULE_NAME' -ErrorAction Stop; exit 0 } catch { if (\$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { exit 3 } exit 2 }" \
+        >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# Name of the firewall rule that has to exist, or nothing while keep-awake is
+# off. For the drift check of dns-install.sh, which asks Windows itself: no
+# init_paths, because that costs a PowerShell call.
+keep_awake::expected_firewall_rule() {
+    [ "$(keep_awake::state_field enabled 2>/dev/null || true)" = true ] || return 0
+    printf '%s\n' "$KEEP_AWAKE_FIREWALL_RULE_NAME"
 }
 
 keep_awake::run_elevated_powershell() {
@@ -158,7 +182,15 @@ keep_awake::run_elevated_powershell() {
 keep_awake::ensure_firewall_rule() {
     local ps_cmd rc=0
     [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] || return 0
-    keep_awake::firewall_rule_present && return 0
+    keep_awake::firewall_rule_present || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    if [ "$rc" -ne 1 ]; then
+        # No answer is no reason for a UAC prompt.
+        printf 'keep-awake: WARNING: could not check Windows firewall rule "%s"; nothing was changed. Check it with: boxa keep-awake status\n' \
+            "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME" >&2
+        return 1
+    fi
+    rc=0
     ps_cmd="$(cat <<EOF
 \$ErrorActionPreference = 'Stop'
 if (-not (Get-NetFirewallRule -Name '$KEEP_AWAKE_FIREWALL_RULE_NAME' -ErrorAction SilentlyContinue)) {
@@ -204,6 +236,7 @@ EOF
 # that the daemon really is running — elevating to unblock a port nothing
 # listens on would prompt the user for nothing.
 keep_awake::heal_firewall_rule() {
+    local rc=0
     # Harnesses that exercise the relay against mock daemons run against the
     # real user state; this opt-out keeps them from raising a UAC dialog on the
     # developer's machine.
@@ -211,7 +244,8 @@ keep_awake::heal_firewall_rule() {
     keep_awake::init_paths || return 1
     [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] || return 1
     [ "$(keep_awake::state_field enabled 2>/dev/null || true)" = true ] || return 1
-    keep_awake::firewall_rule_present && return 1
+    keep_awake::firewall_rule_present || rc=$?
+    [ "$rc" -eq 1 ] || return 1
     keep_awake::daemon_running || return 1
     keep_awake::ensure_firewall_rule || return 1
     printf 'keep-awake: installed the missing Windows firewall rule "%s"; retrying the daemon.\n' \
@@ -221,13 +255,20 @@ keep_awake::heal_firewall_rule() {
 keep_awake::remove_firewall_rule() {
     local ps_cmd rc=0
     [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] || return 0
-    keep_awake::firewall_rule_present || return 0
+    keep_awake::firewall_rule_present || rc=$?
+    [ "$rc" -ne 1 ] || return 0
+    if [ "$rc" -ne 0 ]; then
+        printf 'keep-awake: WARNING: could not check Windows firewall rule "%s"; remove it manually if it remains.\n' \
+            "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME" >&2
+        return 1
+    fi
     ps_cmd="\$ErrorActionPreference = 'Stop'; Get-NetFirewallRule -Name '$KEEP_AWAKE_FIREWALL_RULE_NAME' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
     printf 'keep-awake: removing Windows firewall rule "%s" (UAC will prompt).\n' \
         "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME" >&2
     keep_awake::run_elevated_powershell "$ps_cmd" || rc=$?
-    if [ "$rc" -eq 0 ] && ! keep_awake::firewall_rule_present; then
-        return 0
+    if [ "$rc" -eq 0 ]; then
+        keep_awake::firewall_rule_present || rc=$?
+        [ "$rc" -ne 1 ] || return 0
     fi
     printf 'keep-awake: WARNING: Windows firewall rule "%s" could not be removed (exit %s); remove it manually if it remains.\n' \
         "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME" "$rc" >&2
@@ -237,7 +278,7 @@ keep_awake::remove_firewall_rule() {
 keep_awake::daemon_running() {
     case "$KEEP_AWAKE_PLATFORM" in
         wsl2)
-            powershell.exe -NoProfile -NonInteractive -Command \
+            keep_awake::query_powershell \
                 "if (Get-CimInstance Win32_Process -Filter \"Name='keep-awake.exe'\" -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" \
                 >/dev/null 2>&1
             ;;
@@ -890,12 +931,12 @@ keep_awake::tray::status() {
             ;;
         wsl2)
             if [ -f "$KEEP_AWAKE_TRAY_FILE" ] \
-                && powershell.exe -NoProfile -NonInteractive -Command \
+                && keep_awake::query_powershell \
                     "if ((Get-ScheduledTask -TaskName '$KEEP_AWAKE_TRAY_TASK_NAME' -ErrorAction SilentlyContinue).State -eq 'Running') { exit 0 } else { exit 1 }" \
                     >/dev/null 2>&1; then
                 printf 'running\n'
             elif [ -f "$KEEP_AWAKE_TRAY_FILE" ] \
-                && powershell.exe -NoProfile -NonInteractive -Command \
+                && keep_awake::query_powershell \
                     "if (Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*keep-awake-tray.ps1*' }) { exit 0 } else { exit 1 }" \
                     >/dev/null 2>&1; then
                 printf 'running\n'
@@ -1172,7 +1213,8 @@ keep_awake::disable() {
 
 keep_awake::status() {
     local status_json="" holders="[]" daemon=no daemon_target=unreachable
-    local autostart=no connection=no tray client_signal autostart_mode firewall_rule
+    local autostart=no connection=no tray client_signal autostart_mode
+    local firewall_rule firewall_rc=0
     keep_awake::init_paths || return 1
     autostart_mode="$(keep_awake::autostart_mode)"
     if keep_awake_probe::select_target "$KEEP_AWAKE_PLATFORM" "$KEEP_AWAKE_PORT"; then
@@ -1207,13 +1249,15 @@ keep_awake::status() {
     printf 'autostart: %s\n' "$autostart_mode"
     printf 'Host connection present: %s\n' "$connection"
     if [ "$KEEP_AWAKE_PLATFORM" = wsl2 ]; then
-        if keep_awake::firewall_rule_present; then
-            firewall_rule="present ($KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME)"
-        else
-            firewall_rule="absent ($KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME)"
-        fi
-        printf 'Windows firewall rule: %s\n' "$firewall_rule"
-        if [ "$daemon" = no ] && ! keep_awake::firewall_rule_present \
+        keep_awake::firewall_rule_present || firewall_rc=$?
+        case "$firewall_rc" in
+            0) firewall_rule=present ;;
+            1) firewall_rule=absent ;;
+            *) firewall_rule=unknown ;;
+        esac
+        printf 'Windows firewall rule: %s (%s)\n' \
+            "$firewall_rule" "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME"
+        if [ "$daemon" = no ] && [ "$firewall_rule" = absent ] \
             && keep_awake::daemon_running; then
             printf 'Diagnosis: gateway target unreachable while the daemon runs; missing Windows firewall rule "%s" is the likely cause.\n' \
                 "$KEEP_AWAKE_FIREWALL_RULE_DISPLAY_NAME"
@@ -1280,6 +1324,7 @@ case "$command_name" in
     status)      keep_awake::status ;;
     doctor)      keep_awake::doctor ;;
     heal-firewall) keep_awake::heal_firewall_rule ;;
+    expected-firewall-rule) keep_awake::expected_firewall_rule ;;
     teardown)    keep_awake::teardown "$@" ;;
     go-prereq)   keep_awake::go_prereq ;;
     go-remedy)   keep_awake::go_remedy; printf '\n' ;;

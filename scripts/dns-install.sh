@@ -35,6 +35,8 @@ source "$BOXA_DIR/lib/cert.sh"
 source "$BOXA_DIR/lib/brand.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/system-file.sh disable=SC1091
 source "$BOXA_DIR/lib/system-file.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/windows-host-state.sh disable=SC1091
+source "$BOXA_DIR/lib/windows-host-state.sh"
 
 DNS_CONF_FILE="${BOXA_DNS_CONF:-$HOME/.config/boxa/dns.conf}"
 DEFAULT_EXTERNAL_DOMAIN="127.0.0.1.sslip.io"
@@ -572,6 +574,180 @@ _dns::probe_is_broken() {
     esac
     [ "${_DNS_WSL_PROBE_RESULT:-unknown}" != "unknown" ] \
         && [ "${_DNS_WINDOWS_PROBE_RESULT:-unknown}" != "unknown" ]
+}
+
+# --- Windows host state (drift) ----------------------------------------------
+
+# Read the requested Windows facts with ONE PowerShell call, not elevated.
+# Arguments: "true" to look for the NRPT rule, the CA thumbprint, the firewall
+# rule name; an empty argument leaves that query out. Prints one line per
+# answered query: `dns=ok|missing|conflict <servers>`, `ca=ok|user|missing`,
+# `firewall=ok|missing|n/a`. No line means that Windows gave no answer; "not
+# found" is only printed when the query itself succeeded.
+_dns::windows_facts() {
+    local want_dns="$1" thumbprint="$2" firewall_rule="$3" ps_cmd encoded tool
+    for tool in powershell.exe iconv base64 timeout; do
+        command -v "$tool" >/dev/null 2>&1 || return 0
+    done
+
+    ps_cmd="\$ErrorActionPreference = 'Stop'; \$ProgressPreference = 'SilentlyContinue'"
+    if [ -n "$want_dns" ]; then
+        ps_cmd+="
+try {
+    \$rules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { \$_.Namespace -contains '.${BOXA_LOCAL_TLD}' })
+    \$servers = @(\$rules | ForEach-Object { \$_.NameServers } | Where-Object { \$_ } | ForEach-Object { [string]\$_ })
+    if (\$rules.Count -eq 0) { 'dns=missing' }
+    elseif (\$servers -contains '127.0.0.1') { 'dns=ok' }
+    else { 'dns=conflict ' + (\$servers -join ' ') }
+} catch { }"
+    fi
+    # CurrentUser\Root also shows the machine store, so the machine store is
+    # asked first.
+    if [ -n "$thumbprint" ]; then
+        ps_cmd+="
+try {
+    if (@(Get-ChildItem Cert:\\LocalMachine\\Root -ErrorAction Stop | Where-Object { \$_.Thumbprint -eq '${thumbprint}' }).Count -gt 0) { 'ca=ok' }
+    elseif (@(Get-ChildItem Cert:\\CurrentUser\\Root -ErrorAction Stop | Where-Object { \$_.Thumbprint -eq '${thumbprint}' }).Count -gt 0) { 'ca=user' }
+    else { 'ca=missing' }
+} catch { }"
+    fi
+    # Mirrored networking has no WSL adapter, and the rule is bound to it.
+    # A missing cmdlet is an "ObjectNotFound" too; the error id is exact.
+    if [ -n "$firewall_rule" ]; then
+        ps_cmd+="
+try {
+    if (@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { \$_.InterfaceAlias -like 'vEthernet (WSL*' }).Count -eq 0) { 'firewall=n/a' }
+    else { \$null = Get-NetFirewallRule -Name '${firewall_rule}' -ErrorAction Stop; 'firewall=ok' }
+} catch {
+    if (\$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { 'firewall=missing' }
+}"
+    fi
+
+    encoded="$(printf '%s' "$ps_cmd" | iconv -t UTF-16LE | base64 -w0)"
+    # `timeout` kills the whole process group, so nothing is left that could
+    # hold the caller's pipe open (see _dns::probe_windows_path). The limit is
+    # longer than there, because three Windows modules have to load.
+    timeout -k "${BOXA_DNS_INTEROP_KILL_GRACE_SECONDS:-1}" \
+        "${BOXA_DNS_DRIFT_TIMEOUT_SECONDS:-15}" \
+        powershell.exe -NoProfile -NonInteractive -EncodedCommand "$encoded" \
+        </dev/null 2>/dev/null | tr -d '\r' || true
+}
+
+# Resolve a .test name the way programs in this distro do. Prints
+# ok | missing | unknown.
+_dns::probe_libc() {
+    local answer rc=0
+    answer="$(timeout -k "${BOXA_DNS_INTEROP_KILL_GRACE_SECONDS:-1}" \
+        "${BOXA_DNS_LIBC_TIMEOUT_SECONDS:-5}" \
+        getent hosts "boxa-libc-probe-$$-${RANDOM}.${BOXA_LOCAL_TLD}" \
+        </dev/null 2>/dev/null)" || rc=$?
+    # getent: 0 = found, 2 = no such name; the rest is a failed lookup.
+    case "$rc" in
+        0|2) ;;
+        *) printf 'unknown'; return 0 ;;
+    esac
+    case "$answer" in
+        127.0.0.1[[:space:]]*) printf 'ok' ;;
+        *)                     printf 'missing' ;;
+    esac
+}
+
+# Compare what boxa installed on the Windows host with what is there now
+# (ADR 0024 § 7): a distro moved to another Windows brings its configuration
+# along, but not the Windows side. Read-only and never elevated; the DNS path
+# verdict and the advertised domain do not depend on it. Prints stable
+# key=value lines for lib/windows-host-state.sh.
+_dns::drift_report() {
+    if [ "$(_dns::detect_platform)" != "wsl2" ]; then
+        printf 'applicable=false\n'
+        return 0
+    fi
+
+    local no_answer="Windows did not answer the query"
+    command -v powershell.exe >/dev/null 2>&1 || no_answer="powershell.exe not found"
+    local dns="n/a" dns_detail="" ca="n/a" ca_detail="" firewall="n/a"
+    local firewall_detail="" libc="n/a" libc_detail=""
+    local want_dns="" thumbprint="" firewall_rule="" key value
+
+    if [ ! -f "$DNS_CONF_FILE" ]; then
+        dns_detail="local DNS is not installed"
+    elif [ "$(boxa::route_domain)" != "$BOXA_LOCAL_TLD" ]; then
+        dns_detail="the active domain is not .${BOXA_LOCAL_TLD}"
+    else
+        want_dns=true dns=unknown dns_detail="$no_answer"
+    fi
+
+    if ! boxa::https_active; then
+        ca_detail="HTTPS is off"
+    else
+        case ",$(boxa::ca_installed_platforms)," in
+            *,windows,*)
+                ca=unknown
+                if thumbprint="$(_mkcert::ca_thumbprint)"; then
+                    ca_detail="$no_answer"
+                else
+                    thumbprint=""
+                    ca_detail="cannot read the mkcert rootCA.pem"
+                fi
+                ;;
+            *) ca_detail="not recorded as installed in Windows" ;;
+        esac
+    fi
+
+    firewall_rule="$("$BOXA_DIR/scripts/ensure-keep-awake.sh" \
+        expected-firewall-rule 2>/dev/null || true)"
+    if [ -n "$firewall_rule" ]; then
+        firewall=unknown firewall_detail="$no_answer"
+    else
+        firewall_detail="keep-awake is not enabled"
+    fi
+
+    if [ -n "$want_dns$thumbprint$firewall_rule" ]; then
+        while IFS='=' read -r key value; do
+            case "$key=$value" in
+                dns=ok) dns=ok dns_detail="" ;;
+                dns=missing)
+                    dns=missing
+                    dns_detail="no Windows DNS (NRPT) rule for .${BOXA_LOCAL_TLD}"
+                    ;;
+                dns=conflict*)
+                    value="$(printf '%s' "${value#conflict}" | tr -cd '0-9A-Za-z.: ')"
+                    [ -n "${value// /}" ] || value=" no name server"
+                    dns=conflict
+                    dns_detail="the Windows DNS (NRPT) rule for .${BOXA_LOCAL_TLD} points to${value}; boxa does not change it, resolve it by hand"
+                    ;;
+                ca=ok) ca=ok ca_detail="" ;;
+                ca=user) ca=ok ca_detail="only in CurrentUser\\Root, other Windows users do not trust it" ;;
+                ca=missing) ca=missing ca_detail="Windows does not trust the current mkcert root CA" ;;
+                firewall=ok) firewall=ok firewall_detail="" ;;
+                firewall=missing)
+                    firewall=missing
+                    firewall_detail="no Windows firewall rule for keep-awake"
+                    ;;
+                firewall=n/a) firewall="n/a" firewall_detail="no WSL network adapter in Windows (mirrored networking)" ;;
+            esac
+        done < <(_dns::windows_facts "$want_dns" "$thumbprint" "$firewall_rule")
+    fi
+
+    if [ -z "$want_dns" ]; then
+        libc_detail="$dns_detail"
+    elif [ "$(_dns::resolver_container_state)" != "running" ]; then
+        libc_detail="boxa_dns is not running"
+    else
+        libc="$(_dns::probe_libc)"
+        case "$libc:$dns" in
+            ok:*)       ;;
+            unknown:*)  libc_detail="the lookup failed or took too long" ;;
+            missing:ok) libc_detail="programs in this distro cannot resolve .${BOXA_LOCAL_TLD} although the Windows rule is there; check /etc/resolv.conf and /etc/nsswitch.conf" ;;
+            *)          libc_detail="programs in this distro cannot resolve .${BOXA_LOCAL_TLD}, possibly a consequence of windows-dns" ;;
+        esac
+    fi
+
+    printf 'applicable=true\n'
+    printf 'windows-dns=%s\nwindows-dns-detail=%s\n' "$dns" "$dns_detail"
+    printf 'windows-ca=%s\nwindows-ca-detail=%s\n' "$ca" "$ca_detail"
+    printf 'windows-firewall=%s\nwindows-firewall-detail=%s\n' "$firewall" "$firewall_detail"
+    printf 'wsl-libc=%s\nwsl-libc-detail=%s\n' "$libc" "$libc_detail"
 }
 
 # --- dns.conf writer ---------------------------------------------------------
@@ -1473,6 +1649,8 @@ _dns::status() {
         if [ -n "$_DNS_PROBE_CAUSE" ]; then
             printf '  Cause:         %s\n' "$_DNS_PROBE_CAUSE"
         fi
+        windows_host_state::read < <(_dns::drift_report)
+        windows_host_state::print
     elif _dns::resolver_works; then
         _ok "Verification: *.${BOXA_LOCAL_TLD} resolves to 127.0.0.1."
     elif [ "$(boxa::route_domain)" = "$BOXA_LOCAL_TLD" ]; then
@@ -1481,7 +1659,7 @@ _dns::status() {
         echo "Verification: skipped (external mode active)."
     fi
 
-    _dns::status_https
+    _dns::status_https "$platform"
 }
 
 # Append the HTTPS section to `_dns::status` output: high-level state from
@@ -1504,6 +1682,10 @@ _dns::status_https() {
 
     local trust_display="(none)"
     [ -n "$platforms" ] && trust_display="$platforms"
+    # On WSL2 "Windows host state" says what is really there.
+    if [ -n "$platforms" ] && [ "${1:-}" = "wsl2" ]; then
+        trust_display+=" (recorded, not verified)"
+    fi
 
     local count=0 nearest_epoch=""
     if [ -d "$BOXA_CERTS_DIR" ]; then
@@ -1651,7 +1833,7 @@ main() {
     local mode_pref="auto"
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            install|status|uninstall|purge-ca|probe|auto-transition) action="$1" ;;
+            install|status|uninstall|purge-ca|probe|drift|auto-transition) action="$1" ;;
             --local)          mode_pref="local" ;;
             --external)       mode_pref="external" ;;
             --auto)           mode_pref="auto" ;;
@@ -1684,6 +1866,7 @@ main() {
             ;;
         status)         _dns::status        || rc=$? ;;
         probe)          _dns::probe_report  || rc=$? ;;
+        drift)          _dns::drift_report  || rc=$? ;;
         auto-transition) _dns::auto_transition || rc=$? ;;
         uninstall)      _dns::uninstall     || rc=$? ;;
         purge-ca)       _dns::purge_ca      || rc=$? ;;

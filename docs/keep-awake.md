@@ -19,7 +19,10 @@ the `Boxa Keep-Awake (WSL)` Windows firewall rule, limited to TCP port 17777,
 the WSL vEthernet interface, and remote addresses on its local subnet. Declining
 UAC leaves mirrored/loopback operation available but the NAT gateway path
 blocked; enablement continues and `status` / `doctor` identify the missing rule
-as the likely cause. Disable and uninstall remove the rule best effort.
+as the likely cause. `boxa doctor` reports a missing rule also while the daemon
+is reachable without it, as `windows-firewall` under
+[Windows host state](networking.md#windows-host-state-wsl2). Disable and
+uninstall remove the rule best effort.
 
 ```bash
 boxa keep-awake enable

@@ -173,8 +173,12 @@ EOF
 cat > "$TMPROOT/bin/powershell.exe" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$*" == *Get-NetFirewallRule* ]]; then
-    [ -f "$KEEP_AWAKE_TEST_FIREWALL_RULE" ]
-    exit
+    case "${KEEP_AWAKE_TEST_FIREWALL_QUERY:-answer}" in
+        fail) exit 1 ;;
+        hang) /bin/sleep 30 ;;
+    esac
+    [ -f "$KEEP_AWAKE_TEST_FIREWALL_RULE" ] || exit 3
+    exit 0
 fi
 if [ "${1:-}" = -NoProfile ] && [ "${2:-}" = -EncodedCommand ]; then
     outer="$(printf '%s' "${3:-}" | base64 -d | iconv -f UTF-16LE)"
@@ -1272,6 +1276,27 @@ assert_contains "boxa doctor reports absent firewall rule by name" \
 assert_contains "boxa doctor names absent firewall rule as likely cause" \
     'missing Windows firewall rule "Boxa Keep-Awake (WSL)" is the likely cause' \
     "$boxa_doctor_output"
+
+# A failed or timed-out query is not a missing rule: no diagnosis, no UAC.
+export BOXA_KEEP_AWAKE_INTEROP_TIMEOUT_SECONDS=0.3
+for firewall_query in fail hang; do
+    export KEEP_AWAKE_TEST_FIREWALL_QUERY="$firewall_query"
+    : > "$KEEP_AWAKE_TEST_LOG"
+    unknown_firewall_status="$("$KEEP_AWAKE" status)"
+    assert_contains "status reports an unknown firewall rule ($firewall_query)" \
+        "Windows firewall rule: unknown (Boxa Keep-Awake (WSL))" \
+        "$unknown_firewall_status"
+    assert_not_contains "status gives no diagnosis for it ($firewall_query)" \
+        "Diagnosis:" "$unknown_firewall_status"
+    assert_eq "heal-firewall declines without an answer ($firewall_query)" declined \
+        "$("$KEEP_AWAKE" heal-firewall >/dev/null 2>&1 && printf healed || printf declined)"
+    assert_contains "enable says that the rule could not be checked ($firewall_query)" \
+        "could not check Windows firewall rule" "$("$KEEP_AWAKE" enable 2>&1)"
+    assert_not_contains "no answer never elevates ($firewall_query)" \
+        "firewall " "$(cat "$KEEP_AWAKE_TEST_LOG")"
+done
+unset KEEP_AWAKE_TEST_FIREWALL_QUERY BOXA_KEEP_AWAKE_INTEROP_TIMEOUT_SECONDS
+
 export KEEP_AWAKE_TEST_FIREWALL_ELEVATION=success
 export KEEP_AWAKE_TEST_LOOPBACK_HEALTHY=true
 export KEEP_AWAKE_TEST_GATEWAY_HEALTHY=true

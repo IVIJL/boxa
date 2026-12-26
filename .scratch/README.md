@@ -7,7 +7,9 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-None.
+| Feature | Artifact | Next action | Last reviewed |
+| ------- | -------- | ----------- | ------------- |
+| WSL host-state drift detection | Issues [01](wsl-host-state-drift-detection/issues/01-detect-missing-windows-nrpt-and-ca.md) → [02](wsl-host-state-drift-detection/issues/02-repair-windows-host-state.md) | AFK batch 01 → 02 (native Opus 5.6), then one Codex review of the whole feature, then the host test of 02. | 2026-12-26 |
 
 ### Planned
 
@@ -17,7 +19,6 @@ None.
 | Boxa dashboard in the browser | [Issue 01](boxa-dashboard/issues/01-live-dashboard-design.md) · [Notes](boxa-dashboard/NOTES.md) | Grill live Project controls, network logs, CLI updates and the rebase approval flow with Claude. Draft a PRD and proposed ADR for independent review before implementation. | 2026-12-22 |
 | Forge access broker | `forge-access-broker/NOTES.md` | Grill the `glab`, `gh` and Git transport threat model, then decide whether to create a PRD. | 2026-08-28 |
 | Memory-pressure livelock | `memory-pressure-livelock/PRD.md` | Grill the PRD and validate nested-cgroup feasibility before splitting it into issues. | 2026-08-28 |
-| WSL host-state drift detection | `wsl-host-state-drift-detection/issues/01-detect-missing-windows-nrpt-and-ca.md` | Triage the issue (scope confirmed 2026-12-15: NRPT, Windows CA and keep-awake firewall rule checks in `doctor` / `dns-status`), then set `ready-for-agent`. | 2026-12-15 |
 
 ### Waiting for human
 

@@ -69,6 +69,17 @@ the real resolution path told the truth.
    the sslip HTTPS URL works only because of it. Skipping certs in
    degradation would silently downgrade the one URL form the user is
    told to rely on.
+7. **The Windows host state is a separate, read-only check** (added
+   2026-12-26). The probes of point 1 ask `boxa_dns` directly, so they
+   stay healthy when a distro is moved to another Windows that has
+   neither the NRPT rule nor the mkcert root CA nor the keep-awake
+   firewall rule. `dns-install.sh drift` compares what boxa installed
+   with what one unelevated PowerShell call finds there, and resolves a
+   `.test` name through libc. `dns-status` and `doctor` show the result;
+   confirmed drift makes `doctor` exit 1. It never changes
+   `active_domain`: if a missing rule counted as a broken path, the
+   degraded state would refuse to install that very rule. A query that
+   fails or times out is `unknown`, never drift.
 
 ## Consequences
 

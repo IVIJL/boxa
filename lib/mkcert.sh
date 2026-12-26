@@ -144,6 +144,20 @@ _mkcert::ca_fingerprint() {
     _mkcert::_sha256_file "$caroot/rootCA.pem"
 }
 
+# Print the thumbprint under which Windows lists the current root CA: SHA-1 of
+# the DER certificate, 40 hexadecimal digits. Fails when rootCA.pem cannot be
+# read as a certificate.
+_mkcert::ca_thumbprint() {
+    local caroot thumbprint
+    caroot="$(_mkcert::caroot)" || return 1
+    thumbprint="$(openssl x509 -in "$caroot/rootCA.pem" -noout -fingerprint -sha1 2>/dev/null)" \
+        || return 1
+    thumbprint="${thumbprint#*=}"
+    thumbprint="${thumbprint//:/}"
+    [[ "$thumbprint" =~ ^[0-9A-Fa-f]{40}$ ]] || return 1
+    printf '%s' "$thumbprint"
+}
+
 # Install the mkcert local root CA into the host's native trust store.
 #
 # Native behaviour by platform:

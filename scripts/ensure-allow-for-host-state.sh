@@ -287,7 +287,10 @@ ensure_wsl_app_id() {
     local ps_cmd
     ps_cmd="\$RegPath = 'HKCU:\\Software\\Classes\\AppUserModelId\\${WSL_APP_ID}'; if (Test-Path \$RegPath) { exit 0 }; New-Item -Path \$RegPath -Force | Out-Null; Set-ItemProperty -Path \$RegPath -Name DisplayName -Value 'Boxa'; if (Test-Path \$RegPath) { exit 10 } else { exit 1 }"
     local rc=0
-    powershell.exe -NoProfile -Command "$ps_cmd" >/dev/null 2>&1 || rc=$?
+    # Bounded, because `boxa doctor` and `boxa update` run this step and wedged
+    # Windows interop must not hold them forever.
+    timeout -k 1 "${BOXA_ALLOW_FOR_INTEROP_TIMEOUT_SECONDS:-10}" \
+        powershell.exe -NoProfile -Command "$ps_cmd" </dev/null >/dev/null 2>&1 || rc=$?
     case "$rc" in
         0)
             _noop_msg "Windows toast AppId $WSL_APP_ID already registered — skipping."

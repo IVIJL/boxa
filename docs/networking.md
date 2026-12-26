@@ -210,6 +210,25 @@ needed):
 | Linux + NetworkManager-dnsmasq | drop-in `/etc/NetworkManager/dnsmasq.d/boxa.conf` (`server=/test/127.0.0.1`) |
 | WSL2 | both of the above for the WSL2-side CLI, **plus** a Windows NRPT rule (`Add-DnsClientNrptRule -Namespace .test -NameServers 127.0.0.1`) via UAC-elevated PowerShell so the Windows browser resolves too |
 
+### Windows host state (WSL2)
+
+A WSL2 distro moved to another Windows (export/import, new PC) keeps its Boxa
+configuration, but not what Boxa installed in Windows. `boxa dns-status` and
+`boxa doctor` therefore look at Windows itself, without elevation and without
+changing anything:
+
+| Item | Checked | When |
+|------|---------|------|
+| `windows-dns` | the Windows DNS (NRPT) rule that sends `.test` to `127.0.0.1` | local mode, `.test` active |
+| `windows-ca` | the current mkcert root CA, by thumbprint, in `LocalMachine\Root` or `CurrentUser\Root` | HTTPS on and `windows` recorded as a trust store |
+| `windows-firewall` | the firewall rule of [keep-awake](keep-awake.md) | keep-awake enabled, not with mirrored networking |
+| `wsl-libc` | a `.test` name through `getent hosts`, as programs in the distro resolve it | as `windows-dns`, while `boxa_dns` runs |
+
+`missing` comes with its repair command, `boxa doctor --fix <item>`. `conflict`
+means a `.test` rule for another DNS server, which Boxa leaves to you.
+`unknown` means that Windows gave no answer in time. With `missing`, `conflict`
+or a `wsl-libc` failure next to a healthy rule, `boxa doctor` exits 1.
+
 Mode preference is persisted in `~/.config/boxa/dns.conf`. Switching mode
 (`boxa dns-install --external`) only flips which URL `boxa port` and
 `boxa ports` print — Traefik keeps accepting both forms.
@@ -271,7 +290,9 @@ ask again until you explicitly run `boxa dns-install --enable-https`.
   re-install the new CA.
 - **`boxa dns-status` HTTPS section** — shows `active`, `optout`, CA fingerprint
   (`sha256:...`), trust-store platforms (`linux,windows,macos`), and the
-  project-cert inventory with the nearest expiry date.
+  project-cert inventory with the nearest expiry date. The trust stores are what
+  Boxa recorded at installation; on WSL2 `windows-ca` under
+  [Windows host state](#windows-host-state-wsl2) says whether the CA is there.
 
 ## Troubleshooting
 

@@ -5289,6 +5289,9 @@ if [ "$MODE" = "doctor" ]; then
     # shellcheck source=lib/provisioning.sh
     source "$BOXA_DIR/lib/provisioning.sh"
 
+    # shellcheck source=lib/windows-host-state.sh
+    source "$BOXA_DIR/lib/windows-host-state.sh"
+
     # Functional DNS path probing applies only on WSL2. The DNS script owns
     # the reusable probe helpers and exposes this stable key=value report so
     # doctor need not duplicate either platform detection or verdict logic.
@@ -5328,6 +5331,15 @@ if [ "$MODE" = "doctor" ]; then
         fi
     }
 
+    # What boxa installed on the Windows host and what is there now. Read-only;
+    # the report is empty outside WSL2.
+    _doctor_check_windows_host_state() {
+        [ -x "$BOXA_DIR/scripts/dns-install.sh" ] || return 0
+        windows_host_state::read \
+            < <("$BOXA_DIR/scripts/dns-install.sh" drift 2>/dev/null || true)
+        windows_host_state::print
+    }
+
     # Parse `[--fix [step…]]`.
     DOCTOR_FIX=false
     DOCTOR_FIX_STEPS=()
@@ -5364,6 +5376,16 @@ if [ "$MODE" = "doctor" ]; then
     }
 
     _doctor_print_summary() {
+        local -a ok_steps=()
+        # The Windows host state above already names the firewall rule.
+        local firewall_state hidden_line='^$'
+        firewall_state="$(windows_host_state::get windows-firewall)"
+        [ -z "$firewall_state" ] || hidden_line='^Windows firewall rule:'
+        for _step in "${BOXA_PROVISIONING_OK[@]}"; do
+            # Reachable today, but not as installed: no "Already OK".
+            [ "$_step:$firewall_state" != keep-awake:missing ] || continue
+            ok_steps+=("$_step")
+        done
         echo ""
         echo "=== boxa doctor summary ==="
         if [ "${#BOXA_PROVISIONING_REPAIRED[@]}" -gt 0 ]; then
@@ -5372,9 +5394,9 @@ if [ "$MODE" = "doctor" ]; then
                 _doctor_print_step "$_step"
             done
         fi
-        if [ "${#BOXA_PROVISIONING_OK[@]}" -gt 0 ]; then
+        if [ "${#ok_steps[@]}" -gt 0 ]; then
             echo "Already OK:"
-            for _step in "${BOXA_PROVISIONING_OK[@]}"; do
+            for _step in "${ok_steps[@]}"; do
                 _doctor_print_step "$_step"
             done
         fi
@@ -5409,9 +5431,11 @@ if [ "$MODE" = "doctor" ]; then
         if printf '%s\n' "${BOXA_PROVISIONING_OK[@]}" \
             "${BOXA_PROVISIONING_REPAIRED[@]}" | grep -qx keep-awake; then
             "$BOXA_DIR/scripts/ensure-keep-awake.sh" status 2>/dev/null \
-                | grep -E '^(Relay target:|Windows firewall rule:|Diagnosis:)' || true
+                | grep -E '^(Relay target:|Windows firewall rule:|Diagnosis:)' \
+                | grep -v "$hidden_line" || true
         elif printf '%s\n' "${BOXA_PROVISIONING_MISSING[@]}" | grep -qx keep-awake; then
-            "$BOXA_DIR/scripts/ensure-keep-awake.sh" doctor 2>/dev/null || true
+            "$BOXA_DIR/scripts/ensure-keep-awake.sh" doctor 2>/dev/null \
+                | grep -v "$hidden_line" || true
         fi
         # Which Python the host commands use (issue 21); always one line.
         if [ -x "$BOXA_DIR/scripts/ensure-host-python.sh" ]; then
@@ -5453,6 +5477,7 @@ if [ "$MODE" = "doctor" ]; then
         fi
         _doctor_probe_dns_path
         _doctor_print_dns_path
+        _doctor_check_windows_host_state
         _doctor_print_summary
         if [ "${#BOXA_PROVISIONING_MISSING[@]}" -gt 0 ]; then
             echo "Still not configured after --fix (the repair did not resolve these):"
@@ -5469,6 +5494,7 @@ if [ "$MODE" = "doctor" ]; then
         boxa::run_provisioning default
         _doctor_probe_dns_path
         _doctor_print_dns_path
+        _doctor_check_windows_host_state
         _doctor_print_summary
         if [ "${#BOXA_PROVISIONING_MISSING[@]}" -gt 0 ]; then
             echo "Not configured (elective — run the command to set up):"
@@ -5504,6 +5530,11 @@ if [ "$MODE" = "doctor" ]; then
         for _step in "${BOXA_PROVISIONING_FAILED[@]}"; do echo "  - $_step"; done
         echo ""
         echo "One or more provisioning steps failed; see output above."
+        exit 1
+    fi
+    if windows_host_state::drifted; then
+        echo ""
+        echo "The Windows host state above needs your action."
         exit 1
     fi
     # A missing prerequisite is a non-zero signal even though doctor cannot fix

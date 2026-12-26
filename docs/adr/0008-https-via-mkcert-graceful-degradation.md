@@ -300,7 +300,8 @@ Display HTTPS state alongside DNS state:
 
 - `https_active` true/false
 - CA fingerprint (short form, first 12 chars)
-- Trust stores covered (from `ca_installed_platforms`)
+- Trust stores covered (from `ca_installed_platforms`; recorded, not verified.
+  On WSL2 `windows-ca` checks the Windows stores, ADR 0024 § 7)
 - Count of project certs in `certs/`
 - Nearest expiry across all project certs
 
