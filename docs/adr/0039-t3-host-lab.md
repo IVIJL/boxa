@@ -78,6 +78,15 @@ composer retains responsibility for authorizing and sending the message.
 Abort when the route, draft, permissions or selected model change while
 waiting. Do not retry sends or fall back to a host provider on error.
 
+Support T3's **No project** chats only through the optional native HOST
+providers. Match the launch directory to a direct child of the Lab's
+canonical scratch root and to an active thread's exact worktree in the
+local T3 projection. A directory name alone cannot authorize a launch.
+On startup, scope the choices to the scratch project ID. Keep the global
+instances disabled. Preserve explicit HOST opt-outs and the Supervised
+default. Never register the scratch root as a Boxa Project, wake a Container
+for it, or use HOST as a fallback for a Boxa instance.
+
 Store defaults in the host's private Lab directory as an elective step
 under ADR 0017. Seed T3's own visual preferences in each browser. Keep
 server and import defaults Supervised. Resolve the individual web send's

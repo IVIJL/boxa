@@ -41,7 +41,10 @@ def agent(target, kind, args):
         target = workspace
     elif (target, kind) not in routing.INSTANCES:
         raise ValueError("Invalid launcher or terminal outside the lab")
-    if workspace is None and cwd not in (LAB, DATA, DATA / "userdata", Path.home(), Path("/")):
+    if cwd.is_relative_to(DATA / "scratch"):
+        if target != "host" or not routing.scratch_thread(cwd):
+            raise RuntimeError("Select HOST WSL in an active T3 'No project' thread")
+    elif workspace is None and cwd not in (LAB, DATA, DATA / "userdata", Path.home(), Path("/")):
         raise RuntimeError("Unregistered lab checkout")
     if target == "host":
         if not preferences.load()["offerHost"]:
@@ -112,7 +115,6 @@ def setup(*, running):
     if running:
         return
     routing.reload_routes()
-    ids = routing.project_ids() if routing.DB.is_file() else {}
     ATTACH.mkdir(parents=True, exist_ok=True)
     wrappers()
     config = DATA / "userdata/settings.json"
@@ -130,7 +132,7 @@ def setup(*, running):
         Path(out.name).replace(LAB / "previous-fallback.json")
         print("Global model fallback disabled. Previous choice saved in previous-fallback.json.", file=sys.stderr)
     tmp = config.with_suffix(".lab.tmp")
-    tmp.write_text(json.dumps(routing.configure(settings, ids), indent=2) + "\n")
+    tmp.write_text(json.dumps(routing.configure_startup(settings), indent=2) + "\n")
     tmp.replace(config)
 
 

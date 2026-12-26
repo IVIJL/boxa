@@ -25,6 +25,20 @@ to the same chooser in an already paired profile, visit http://127.0.0.1:39831/.
    always use **Projekty**. T3's generic add-folder action bypasses Boxa
    registration. The lab has its own T3 database.
 
+## No project
+
+Select **No project** and a **HOST WSL** instance of Claude or Codex with
+`offerHost` enabled. Specify the target directories in your message. The
+agent runs as your host user, outside a Container, subject to the selected
+CLI's permissions. The Lab starts it in the thread's own scratch directory.
+No Project enrollment, Boxa terminal or automatic Container start is involved.
+
+On startup the Lab scopes the HOST choices to T3's existing scratch project,
+keeping explicit per-provider opt-outs. For a newly created **No project**
+workspace, reopen the Lab when idle if these choices are missing. Leave
+global providers disabled. The web Auto default for registered Projects
+does not extend to scratch chats.
+
 ## Wake on send
 
 Opening history and background probes leave Containers stopped. When
@@ -217,7 +231,7 @@ An offline Boxa never falls back to running the agent on WSL.
 
 ## Checks
 
-From this directory use `python3 -IB test_lab.py`,
+From this directory use `python3 -IB test_lab.py`, `python3 -IB test_scratch.py`,
 `python3 -IB test_wake.py`, `node test_wake.cjs`, `node test_ready.cjs`,
 `python3 -IB test_controls.py`,
 `python3 -IB test_worktrees.py`,

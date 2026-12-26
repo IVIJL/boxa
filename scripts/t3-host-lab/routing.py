@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess as sp
 import time
+from contextlib import closing
 from pathlib import Path
 
 import preferences
@@ -129,15 +130,46 @@ def open_db():
 
 
 def registered():
-    with open_db() as db:
+    with closing(open_db()) as db:
         return {path: pid for path, pid in db.execute(
             "SELECT workspace_root,project_id FROM projection_projects "
             "WHERE deleted_at IS NULL AND archived_at IS NULL")}
 
 
-def project_ids():
-    found = registered()
-    return {k: found[str(p)] for k, p in ROOTS.items() if str(p) in found}
+def scratch_thread(cwd):
+    """Match T3's actual No project worktree, never an arbitrary host directory."""
+    root = DATA / "scratch"
+    if cwd.parent != root or cwd.resolve() != cwd:
+        return False
+    with closing(open_db()) as db:
+        return db.execute("""
+            SELECT 1 FROM projection_projects p
+            JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id
+            WHERE p.workspace_root = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND json_extract(t.payload_json, '$.worktreePath') = ?
+            LIMIT 1
+        """, (str(root), str(cwd))).fetchone() is not None
+
+
+def configure_startup(settings):
+    """Keep No project separate from both global providers and Boxa routes."""
+    found = registered() if DB.is_file() else {}
+    ids = {k: found[str(p)] for k, p in ROOTS.items() if str(p) in found}
+    options = preferences.load()
+    configure(settings, ids, options=options)
+    scratch_id = found.get(str(DATA / "scratch"))
+    overrides = settings["projectSettingsOverrides"]
+    if scratch_id and (options["offerHost"] or scratch_id in overrides):
+        entry = overrides.setdefault(scratch_id, {})
+        entry["defaultRuntimeMode"] = "approval-required"
+        choices = entry.setdefault("providerInstances", {})
+        for (target, _), key in INSTANCES.items():
+            if target == "host" and options["offerHost"]:
+                choices.setdefault(key, {"enabled": True})
+            else:
+                choices[key] = {"enabled": False}
+    return settings
 
 
 def boxa_codex_model(target, options):
