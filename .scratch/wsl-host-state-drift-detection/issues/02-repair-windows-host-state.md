@@ -103,3 +103,9 @@ recognises the scripts, so the hash check, the import and the recognition of a
 decline still need the host test
 (`.scratch/tmp/handoffs/wsl-drift-host-test.md`). That is why the criterion
 about the swapped certificate stays open.
+
+2026-12-26 — Final review of the feature (Codex `gpt-6.1-sol`, high, thread
+`01a2b3a5-ce5b-7e13-a596-d47751c1c937`, `adb219f..31e3351`): clean in round 3. Round 1
+was clean on `fd37b2c`. Then `fa8d132` let a run on a new Windows, where the
+keep-awake daemon is stopped, reach the keep-awake step. Round 2 found a second
+prompt after a declined one there, fixed in `31e3351`. Open: the host test.
