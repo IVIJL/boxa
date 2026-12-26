@@ -133,9 +133,16 @@ Not proven on a real Windows, closed by the owner with these open:
 - the Firefox policy: no Firefox was found on the host;
 - a declined UAC for the root CA; only DNS and firewall were declined.
 
-Known limitation, not repaired: when the calling Windows process puts modules of
+Known limitation, repaired below: when the calling Windows process puts modules of
 PowerShell 7 into `PSModulePath` (seen with the Codex app), Windows PowerShell 5.1 has
 no `Cert:` drive and `windows-ca` is `unknown`. That changes no exit code of plain
 `doctor`, but `--fix windows-ca` refuses to run there.
 The owner was surprised by two prompts in one `--fix`. One prompt per item is the
 spec; saying the number of prompts first would be a new issue.
+
+2026-12-26 — The limitation above is repaired: the drift query reads the root stores
+with the .NET class `X509Store`, as the import does, and needs no `Cert:` drive. The
+stub Windows of the tests now has no such drive, and the old query fails there. The
+owner ran `BOXA_DIR="$PWD" scripts/dns-install.sh drift` on the host from the
+repository: `windows-ca=ok`, all four items `ok`. The output does not show whether the
+shell came from the Codex app; the query itself is proven on a real Windows.

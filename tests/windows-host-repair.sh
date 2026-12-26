@@ -120,14 +120,14 @@ fi
 echo call >> "$WIN/calls"
 case "$script" in
     *Resolve-DnsName*) exit 0 ;;
-    *Get-DnsClientNrptRule*|*'Cert:\LocalMachine'*|*Get-NetIPAddress*)
+    *Get-DnsClientNrptRule*|*X509Store*|*'Cert:\LocalMachine'*|*Get-NetIPAddress*)
         echo snapshot >> "$WIN/snapshots"
         [ -z "${TEST_NO_ANSWER:-}" ] || exit 1
         if [[ "$script" == *Get-DnsClientNrptRule* ]]; then
             printf 'dns=%s\r\n' "$(cat "$WIN/dns")"
         fi
-        if [[ "$script" == *'Cert:\LocalMachine'* ]]; then
-            wanted="$(sed -n "s/.*LocalMachine.*Thumbprint -eq '\([0-9A-F]*\)'.*/\1/p" <<< "$script")"
+        if [[ "$script" == *X509Store* && "$script" != *Cert:* ]]; then
+            wanted="$(sed -n "s/.*Thumbprint -eq '\([0-9A-F]*\)'.*/\1/p" <<< "$script")"
             if grep -qx "$wanted" "$WIN/ca"; then printf 'ca=ok\r\n'; else printf 'ca=missing\r\n'; fi
         fi
         if [[ "$script" == *Get-NetIPAddress* ]]; then

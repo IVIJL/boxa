@@ -658,12 +658,20 @@ $(_dns::nrpt_lookup)
 } catch { }"
     fi
     # CurrentUser\Root also shows the machine store, so the machine store is
-    # asked first.
+    # asked first. The .NET class instead of the Cert: drive: the drive comes from
+    # a module, and a caller started from PowerShell 7 or an app that ships it
+    # hands down a PSModulePath where Windows PowerShell finds the wrong one.
     if [ -n "$thumbprint" ]; then
         ps_cmd+="
 try {
-    if (@(Get-ChildItem Cert:\\LocalMachine\\Root -ErrorAction Stop | Where-Object { \$_.Thumbprint -eq '${thumbprint}' }).Count -gt 0) { 'ca=ok' }
-    elseif (@(Get-ChildItem Cert:\\CurrentUser\\Root -ErrorAction Stop | Where-Object { \$_.Thumbprint -eq '${thumbprint}' }).Count -gt 0) { 'ca=user' }
+    \$trusted = {
+        param(\$location)
+        \$store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', \$location)
+        \$store.Open('ReadOnly')
+        @(\$store.Certificates | Where-Object { \$_.Thumbprint -eq '${thumbprint}' }).Count -gt 0
+    }
+    if (& \$trusted 'LocalMachine') { 'ca=ok' }
+    elseif (& \$trusted 'CurrentUser') { 'ca=user' }
     else { 'ca=missing' }
 } catch { }"
     fi

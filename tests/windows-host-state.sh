@@ -82,13 +82,15 @@ case "${TEST_POWERSHELL:-answer}" in
           printf '#< CLIXML\r\n<Objs Version="1.1.0.1"></Objs>' >&2; exit 1 ;;
 esac
 case "$script" in
-    *Get-DnsClientNrptRule*|*'Cert:\LocalMachine'*|*Get-NetIPAddress*)
+    *Get-DnsClientNrptRule*|*X509Store*|*'Cert:\LocalMachine'*|*Get-NetIPAddress*)
         printf '#< CLIXML\r\n' >&2
         if [[ "$script" == *Get-DnsClientNrptRule* ]]; then
             [ -z "${TEST_DNS-dns=ok}" ] || printf '%s\r\n' "${TEST_DNS-dns=ok}"
         fi
-        if [[ "$script" == *'Cert:\LocalMachine'* ]]; then
-            wanted="$(sed -n "s/.*LocalMachine.*Thumbprint -eq '\([0-9A-F]*\)'.*/\1/p" <<< "$script")"
+        # Like a Windows PowerShell that finds the modules of PowerShell 7 first:
+        # it has no Cert: drive.
+        if [[ "$script" == *X509Store* && "$script" != *Cert:* ]]; then
+            wanted="$(sed -n "s/.*Thumbprint -eq '\([0-9A-F]*\)'.*/\1/p" <<< "$script")"
             if [[ " ${TEST_CA_MACHINE:-} " == *" $wanted "* ]]; then printf 'ca=ok\r\n'
             elif [[ " ${TEST_CA_USER:-} " == *" $wanted "* ]]; then printf 'ca=user\r\n'
             else printf 'ca=missing\r\n'; fi
@@ -291,7 +293,7 @@ for broken in missing garbage; do
     [ "$broken" = missing ] || printf "'; evil '\n" > "$TEST_CAROOT/rootCA.pem"
     drift
     assert_field "rootCA.pem $broken: unknown" windows-ca unknown
-    assert_not_contains "rootCA.pem $broken: no certificate query" "Cert:" "$(cat "$TEST_LOG")"
+    assert_not_contains "rootCA.pem $broken: no certificate query" "X509Store" "$(cat "$TEST_LOG")"
 done
 mv "$ROOT/current.pem" "$TEST_CAROOT/rootCA.pem"
 
