@@ -85,6 +85,46 @@ class EnsureGlabConfigTests(unittest.TestCase):
             b"host: forge.example.test\nhosts:\n  forge.example.test:\n",
         )
 
+    def test_foreign_host_with_empty_token_is_dropped(self) -> None:
+        # glab's own default config writes `token:` with no value for gitlab.com.
+        for value in (b"", b" ", b" # none", b' ""', b" ''", b" null", b" ~", b" !!null", b' !!null ""'):
+            with self.subTest(value=value):
+                os.makedirs(self.config_dir, exist_ok=True)
+                with open(self.config_file, "wb") as config:
+                    config.write(
+                        b"host: forge.example.test\nhosts:\n"
+                        b"    gitlab.com:\n"
+                        b"        # What protocol to use to access the API endpoint.\n"
+                        b"        api_protocol: https\n"
+                        b"        api_host: gitlab.com\n"
+                        b"        # Your GitLab access token.\n"
+                        b"        token:" + value + b"\n"
+                        b"    forge.example.test:\n"
+                    )
+
+                result = self._run("forge.example.test", token="current")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self._read_config(),
+                    b"host: forge.example.test\nhosts:\n    forge.example.test:\n",
+                )
+
+    def test_foreign_host_with_tagged_token_is_preserved(self) -> None:
+        # glab stores a real login as `token: !!null <token>`.
+        content = (
+            b"host: forge.example.test\nhosts:\n"
+            b"    gitlab.other.test:\n"
+            b"        token: !!null keep\n"
+            b"    forge.example.test:\n"
+        )
+        self._write_config(content)
+
+        result = self._run("forge.example.test", token="current")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._read_config(), content)
+
     def test_environment_token_removes_stale_token_but_keeps_host(self) -> None:
         self._write_config(
             b"host: forge.example.test\nhosts:\n"

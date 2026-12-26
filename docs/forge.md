@@ -187,8 +187,8 @@ the Project's `~/.config/glab-cli/config.yml`:
   no token, no `gitlab.com` stub, and mode 0600.
 - If the file exists, the entrypoint reconciles it idempotently. It sets the
   default `host:` to `GITLAB_HOST`, creating the `hosts:` section and Forge host
-  entry when missing. It drops entries for other hosts that have no token,
-  including glab's default `gitlab.com` stub. If `GITLAB_TOKEN` is also set, it
+  entry when missing. It drops entries for other hosts that have no token or
+  an empty one, including glab's default `gitlab.com` stub. If `GITLAB_TOKEN` is also set, it
   removes the `token:` under the Forge host because the environment token wins
   and a stored token there can only be stale. Tokened entries for other hosts
   remain verbatim, and all other top-level settings remain untouched. The file

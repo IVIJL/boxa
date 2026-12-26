@@ -64,3 +64,14 @@ correctly alongside "env wins".
   section appeared. Needs an image rebuild on the host before the live proof
   above can pass; a `gitlab.com` entry that carries a token is kept by design
   (in-box login), so `glab auth logout --hostname gitlab.com` clears its `x`.
+- 2026-12-26: Live proof after `boxa update` to `16e42d5` failed again in the
+  `boxa` Container: the `gitlab.com` stub survived the restart. Root cause:
+  glab writes the stub with an empty `token:` line and
+  `ensure-glab-config.sh` took the mere key for a login. Fix: a foreign host
+  counts as logged in only when its token has a value (`!!null <token>`, glab's
+  form of a real login, is still kept). Two new tests, 26 pass. On a copy of the
+  live config the stub is gone and `glab auth status` prints only the Forge host
+  without an `x` line. Codex review clean in round 1 (`gpt-6.1-sol`, high,
+  thread `01a2b37e-da26-7071-a70b-b9913368bf9d`). Still open: image rebuild on
+  the host, then both live criteria above. The live config of the `boxa` Container
+  was left as it is, so it can prove the second one.

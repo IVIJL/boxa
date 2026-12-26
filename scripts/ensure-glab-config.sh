@@ -93,6 +93,14 @@ def is_token_key(line: bytes, indent: bytes) -> bool:
     return bool(separator) and normalize_entry_key(key) == b"token"
 
 
+def has_token_value(line: bytes) -> bool:
+    # glab writes an empty `token:` into its default gitlab.com entry, and a
+    # real login as `token: !!null <token>`; only the latter is a login.
+    value = strip_inline_comment(line).partition(b":")[2].strip()
+    value = value.removeprefix(b"!!null").strip()
+    return value not in (b"", b'""', b"''", b"~", b"null")
+
+
 def is_separator(line: bytes) -> bool:
     return not line.strip() or line.lstrip(b" \t").startswith(b"#")
 
@@ -209,7 +217,7 @@ else:
                     if index not in token_indexes
                 ]
             rebuilt.extend(entry_block)
-        elif token_indexes:
+        elif any(has_token_value(entry_block[index]) for index in token_indexes):
             rebuilt.extend(entry_block)
 
         # Inter-entry context must survive even when the preceding host is pruned.
