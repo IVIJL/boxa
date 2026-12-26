@@ -14,9 +14,10 @@ None.
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
 | T3 collaboration between Boxa Projects | [Issue 01](t3-boxa-collaboration/issues/01-restrict-thread-cooperation.md) | Decide how to restrict delegated work to approved Boxa providers and Projects before restoring T3 MCP in Containers. | 2026-12-22 |
-| Boxa dashboard in the browser | `boxa-dashboard/NOTES.md` | Grill the dashboard (what runs, what is allowed, what waits) and the rebase page with automatic `git rebase --continue` on "Agree" (race with the Container: `docker pause` candidate), then write a PRD. | 2026-12-22 |
+| Boxa dashboard in the browser | [Issue 01](boxa-dashboard/issues/01-live-dashboard-design.md) · [Notes](boxa-dashboard/NOTES.md) | Grill live Project controls, network logs, CLI updates and the rebase approval flow with Claude. Draft a PRD and proposed ADR for independent review before implementation. | 2026-12-22 |
 | Forge access broker | `forge-access-broker/NOTES.md` | Grill the `glab`, `gh` and Git transport threat model, then decide whether to create a PRD. | 2026-08-28 |
 | Memory-pressure livelock | `memory-pressure-livelock/PRD.md` | Grill the PRD and validate nested-cgroup feasibility before splitting it into issues. | 2026-08-28 |
+| WSL host-state drift detection | `wsl-host-state-drift-detection/issues/01-detect-missing-windows-nrpt-and-ca.md` | Triage the issue (scope confirmed 2026-12-15: NRPT, Windows CA and keep-awake firewall rule checks in `doctor` / `dns-status`), then set `ready-for-agent`. | 2026-12-15 |
 
 ### Waiting for human
 
