@@ -7,9 +7,7 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-| Feature | Artifact | Next action | Last reviewed |
-| ------- | -------- | ----------- | ------------- |
-| Delete data only by name | Issues [01](delete-data-by-name/issues/01-stop-clean-needs-the-name.md) → [02](delete-data-by-name/issues/02-remove-needs-the-name.md) | AFK batch running (native Opus 5.6, Codex final review; base `13c7836`): 01 done (`9ddd713`), 02 done (`ede4031`), Codex review round 1 fixed, round 2 running. | 2026-12-26 |
+None.
 
 ### Planned
 

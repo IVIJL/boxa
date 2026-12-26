@@ -5,8 +5,8 @@ Status: done
 ## Parent
 
 ADR 0006 (picker conventions). Related: host-test-findings
-[02](../../archive/2026-12/host-test-findings/issues/02-stop-unknown-name.md) and
-[14](../../archive/2026-12/host-test-findings/issues/14-stop-all-last.md), whose
+[02](../../host-test-findings/issues/02-stop-unknown-name.md) and
+[14](../../host-test-findings/issues/14-stop-all-last.md), whose
 behaviour stays for `stop` without `--clean`.
 
 ## Why
@@ -74,3 +74,8 @@ wrong answers, Ctrl-C and end of input included, stop and delete nothing, and
 `BOXA_PICKER_TEST_CHOICE` does not answer the question. `tests/stop-all.sh` keeps the
 proof about routes, HTTPS files, the T3 volume and a failed `docker stop` for one
 named Container. The new cases fail on `13c7836`. Not tried with a real fzf.
+
+2026-12-26 — Codex review of the whole feature (`13c7836..d29c66e`): round 1 found
+that a Ctrl-C right after the question could wait for the next Enter, fixed in
+`d29c66e` with a test that fails on the old code; round 2 clean. Not tried with a
+real `fzf`, which is not in the Container.
