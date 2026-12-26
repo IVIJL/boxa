@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[ADR 0040 — Review protected changes while sharing a Git checkout](../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [17](../../protected-changes/issues/17-git-guard-wrapper.md)
+[ADR 0040 — Review protected changes while sharing a Git checkout](../../../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [17](../../../../protected-changes/issues/17-safe-continue.md)
 
 ## What to build
 

@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-None — reported during `protected-changes`. Related: [ADR 0041](../../../docs/adr/0041-one-python-for-the-host-commands.md) (proposed).
+None — reported during `protected-changes`. Related: [ADR 0041](../../../../../docs/adr/0041-one-python-for-the-host-commands.md) (proposed).
 
 ## What to build
 

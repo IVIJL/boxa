@@ -76,4 +76,4 @@ A lead from the host agent, tried only in a sketch outside the repo: the first l
 - VS Code, the only line on stderr: after Reject `boxa: rejected, nothing was run. The rebase is still in progress.`, after Abort `boxa: aborted as you decided: git rebase --abort ran, none of the programs did.` The owner's retelling of both dialogs fits. `setlocale` is in the log 0 times, in host test 17 it was 69.
 - Agree without an error showed nothing. Agree with a failing program showed only `git rebase --continue`, the last line of Git's own error; plain Git prints the same.
 - 1000 `git status`: 2.0 s without the wrapper, 4.2 s with it.
-- Of 155 tests one failed once, the pause test. It measures with the wall clock, which jumps on that host: [host-test-findings 08](../../host-test-findings/issues/08-pause-test-clock.md).
+- Of 155 tests one failed once, the pause test. It measures with the wall clock, which jumps on that host: [host-test-findings 08](../../archive/2026-12/host-test-findings/issues/08-pause-test-clock.md).

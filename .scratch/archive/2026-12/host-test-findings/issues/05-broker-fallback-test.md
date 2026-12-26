@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[ADR 0040 — Review protected changes while sharing a Git checkout](../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [16](../../protected-changes/issues/16-mcp-broker-view.md)
+[ADR 0040 — Review protected changes while sharing a Git checkout](../../../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [16](../../../../protected-changes/issues/16-mcp-broker-view.md)
 
 ## What to build
 

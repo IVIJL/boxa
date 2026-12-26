@@ -1,10 +1,10 @@
 # 15 — A DANGER notification says what to do next, without an ID to type
 
-Status: in-progress
+Status: done
 
 ## Parent
 
-[ADR 0040 — Review protected changes while sharing a Git checkout](../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [20](../../protected-changes/issues/20-danger-notification-page.md)
+[ADR 0040 — Review protected changes while sharing a Git checkout](../../../../../docs/adr/0040-protected-changes-in-a-shared-checkout.md) (proposed), issue [20](../../../../protected-changes/issues/20-danger-notification-page.md)
 
 ## What to build
 
@@ -25,9 +25,9 @@ one (31 characters each, the limit is 36).
 - [x] The text fits the limit of issue [07](07-danger-toast-shows-the-way-on.md).
 - [x] `docs/review.md` and `docs/protected-git.md` match.
 - [x] After the server was killed, the notification is replaced without a new alert by one without a link that names the terminal command. A click while the server runs stays as it is. (Added 2026-12-26, owner's decision.)
-- [ ] After the server was killed, the replacement pops up on the screen. An orderly end stays quiet. (Added 2026-12-26, owner's decision; replaces "without a new alert" above.)
-- [ ] Host run on WSL2: with the server killed, the owner says from the notification alone what to do, and it works.
-  Failed 2026-12-26 on `5dcdcb9`, see the comment. On `b9dabad` the command was understood, but the popup had gone from the screen. Repeat with the popup: `.scratch/tmp/handoffs/host-test-findings-4.md`.
+- [x] After the server was killed, the replacement pops up on the screen. An orderly end stays quiet. (Added 2026-12-26, owner's decision; replaces "without a new alert" above.)
+- [x] Host run on WSL2: with the server killed, the owner says from the notification alone what to do, and it works.
+  Failed 2026-12-26 on `5dcdcb9`, see the comment. On `b9dabad` the command was understood, but the popup had gone from the screen. Passed with the popup on `1a75ff0`.
 
 ## Blocked by
 
@@ -86,3 +86,9 @@ None — can start immediately.
 - Unchanged: the next server replaces quietly, which takes the popup off the screen again.
 - Tests: one new and two extended; three failures with the watcher from before. `test_review_watch`, `_danger`, `_notify`, `_lifecycle`, `_approval`: 196, OK. No Windows has shown the popup yet.
 - Codex review (uncommitted diff on `b9dabad`, `gpt-6.1-sol`, effort high, thread `01a2b22a-9e80-7bf2-ac3e-8a031ad14ffc`): clean in round 1.
+
+**2026-12-26, host run on `1a75ff0`: passed** (`.scratch/tmp/handoffs/host-test-findings-4-result.md`).
+
+- After `kill -9` the popup "In a terminal: boxa review show" came on the screen and was still there 15 s later. Once in the history, without a link; the watcher had ended. It took about 20 s, because WSL could not start Windows programs at that moment (kernel `page allocation failure: order:7`, twice, 10 s apart); on `b9dabad` it took 0.9 s.
+- The owner again clicked first, nothing happened, and said they would go to the terminal and type the command. They ran it, through a `boxt` command made for the test copy, and it showed the state.
+- After `kill -TERM` the popup went away, none came back, and one notification without a link stayed in the history.

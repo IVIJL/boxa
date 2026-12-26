@@ -1,6 +1,6 @@
 # 20 — Open the found rebase lines from the DANGER notification and resolve them there
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -44,8 +44,8 @@ command and the guard.
   Proven with Ubuntu's `git 1:2.43.0-1ubuntu7.5` in a container, not on the host itself.
 - [x] Keep holds for exactly the state that was shown. The same state is not announced again, also after a restart of the review server. Any change is.
 - [x] Everything also works with a terminal alone through `boxa review`, with a confirmation on the terminal.
-- [ ] A click on an old notification does not end in a browser connection error without an explanation. Decide how: remove the notification when its state or server ends, or use an address that can always explain.
-  Host test 20: Windows removes the toasts when the state is decided or the server ends, and a used link is explained. Open: after `kill -9` a click ends in the browser's connection error, and the terminal command was not visible in the notification. [Issue host-test-findings 07](../../host-test-findings/issues/07-danger-toast-shows-the-way-on.md) made it visible. The owner still could not tell what to do next, so this waits for [host-test-findings 15](../../host-test-findings/issues/15-danger-way-on.md), where a process now replaces the notification of a killed server. Its host run is open.
+- [x] A click on an old notification does not end in a browser connection error without an explanation. Decide how: remove the notification when its state or server ends, or use an address that can always explain.
+  Host test 20: Windows removes the toasts when the state is decided or the server ends, and a used link is explained. Open: after `kill -9` a click ends in the browser's connection error, and the terminal command was not visible in the notification. [Issue host-test-findings 07](../../archive/2026-12/host-test-findings/issues/07-danger-toast-shows-the-way-on.md) made it visible. The owner still could not tell what to do next, so this waits for [host-test-findings 15](../../archive/2026-12/host-test-findings/issues/15-danger-way-on.md), where a process now replaces the notification of a killed server. Its host run passed on `1a75ff0`: the replacement pops up and names the terminal command. A click between the kill and the replacement still ends in the connection error.
 - [x] The notification sent by the launcher when a Container starts without a terminal opens the same page.
 - [x] One state gives one notification. In host test 13 the launcher and the newly started review server both announced the same state.
 - [x] Host run on WSL2 with the real notification: Remove, Abort and Keep, each from the click.
@@ -98,3 +98,5 @@ None. Shares the page and the fingerprint with issue [18](18-rebase-approval.md)
 - One notification at a start without a terminal; the new server did not repeat it. Remove, Abort and Keep each from the click. The Container was paused for about 0.6 s and ran again, none of the programs ran. A changed state was refused and shown anew. The terminal commands passed too.
 - Old notifications: gone after a decision, also from the screen; after an ordered end of the server one without a link stays; the next server replaces quietly; a used link answers 403 and says why.
 - **Finding:** Windows shows the title and four lines, the notification centre less. The text ended before `boxa review show ID`, and a click on a notification without a link or with a killed server removes it. This is host-test-findings 07 and the reason why this issue stays open.
+
+**2026-12-26:** Closed. The last open criterion passed in the host run of [host-test-findings 15](../../archive/2026-12/host-test-findings/issues/15-danger-way-on.md) on `1a75ff0`.

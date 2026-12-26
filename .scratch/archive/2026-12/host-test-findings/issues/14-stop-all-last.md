@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[ADR 0006 — Interactive picker conventions](../../../docs/adr/0006-interactive-picker-conventions.md)
+[ADR 0006 — Interactive picker conventions](../../../../../docs/adr/0006-interactive-picker-conventions.md)
 
 ## What to build
 
