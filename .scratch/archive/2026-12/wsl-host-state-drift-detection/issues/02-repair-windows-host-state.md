@@ -1,6 +1,6 @@
 # 02 — Repair missing Windows host state from `boxa doctor --fix`
 
-Status: ready-for-human
+Status: done
 
 ## Parent
 
@@ -71,11 +71,11 @@ Each repair changes only its own item.
 - [x] Declined UAC: exit 1, clear text, one prompt per item also for the firewall rule in a bare `--fix` and for the NRPT rule when the resolver drop-in is missing too, `https.conf`, `dns.conf` and keep-awake state unchanged, asked again next time.
 - [x] `--fix windows-ca` with a missing resolver drop-in does not start the DNS installer.
 - [x] Foreign `.test` rule: nothing added, exit 1, also for `dns-install --local`.
-- [ ] A certificate swapped after staging is not imported. A `%TEMP%` path with an apostrophe works.
+- [ ] A certificate swapped after staging is not imported. A `%TEMP%` path with an apostrophe works. **Accepted exception:** proven only with the stub Windows of `tests/windows-host-repair.sh`, not on a real one.
 - [x] Unknown id exits 3 before any repair. Mixed Windows and registry ids work.
 - [x] Healthy host and hosts without WSL2: `--fix` behaves as before.
 - [x] Tests with stubs that record elevated calls; docs, help and completions updated.
-- [ ] Live on the host: rule, CA and firewall rule removed one at a time, each reported, each repaired. Guide: `.scratch/tmp/handoffs/wsl-drift-host-test.md`.
+- [x] Live on the host: rule, CA and firewall rule removed one at a time, each reported, each repaired (2026-12-26, see Comments).
 
 ## Blocked by
 
@@ -109,3 +109,33 @@ about the swapped certificate stays open.
 was clean on `fd37b2c`. Then `fa8d132` let a run on a new Windows, where the
 keep-awake daemon is stopped, reach the keep-awake step. Round 2 found a second
 prompt after a declined one there, fixed in `31e3351`. Open: the host test.
+
+2026-12-26 — Host test on the owner's machine: installed clone on `ddb172d`, Ubuntu
+24.04 in WSL2, NAT, Windows PowerShell 5.1. Passed: the NRPT rule, the root CA and
+the firewall rule were removed one at a time, each was reported as `missing` with
+exit 1 and repaired alone with one UAC prompt and exit 0. A decline was recognised
+for DNS and firewall, exit 1, nothing changed, asked again. Bare `--fix` repaired
+two items with two prompts and did not install keep-awake again. A healthy host said
+"nothing to repair" three times. Without rule and daemon, `--fix windows-firewall`
+exits 1 and `--fix windows-firewall keep-awake` repairs both. `dns.conf`,
+`https.conf`, `keep-awake.conf`, the firewall filters and the list of mkcert roots
+were the same as before. The last `boxa doctor` exits 0.
+
+Confirmed from the list of open assumptions: the error id
+`CmdletizationQuery_NotFound*`, a drift query in 2.5 to 2.7 s (limit 15 s), the
+decline text, `X509Store.Add` in PowerShell 5.1, the command lines that ran.
+`boxa doctor` takes 14.0 s instead of 11.4 s (median of three).
+
+Not proven on a real Windows, closed by the owner with these open:
+- the swapped certificate and a `%TEMP%` path with an apostrophe (the exception
+  above); the good import was read back with the expected SHA-256;
+- mirrored networking (`windows-firewall: n/a`), tests only;
+- the Firefox policy: no Firefox was found on the host;
+- a declined UAC for the root CA; only DNS and firewall were declined.
+
+Known limitation, not repaired: when the calling Windows process puts modules of
+PowerShell 7 into `PSModulePath` (seen with the Codex app), Windows PowerShell 5.1 has
+no `Cert:` drive and `windows-ca` is `unknown`. That changes no exit code of plain
+`doctor`, but `--fix windows-ca` refuses to run there.
+The owner was surprised by two prompts in one `--fix`. One prompt per item is the
+spec; saying the number of prompts first would be a new issue.
