@@ -1,4 +1,4 @@
-"""Real-PTY coverage of `boxa stop`: named boxes and Containers that have ended."""
+"""Real-PTY coverage of `boxa stop`: named boxes, deleted data, ended Containers."""
 
 from __future__ import annotations
 
@@ -82,9 +82,12 @@ CANCELS = (b"q\n", b"\n", b"\x1b\n", b"\x03", b"\x04")
 CHOICES = ["1) boxa-alpha", "2) boxa-beta", "3) boxa-ended", "a) * Stop all"]
 NO_CONTAINER = "There is no Container boxa-nosuch. Nothing is stopped before you choose."
 CLEAN_WARNING = (
-    "--clean: the data of the Container you choose is deleted too\n"
-    "(* Stop all: the data of every Container)."
+    "--clean: the data of the Project you choose is deleted too, "
+    "after you type its name."
 )
+QUESTION = "Type the name of the Project (beta) to go on: "
+REFUSED = "Nothing was stopped or deleted."
+SUFFIXES = ("history", "docker", "gh", "glab", "jobs", "t3")
 
 
 class StopNamePtyTest(unittest.TestCase):
@@ -125,8 +128,6 @@ class StopNamePtyTest(unittest.TestCase):
             ["stop"],
             ["stop", "--clean"],
             ["stop", "nosuch"],
-            ["stop", "nosuch", "--clean"],
-            ["stop", "--clean", "nosuch"],
         ):
             for answer in CANCELS:
                 with self.subTest(args=args, answer=answer):
@@ -134,9 +135,11 @@ class StopNamePtyTest(unittest.TestCase):
                     self.assertEqual(code, 1, output)
                     self.assertEqual(self._destructive_calls(), [])
                     above = output.partition("  1) ")[0]
+                    # "* Stop all" never deletes data, so --clean has none.
+                    choices = CHOICES[:3] if "--clean" in args else CHOICES
                     self.assertEqual(
-                        re.findall(r"^  [a0-9]\) .*$", output, re.M),
-                        [f"  {choice}" for choice in CHOICES],
+                        re.findall(r"^  [a-z0-9]\) .*$", output, re.M),
+                        [f"  {choice}" for choice in [*choices, "q) Cancel"]],
                     )
                     self.assertEqual(NO_CONTAINER in above, "nosuch" in args, output)
                     self.assertEqual(CLEAN_WARNING in above, "--clean" in args, output)
@@ -150,19 +153,130 @@ class StopNamePtyTest(unittest.TestCase):
         code, output = self._boxa(["stop", "nosuch"], b"a\n")
         self._assert_clean(code, output, ["alpha", "beta", "ended"])
 
-    def test_clean_deletes_only_the_data_of_the_chosen_container(self) -> None:
-        for args in (["stop", "--clean"], ["stop", "nosuch", "--clean"]):
-            with self.subTest(args=args):
-                code, output = self._boxa(args, b"2\n")
-                self.assertEqual(code, 0, output)
-                self.assertIn("Stopped + data removed: boxa-beta", output)
-                calls = self._destructive_calls()
-                self.assertIn("volume rm boxa-beta-docker", calls)
-                self.assertFalse([c for c in calls if "boxa-beta" not in c], calls)
+    def test_clean_deletes_the_chosen_project_after_its_exact_name(self) -> None:
+        kept = self._write_artifacts("alpha")
+        gone = self._write_artifacts("beta")
+        code, output = self._boxa(["stop", "--clean"], b"2\n", confirm=b"beta\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn(QUESTION, output)
+        self.assertIn("Stopped + data removed: boxa-beta", output)
+        self.assertNotIn(REFUSED, output)
+        self._assert_only_deleted("beta")
+        self.assertEqual([p for p in kept if not os.path.exists(p)], [])
+        self.assertEqual([p for p in gone if os.path.exists(p)], [])
+
+    def test_clean_says_before_the_question_what_is_deleted(self) -> None:
+        _, output = self._boxa(["stop", "--clean"], b"2\n", confirm=b"\n")
+        above = output.partition(QUESTION)[0].partition("/q): ")[2]
+        for text in (
+            "boxa-beta is stopped and this data of the Project beta is deleted:",
+            "shell history",
+            "the inner Docker: images and volumes, also databases in them",
+            "the gh login",
+            "the glab login",
+            "Jobs",
+            "T3 data",
+            "routes and HTTPS files",
+            "The files of the Project stay.",
+        ):
+            self.assertIn(text, above)
+
+    def test_clean_with_anything_but_the_exact_name_does_nothing(self) -> None:
+        artifacts = self._write_artifacts("alpha") + self._write_artifacts("beta")
+        for answer in (
+            b"nosuch\n",
+            b"alpha\n",
+            b"boxa-beta\n",
+            b"Beta\n",
+            b"bet\n",
+            b"beta \n",
+            b"y\n",
+            b"\n",
+            # Ctrl-C and the end of input, also after the name without Enter.
+            b"\x03",
+            b"beta\x03",
+            b"\x04",
+            b"beta\x04\x04",
+            # There is no second try.
+            b"\nbeta\n",
+            b"\x03beta\n",
+        ):
+            with self.subTest(answer=answer):
+                code, output = self._boxa(["stop", "--clean"], b"2\n", confirm=answer)
+                self._assert_nothing_done(code, output)
+                self.assertEqual(output.count(QUESTION), 1, output)
+                self.assertEqual(output.splitlines()[-1], REFUSED, output)
+                self.assertEqual([p for p in artifacts if not os.path.exists(p)], [])
+
+    def test_no_variable_answers_the_question(self) -> None:
+        # The hook of the numbered picker chooses, and still a person must type.
+        self.env["BOXA_PICKER_TEST_CHOICE"] = "2"
+        for answer in (b"\n", b"2\n", b"\x03"):
+            with self.subTest(answer=answer):
+                code, output = self._boxa(["stop", "--clean"], confirm=answer)
+                self._assert_nothing_done(code, output)
+                self.assertIn(QUESTION, output)
+                self.assertIn(REFUSED, output)
+        code, output = self._boxa(["stop", "--clean"], confirm=b"beta\n")
+        self.assertEqual(code, 0, output)
+        self._assert_only_deleted("beta")
+        # Without a terminal the hook does not even open the picker.
+        self._assert_name_needed(*self._boxa_without_terminal(["stop", "--clean"]))
+
+    def test_clean_with_a_name_asks_nothing(self) -> None:
+        for args in (["stop", "--clean", "alpha"], ["stop", "alpha", "--clean"]):
+            for run in (self._boxa, self._boxa_without_terminal):
+                with self.subTest(args=args, run=run.__name__):
+                    kept = self._write_artifacts("beta")
+                    gone = self._write_artifacts("alpha")
+                    code, output = run(args)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("Stopped + data removed:boxa-alpha", output)
+                    self.assertNotIn("Type the name", output)
+                    self._assert_only_deleted("alpha")
+                    self.assertEqual([p for p in kept if not os.path.exists(p)], [])
+                    self.assertEqual([p for p in gone if os.path.exists(p)], [])
+
+    def test_clean_with_an_unknown_name_is_an_error_without_a_picker(self) -> None:
+        for args in (["stop", "nosuch", "--clean"], ["stop", "--clean", "nosuch"]):
+            for run in (self._boxa, self._boxa_without_terminal):
+                with self.subTest(args=args, run=run.__name__):
+                    # On a terminal an open picker would take this answer.
+                    answer = (b"1\n",) if run == self._boxa else ()
+                    code, output = run(args, *answer)
+                    self._assert_nothing_done(code, output)
+                    self.assertEqual(
+                        output,
+                        "ERROR: There is no Container boxa-nosuch."
+                        " Nothing was stopped or deleted.\n"
+                        "Existing Containers:\n"
+                        "  boxa-alpha\n  boxa-beta\n  boxa-ended\n"
+                        "For a Project without a Container: boxa remove nosuch\n"
+                        "(deletes its data, and its forge and SSH settings too)\n",
+                    )
+
+    def test_clean_without_a_name_needs_a_terminal(self) -> None:
+        self._assert_name_needed(*self._boxa_without_terminal(["stop", "--clean"]))
+        for redirect in ("</dev/null", "2>errors"):
+            with self.subTest(redirect=redirect):
+                code, output = self._boxa(["stop", "--clean"], b"2\n", redirect)
+                if redirect == "2>errors":
+                    output += self._read_errors()
+                self._assert_name_needed(code, output)
+
+    def test_stop_without_clean_asks_no_second_question(self) -> None:
+        for answer, names in ((b"2\n", ["beta"]), (b"a\n", ["alpha", "beta", "ended"])):
+            with self.subTest(answer=answer):
+                artifacts = self._write_artifacts("alpha") + self._write_artifacts("beta")
+                code, output = self._boxa(["stop"], answer)
+                self._assert_clean(code, output, names)
+                self.assertNotIn("Type the name", output)
+                self.assertFalse([c for c in self._calls() if c.startswith("volume rm")])
+                self.assertEqual([p for p in artifacts if not os.path.exists(p)], [])
 
     def test_single_container_is_still_a_question(self) -> None:
         self.env["STOP_NAME_ONLY"] = "boxa-alpha"
-        for args in (["stop", "nosuch"], ["stop", "nosuch", "--clean"]):
+        for args in (["stop", "nosuch"], ["stop", "--clean"]):
             with self.subTest(args=args):
                 code, output = self._boxa(args, b"q\n")
                 self.assertEqual(code, 1, output)
@@ -172,35 +286,14 @@ class StopNamePtyTest(unittest.TestCase):
         self._assert_clean(code, output, ["alpha"])
 
     def test_without_a_terminal_an_unknown_name_is_an_error(self) -> None:
-        remove = (
-            "Remove the data of a Project without a Container: boxa remove nosuch"
-        )
-        for args in (["stop", "nosuch"], ["stop", "nosuch", "--clean"]):
-            with self.subTest(args=args, terminal="none"):
-                self._clear_calls()
-                result = subprocess.run(
-                    ["bash", CLI, *args],
-                    cwd=self.cwd,
-                    env=self.env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                    text=True,
-                    timeout=60,
-                )
-                self._assert_refused(result.returncode, result.stdout)
-                self.assertEqual(remove in result.stdout, "--clean" in args)
-            # A terminal is there, but the input or the messages go elsewhere.
-            for redirect in ("</dev/null", "2>errors"):
-                with self.subTest(args=args, redirect=redirect):
-                    code, output = self._boxa(args, b"a\n", redirect)
-                    if redirect == "2>errors":
-                        with open(
-                            os.path.join(self.cwd, "errors"), encoding="utf-8"
-                        ) as fh:
-                            output += fh.read()
-                    self._assert_refused(code, output)
+        self._assert_refused(*self._boxa_without_terminal(["stop", "nosuch"]))
+        # A terminal is there, but the input or the messages go elsewhere.
+        for redirect in ("</dev/null", "2>errors"):
+            with self.subTest(redirect=redirect):
+                code, output = self._boxa(["stop", "nosuch"], b"a\n", redirect)
+                if redirect == "2>errors":
+                    output += self._read_errors()
+                self._assert_refused(code, output)
 
     def test_known_name_still_stops_that_container(self) -> None:
         code, output = self._boxa(["stop", "alpha"])
@@ -334,6 +427,45 @@ class StopNamePtyTest(unittest.TestCase):
             self.assertRegex(output, f"Stopped: ?boxa-{name}\n")
         self._assert_removed(names)
 
+    def _assert_nothing_done(self, code: int, output: str) -> None:
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self._destructive_calls(), [], output)
+        self.assertEqual(self._exec_calls(), [], output)
+
+    def _assert_name_needed(self, code: int, output: str) -> None:
+        self._assert_nothing_done(code, output)
+        self.assertIn(
+            "ERROR: boxa stop --clean needs the name of the Project without a"
+            f" terminal.\n{REFUSED}\n",
+            output,
+        )
+        self.assertNotIn("Cancel", output)
+
+    def _assert_only_deleted(self, name: str) -> None:
+        self.assertEqual(
+            self._destructive_calls(),
+            [f"stop boxa-{name}", f"rm boxa-{name}"]
+            + [f"volume rm boxa-{name}-{suffix}" for suffix in SUFFIXES],
+        )
+
+    def _write_artifacts(self, project: str) -> list[str]:
+        """Write the route and HTTPS files of a Project."""
+        config = os.path.join(self.home, ".config", "boxa")
+        paths = [
+            os.path.join(config, "traefik", "dynamic", f"boxa-{project}-3000.yml"),
+            os.path.join(config, "traefik", "dynamic", f"{project}-tls.yml"),
+            os.path.join(config, "certs", f"{project}.pem"),
+        ]
+        for path in paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8"):
+                pass
+        return paths
+
+    def _read_errors(self) -> str:
+        with open(os.path.join(self.cwd, "errors"), encoding="utf-8") as fh:
+            return fh.read()
+
     def _assert_cleanup_error(self, reason: str) -> None:
         """boxa-alpha fails: named, with --all and through both picker choices."""
         everyone = ["alpha", "beta", "ended"]
@@ -392,10 +524,32 @@ class StopNamePtyTest(unittest.TestCase):
             fh.write(body)
         os.chmod(path, 0o755)
 
+    def _boxa_without_terminal(self, args: list[str]) -> tuple[int, str]:
+        self._clear_calls()
+        result = subprocess.run(
+            ["bash", CLI, *args],
+            cwd=self.cwd,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            text=True,
+            timeout=60,
+        )
+        return result.returncode, result.stdout
+
     def _boxa(
-        self, args: list[str], answer: bytes | None = None, redirect: str = ""
+        self,
+        args: list[str],
+        answer: bytes | None = None,
+        redirect: str = "",
+        confirm: bytes | None = None,
     ) -> tuple[int, str]:
-        """Run boxa on its own terminal; answer the picker if one opens."""
+        """Run boxa on its own terminal; answer the picker if one opens.
+
+        `confirm` answers the question for the name of the Project.
+        """
         self._clear_calls()
         pid, fd = pty.fork()
         if pid == 0:
@@ -420,6 +574,11 @@ class StopNamePtyTest(unittest.TestCase):
                     answered = True
                     self.assertEqual(self._destructive_calls(), [])
                     os.write(fd, answer)
+                if confirm and b") to go on: " in output:
+                    # Nothing may happen before the question is answered.
+                    self.assertEqual(self._destructive_calls(), [])
+                    os.write(fd, confirm)
+                    confirm = None
             else:
                 os.kill(pid, signal.SIGKILL)
                 self.fail(f"boxa {args} timed out:\n{output.decode(errors='replace')}")

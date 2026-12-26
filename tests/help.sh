@@ -104,6 +104,8 @@ assert_contains "stop help documents preserved project state" \
     "preserves volumes, routes, and HTTPS artifacts" "$stop_help"
 assert_contains "stop help documents closeout notification" \
     "raises a Closeout notification" "$stop_help"
+assert_contains "stop help says that clean needs the name in full" \
+    "and only of a Project named in full" "$stop_help"
 
 overview_help="$(run_boxa help)"
 assert_contains "overview advertises command help" \

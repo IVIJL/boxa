@@ -11,6 +11,9 @@
 #   picker::one  --prompt "<p>" [--header "<h>"] [--first-option "<s>"]...
 #                [--last-option "<s>"]...
 #   picker::many (the same)
+#   picker::confirm --prompt "<p>" --expect "<answer>" --refusal "<text>"
+#                   [--header "<h>"]
+#   picker::has_terminal
 #
 # --first-option may be passed multiple times. Each option string is prepended
 # to the list in order; the fallback assigns letter shortcuts `a)`, `b)`, ...
@@ -33,6 +36,15 @@
 # the text means. Esc/q/empty input still cancel with return 1. The picker
 # never echoes the accepted text to stderr because it may be a secret.
 #
+# picker::confirm asks before something is deleted. It returns 0 only when a
+# person types exactly the --expect text on the terminal. Anything else, also an
+# empty answer, Ctrl-C and the end of input, prints --refusal and returns 1.
+# There is no second try. Only the terminal answers it: no variable or flag may
+# do that, also not for tests, because it would delete data without a person.
+#
+# picker::has_terminal tells whether a person can be asked: input and messages
+# are a terminal, and /dev/tty opens.
+#
 # Override fzf detection (for tests): export BOXA_PICKER_FZF=0
 # See docs/adr/0006-interactive-picker-conventions.md.
 # =============================================================================
@@ -48,6 +60,42 @@ picker::one() {
 picker::many() {
     _picker::run many "$@"
 }
+
+# True when a person can be asked. See header comment.
+picker::has_terminal() {
+    [ -t 0 ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null
+}
+
+# Ask for an exact text. See header comment for arguments.
+#
+# The body is a subshell, so the INT trap ends only the question and the
+# caller's own trap stays. Ctrl-C is then a refusal like the others: the caller
+# gets 1 and is not ended by the signal.
+picker::confirm() (
+    prompt="" header="" expect="" refusal="" answer=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --prompt)  prompt="$2"; shift 2 ;;
+            --header)  header="$2"; shift 2 ;;
+            --expect)  expect="$2"; shift 2 ;;
+            --refusal) refusal="$2"; shift 2 ;;
+            *) echo "picker: unknown arg: $1" >&2; exit 1 ;;
+        esac
+    done
+    trap 'printf "\n%s\n" "$refusal" >&2; exit 1' INT
+
+    if [ -n "$expect" ] && picker::has_terminal; then
+        [ -n "$header" ] && printf '\n%s\n' "$header" >&2
+        printf '\n%s ' "$prompt" >&2
+        if IFS= read -r answer </dev/tty; then
+            [ "$answer" = "$expect" ] && exit 0
+        else
+            echo "" >&2
+        fi
+    fi
+    printf '%s\n' "$refusal" >&2
+    exit 1
+)
 
 # --- Private -----------------------------------------------------------------
 

@@ -35,8 +35,8 @@ rationale.
 
 Docker data is stored in a per-project named volume (`boxa-<project>-docker`).
 Images, Compose volumes, anonymous volumes, and bind-mounted data persist across
-`boxa stop`. Use `boxa stop --clean` or `boxa remove` when the Project's Docker
-data should be removed explicitly.
+`boxa stop`. Use `boxa stop --clean <project>` or `boxa remove` when the
+Project's Docker data should be removed explicitly.
 
 ## UID and GID mapping
 

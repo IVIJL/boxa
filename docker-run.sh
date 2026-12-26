@@ -60,7 +60,7 @@ Containers:
   boxa forge on|off --global     Set the durable global forge gate
   boxa forge set|unset github|gitlab
                                    Store, rotate, or remove a forge token
-  boxa stop [name] [--clean]     Stop one container (--clean removes volumes)
+  boxa stop [name] [--clean]     Stop one container (--clean name: also its data)
   boxa stop --all [--reason TOKEN]
                                    Stop every boxa Container without cleanup
   boxa remove [name|path]        Remove project data and path-keyed config
@@ -437,8 +437,11 @@ Stop one boxa Container, or stop every boxa Container non-interactively with
 --all. The all-Container path preserves volumes, routes, and HTTPS artifacts.
 Without a project, or when it has no Container, you pick the Container; nothing
 is stopped before you choose. Without a terminal a project that has no Container
-is an error. --clean also deletes the data of the Container (volumes, routes,
-HTTPS artifacts); `boxa remove` does so for a Project without a Container.
+is an error.
+--clean also deletes the data of the Project (volumes, routes, HTTPS artifacts),
+and only of a Project named in full. `boxa stop --clean` without a project asks
+you to type the name after you pick the Container. A project that has no
+Container is an error; `boxa remove` deletes the data of such a Project.
 --reason tags that run and raises a Closeout notification when it completes.
 EOF
             ;;
@@ -3880,6 +3883,24 @@ pick_container() {
     printf '%s\n' "$running" | picker::one "${args[@]}"
 }
 
+# List the data that `boxa stop --clean` deletes, one item per line, for the
+# question before it.
+project_data_list() {
+    local suffix
+    for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
+        case "$suffix" in
+            history) echo "  - shell history" ;;
+            docker)  echo "  - the inner Docker: images and volumes, also databases in them" ;;
+            gh)      echo "  - the gh login" ;;
+            glab)    echo "  - the glab login" ;;
+            jobs)    echo "  - Jobs" ;;
+            t3)      echo "  - T3 data: threads, settings, worktrees" ;;
+            *)       echo "  - $suffix" ;;
+        esac
+    done
+    echo "  - routes and HTTPS files"
+}
+
 # Open an IDE attached to a boxa container ($1 = cursor|code, $2 = optional target).
 attach_ide() {
     local ide="$1" target="${2:-}"
@@ -6476,25 +6497,46 @@ if [ "$MODE" = "stop" ]; then
             stop_single_container "$name" "$BOXA_PROJECT_NAME" ""
             exit $?
         fi
+        # Data is deleted only for a Project named in full, so no picker here.
+        if [ "$CLEAN_VOLUMES" = true ]; then
+            echo "ERROR: There is no Container $name. Nothing was stopped or deleted." >&2
+            existing_containers=$(
+                docker ps -a --filter "name=^boxa-" --format '{{.Names}}' \
+                    | filter_user_containers
+            ) || exit 1
+            if [ -n "$existing_containers" ]; then
+                echo "Existing Containers:" >&2
+                printf '%s\n' "$existing_containers" | sed 's/^/  /' >&2
+            else
+                echo "There are no boxa Containers." >&2
+            fi
+            echo "For a Project without a Container: boxa remove $BOXA_PROJECT_NAME" >&2
+            echo "(deletes its data, and its forge and SSH settings too)" >&2
+            exit 1
+        fi
         # Another box is stopped only when a person chooses it.
-        if ! { [ -t 0 ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null; }; then
+        if ! picker::has_terminal; then
             echo "ERROR: There is no Container $name. Nothing was stopped." >&2
             echo "List the Containers: boxa ls (running), docker ps -a --filter name=boxa- (all)" >&2
-            if [ "$CLEAN_VOLUMES" = true ]; then
-                echo "Remove the data of a Project without a Container: boxa remove $BOXA_PROJECT_NAME" >&2
-            fi
             exit 1
         fi
         stop_header="There is no Container $name. Nothing is stopped before you choose."
     fi
     # No argument or container not found → interactive selection
+    stop_with_all=with_all
     if [ "$CLEAN_VOLUMES" = true ]; then
-        stop_header+="${stop_header:+$'\n'}--clean: the data of the Container you choose is deleted too"
-        stop_header+=$'\n'"(* Stop all: the data of every Container)."
+        if ! picker::has_terminal; then
+            echo "ERROR: boxa stop --clean needs the name of the Project without a terminal." >&2
+            echo "Nothing was stopped or deleted." >&2
+            exit 1
+        fi
+        # Data is never deleted for all Projects at once.
+        stop_with_all=""
+        stop_header="--clean: the data of the Project you choose is deleted too, after you type its name."
     fi
     # Ctrl-C is a cancel like the others and ends with 1.
     trap 'exit 1' INT
-    selected=$(pick_container "Stop container: " "with_all" "$stop_header") || exit 1
+    selected=$(pick_container "Stop container: " "$stop_with_all" "$stop_header") || exit 1
     trap - INT
     if [ "$selected" = "* Stop all" ]; then
         interactive_container_output=$(
@@ -6509,16 +6551,8 @@ if [ "$MODE" = "stop" ]; then
         stop_containers_batched "${interactive_containers[@]}" \
             || interactive_stop_failed=true
         for c in "${interactive_containers[@]}"; do
-            proj="${c#boxa-}"
             _boxa::remove_container_after_oom_sweep "$c" || interactive_stop_failed=true
-            if [ "$CLEAN_VOLUMES" = true ]; then
-                remove_project_volumes "$proj"
-                _boxa::remove_project_route_yamls "$proj"
-                _boxa::remove_project_https_artifacts "$proj"
-                echo "Stopped + data removed:$c"
-            else
-                echo "Stopped:$c"
-            fi
+            echo "Stopped:$c"
         done
         stop_traefik_if_idle
         stop_dns_if_idle
@@ -6528,6 +6562,15 @@ if [ "$MODE" = "stop" ]; then
         fi
     else
         proj="${selected#boxa-}"
+        if [ "$CLEAN_VOLUMES" = true ]; then
+            clean_header="$selected is stopped and this data of the Project $proj is deleted:"
+            clean_header+=$'\n'"$(project_data_list)"
+            clean_header+=$'\n'"The files of the Project stay."
+            picker::confirm --header "$clean_header" \
+                --prompt "Type the name of the Project ($proj) to go on:" \
+                --expect "$proj" \
+                --refusal "Nothing was stopped or deleted." || exit 1
+        fi
         stop_single_container "$selected" "$proj" " "
     fi
     exit 0

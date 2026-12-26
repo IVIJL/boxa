@@ -462,6 +462,18 @@ else
     fail_count=$((fail_count + 1))
 fi
 
+# --- picker::confirm ---------------------------------------------------------
+# Only the refusals are here; tests/test_stop_name_pty.py types on a real pty.
+
+confirm_without_terminal() {
+    echo alpha | BOXA_PICKER_TEST_CHOICE=alpha picker::confirm \
+        --header "Deletes alpha" --prompt "Name:" --expect alpha \
+        --refusal "Nothing was deleted." 2>&1
+}
+assert_fail "confirm: refuses without a terminal" confirm_without_terminal
+assert_eq "confirm: without a terminal prints only the refusal" \
+    "Nothing was deleted." "$(confirm_without_terminal)"
+
 unset BOXA_PICKER_FZF
 
 # --- summary -----------------------------------------------------------------

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Plain-bash tests for non-interactive `boxa stop --all`.
+# Plain-bash tests for `boxa stop --all` and for `boxa stop` without a terminal.
 # Usage: bash tests/stop-all.sh
 
 set -u
@@ -383,30 +383,44 @@ assert_contains "--all cleanup rejection is clear" \
 reset_case
 mkdir -p "$_TMPROOT/home/.config/boxa/traefik/dynamic" \
     "$_TMPROOT/home/.config/boxa/certs"
-interactive_route="$_TMPROOT/home/.config/boxa/traefik/dynamic/boxa-alpha-3000.yml"
-interactive_tls="$_TMPROOT/home/.config/boxa/traefik/dynamic/alpha-tls.yml"
-interactive_cert="$_TMPROOT/home/.config/boxa/certs/alpha.pem"
-: > "$interactive_route"
-: > "$interactive_tls"
-: > "$interactive_cert"
+named_route="$_TMPROOT/home/.config/boxa/traefik/dynamic/boxa-alpha-3000.yml"
+named_tls="$_TMPROOT/home/.config/boxa/traefik/dynamic/alpha-tls.yml"
+named_cert="$_TMPROOT/home/.config/boxa/certs/alpha.pem"
+: > "$named_route"
+: > "$named_tls"
+: > "$named_cert"
+# Without a terminal the picker's test hook must not lead to deleted data.
 export BOXA_PICKER_FZF=0
 export BOXA_PICKER_TEST_CHOICE=a
-interactive_clean_output="$(run_boxa stop --clean 2>&1)"
-interactive_clean_rc=$?
-assert_eq "interactive Stop all keeps --clean semantics" "0" "$interactive_clean_rc"
-assert_contains "interactive clean reports removed data" \
-    "Stopped + data removed:boxa-alpha" "$interactive_clean_output"
-assert_eq "interactive clean removes project volumes" true \
-    "$([ "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")" -gt 0 ] && printf true || printf false)"
-assert_eq "interactive clean removes the Project T3 volume" "1" \
-    "$(line_count '^volume rm boxa-alpha-t3$' "$BOXA_STOP_TEST_DOCKER_LOG")"
-assert_eq "interactive clean removes route YAMLs" missing \
-    "$([ -f "$interactive_route" ] && printf present || printf missing)"
-assert_eq "interactive clean removes HTTPS route artifacts" missing \
-    "$([ -f "$interactive_tls" ] && printf present || printf missing)"
-assert_eq "interactive clean removes HTTPS certificates" missing \
-    "$([ -f "$interactive_cert" ] && printf present || printf missing)"
+unnamed_clean_output="$(run_boxa stop --clean 2>&1)"
+unnamed_clean_rc=$?
 unset BOXA_PICKER_FZF BOXA_PICKER_TEST_CHOICE
+assert_eq "clean without a name and a terminal exits non-zero" "1" "$unnamed_clean_rc"
+assert_contains "clean without a name and a terminal has a clear error" \
+    "boxa stop --clean needs the name of the Project without a terminal." \
+    "$unnamed_clean_output"
+assert_eq "clean without a name and a terminal touches no Container and no volume" "0" \
+    "$(line_count '^\(stop\|rm\|volume rm\) ' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "clean without a name and a terminal keeps route YAMLs" present \
+    "$([ -f "$named_route" ] && printf present || printf missing)"
+
+named_clean_output="$(run_boxa stop --clean alpha 2>&1)"
+named_clean_rc=$?
+assert_eq "named clean exits successfully" "0" "$named_clean_rc"
+assert_contains "named clean reports removed data" \
+    "Stopped + data removed:boxa-alpha" "$named_clean_output"
+assert_eq "named clean removes the six project volumes" "6" \
+    "$(line_count '^volume rm boxa-alpha-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "named clean removes no volume of another Project" "6" \
+    "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "named clean removes the Project T3 volume" "1" \
+    "$(line_count '^volume rm boxa-alpha-t3$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "named clean removes route YAMLs" missing \
+    "$([ -f "$named_route" ] && printf present || printf missing)"
+assert_eq "named clean removes HTTPS route artifacts" missing \
+    "$([ -f "$named_tls" ] && printf present || printf missing)"
+assert_eq "named clean removes HTTPS certificates" missing \
+    "$([ -f "$named_cert" ] && printf present || printf missing)"
 
 reset_case
 export BOXA_STOP_TEST_FAIL_BATCH=true
@@ -424,22 +438,47 @@ partial_cert="$_TMPROOT/home/.config/boxa/certs/alpha.pem"
 : > "$partial_route"
 : > "$partial_cert"
 export BOXA_STOP_TEST_FAIL_PARTIAL=true
+partial_output="$(run_boxa stop --clean alpha 2>&1)"
+partial_rc=$?
+assert_eq "named clean returns non-zero after a failed docker stop" "1" "$partial_rc"
+assert_contains "failed named clean still cleans the Container" \
+    "Stopped + data removed:boxa-alpha" "$partial_output"
+assert_contains "failed named clean reports the error" \
+    "ERROR: boxa-alpha had shutdown or inner cleanup errors." "$partial_output"
+assert_eq "failed named clean still removes the swept Container" "1" \
+    "$(line_count '^rm boxa-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "failed named clean still removes the project volumes" "6" \
+    "$(line_count '^volume rm boxa-alpha-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "failed named clean still removes route YAMLs" missing \
+    "$([ -f "$partial_route" ] && printf present || printf missing)"
+assert_eq "failed named clean still removes HTTPS certificates" missing \
+    "$([ -f "$partial_cert" ] && printf present || printf missing)"
+assert_eq "failed named clean still stops idle Traefik" "1" \
+    "$(line_count '^stop boxa_traefik$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "failed named clean still stops idle DNS" "1" \
+    "$(line_count '^stop boxa_dns$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+
+reset_case
+: > "$partial_route"
+: > "$partial_cert"
+export BOXA_STOP_TEST_FAIL_PARTIAL=true
 export BOXA_PICKER_FZF=0
 export BOXA_PICKER_TEST_CHOICE=a
-partial_output="$(run_boxa stop --clean 2>&1)"
-partial_rc=$?
-assert_eq "interactive Stop all returns non-zero after a failed docker stop" "1" "$partial_rc"
-assert_contains "failed interactive stop still cleans the first Container" \
-    "Stopped + data removed:boxa-alpha" "$partial_output"
-assert_contains "failed interactive stop still cleans the second Container" \
-    "Stopped + data removed:boxa-beta" "$partial_output"
+partial_all_output="$(run_boxa stop 2>&1)"
+partial_all_rc=$?
+assert_eq "interactive Stop all returns non-zero after a failed docker stop" "1" \
+    "$partial_all_rc"
+assert_contains "failed interactive stop still reports the first Container" \
+    "Stopped:boxa-alpha" "$partial_all_output"
+assert_contains "failed interactive stop still reports the second Container" \
+    "Stopped:boxa-beta" "$partial_all_output"
 assert_eq "failed interactive stop still removes swept Containers" "2" \
     "$(line_count '^rm boxa-' "$BOXA_STOP_TEST_DOCKER_LOG")"
-assert_eq "failed interactive stop still removes project volumes" true \
-    "$([ "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")" -gt 0 ] && printf true || printf false)"
-assert_eq "failed interactive stop still removes route YAMLs" missing \
+assert_eq "interactive Stop all removes no volume" "0" \
+    "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")"
+assert_eq "interactive Stop all keeps route YAMLs" present \
     "$([ -f "$partial_route" ] && printf present || printf missing)"
-assert_eq "failed interactive stop still removes HTTPS certificates" missing \
+assert_eq "interactive Stop all keeps HTTPS certificates" present \
     "$([ -f "$partial_cert" ] && printf present || printf missing)"
 assert_eq "failed interactive stop still stops idle Traefik" "1" \
     "$(line_count '^stop boxa_traefik$' "$BOXA_STOP_TEST_DOCKER_LOG")"

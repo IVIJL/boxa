@@ -83,6 +83,21 @@ accepted text to stderr because it may be a secret; the caller decides
 whether the text is meaningful. Added 2026-09-07 after a GitLab token was
 pasted into the `forge` token-source menu.
 
+**Data is deleted only for a Project named in full.** One key in a picker must
+not delete data: `boxa stop --clean playground` had no such Container, opened
+the picker with another Boxa preselected, and Enter would have deleted its data.
+So `boxa stop --clean NAME` without such a Container is an error and opens no
+picker. `boxa stop --clean` without a name opens it without "* Stop all", and
+after the choice, before anything is stopped, asks the person to type the name
+of the Project. A name given on the command line is not asked for again.
+
+**`picker::confirm` for that question.** It shows what is deleted, reads one line
+from the terminal and returns 0 only for exactly the `--expect` text. Anything
+else, also an empty answer, Ctrl-C and the end of input, prints the `--refusal`
+text and returns 1, with no second try. No environment variable or flag answers
+it, also not for tests: that would be a way to delete data without a person. The
+tests type on a real pty. Without a terminal it refuses (added 2026-12-26).
+
 **Pure-logic core (`_picker::select`).** The selection parser is split out
 from the I/O-rendering wrapper so it can be exercised by `tests/picker.sh`
 without a tty or fzf. The wrapper renders the menu to stderr, reads from
@@ -105,8 +120,8 @@ stdin, then delegates parsing to the pure function.
 - **fzf I/O testing.** Tests focus on `_picker::select`. Mocking fzf would
   require either a fake binary on `PATH` or a more elaborate harness, and
   fzf's own behavior is not the surface under test.
-- **`picker::confirm` / yes-no.** Useful future addition but not present
-  in any current call site — adding it speculatively would be premature.
+- **A yes-no question.** No call site needs one. `picker::confirm` is not one: it
+  asks for a text, because `y` is as easy to press as Enter.
 
 ## Consequences
 
