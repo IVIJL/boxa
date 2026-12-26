@@ -30,6 +30,7 @@ class Enrollment(unittest.TestCase):
                         patch.object(projects.t3,"runtime",return_value=Path("/runtime")), \
                         patch.object(projects.t3,"output",return_value=identity), \
                         patch.object(projects.t3,"ensure_container") as create, \
+                        patch.object(projects.t3,"ensure_review_server") as review, \
                         patch.object(projects.t3,"start_container") as resume:
                     started = []
                     self.assertEqual(projects.regular_container(root, wake=True,
@@ -37,8 +38,23 @@ class Enrollment(unittest.TestCase):
                     self.assertEqual(started, [] if initial == running else [(root,"id")])
                     self.assertEqual(create.called, initial is None)
                     self.assertEqual(resume.called, initial == stopped)
+                    # A start runs the launcher, which looks after the review server.
+                    self.assertEqual(review.called, initial == running)
                     if resume.called:
                         resume.assert_called_once_with(Path("/runtime"),root)
+
+    def test_an_agent_start_does_not_look_for_the_review_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            running = ("id",True,{str(root): {"Type":"bind","Source":str(root),"RW":True}})
+            identity = json.dumps({"projectKey":str(root),"project":root.name})
+            with patch.object(projects.t3,"lock",return_value=contextlib.nullcontext()), \
+                    patch.object(projects.t3,"project_names",return_value=("boxa-"+root.name,"volume")), \
+                    patch.object(projects.t3,"inspect_container",return_value=running), \
+                    patch.object(projects.t3,"output",return_value=identity), \
+                    patch.object(projects.t3,"ensure_review_server") as review:
+                self.assertEqual(projects.regular_container(root), "id")
+                review.assert_not_called()
 
     def test_wrong_mount_refused_before_wake(self):
         root = Path("/sample/project")

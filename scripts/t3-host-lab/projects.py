@@ -86,7 +86,9 @@ def regular_container(root, wake=False, on_start=None):
             raise RuntimeError("Identita Boxy neodpovídá vybrané cestě.")
         if starting and on_start:
             on_start(root, cid)
-        return cid
+    if wake and not starting:
+        t3.ensure_review_server()
+    return cid
 
 
 def add(root):

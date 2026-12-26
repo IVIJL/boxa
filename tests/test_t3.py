@@ -1,5 +1,6 @@
 """Host-side unit tests for the T3 launcher, no Docker or providers required."""
 
+import contextlib
 import importlib.util
 import json
 import signal
@@ -99,6 +100,17 @@ except KeyboardInterrupt:
             with self.assertRaisesRegex(RuntimeError, "another path"):
                 t3.ensure_container(self.path, "boxa-Two-Words", self.volume)
             run.assert_not_called()
+
+    def test_opening_a_running_container_looks_after_the_review_server(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(t3, "lock", return_value=contextlib.nullcontext()), \
+                patch.object(t3, "ensure_container", return_value="cid"), \
+                patch.object(t3, "ensure_server", return_value="env"), \
+                patch.object(t3, "bridge", return_value=1234), \
+                patch.object(t3, "ensure_review_server") as review:
+            opened = t3.ensure_project(Path(tmp).resolve())
+        self.assertEqual(opened, ("cid", "env", "http://127.0.0.1:1234"))
+        review.assert_called_once_with()
 
     def test_settings_use_the_launch_wrappers(self):
         config = t3.settings("boxa-demo")

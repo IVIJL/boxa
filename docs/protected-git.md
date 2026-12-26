@@ -456,8 +456,8 @@ written less than a second before you continue runs first. If the rebase
 then finishes, the to-do is gone and no notification follows. A line that
 waits in the to-do for more than a second is reported. Without a running
 `boxa review serve` there is no notification; the launcher starts it with
-the first protected Container and the next launcher run starts it again
-after a crash or a WSL restart.
+the first protected Container and the next launcher run, or opening a
+Project in T3, starts it again after a crash or a WSL restart.
 
 ### Resolving the state before anybody continues it
 

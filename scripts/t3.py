@@ -153,6 +153,16 @@ def start_container(release, path, timeout=120):
             raise sp.CalledProcessError(status,command)
 
 
+def ensure_review_server():
+    """Bring back a missing `boxa review serve` (ADR 0040), as an attach does.
+
+    Opening a running Container does not run the launcher. No-op without a
+    review policy. A failure is printed there and never stops the open."""
+    script = 'BOXA_DIR="$1"; source "$1/lib/protection.sh"; protection::ensure_server'
+    with contextlib.suppress(OSError, sp.TimeoutExpired):
+        sp.run(["bash", "-c", script, "boxa", ROOT], stdin=sp.DEVNULL, stdout=sys.stderr, timeout=60)
+
+
 def ensure_container(path, name, volume):
     info = inspect_container(name)
     if info:
@@ -414,6 +424,7 @@ def ensure_project(project):
             cid = ensure_container(path, name, volume)
         environment = ensure_server(cid, name, path)
         port = bridge(name, cid, environment)
+    ensure_review_server()
     return cid, environment, f"http://127.0.0.1:{port}"
 
 

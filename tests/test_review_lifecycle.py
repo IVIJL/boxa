@@ -191,6 +191,44 @@ class Processes(unittest.TestCase):
         self.assertNotEqual(new["instance"], old["instance"])
         self.assertEqual(self.servers(), [new["pid"]])
 
+    def open_in_t3(self) -> subprocess.CompletedProcess:
+        """The step of `scripts/t3.py` for a Container that already runs."""
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import t3; "
+                  "t3.ensure_review_server()")
+        return subprocess.run([sys.executable, "-I", "-c", script, rs.SCRIPTS], env=self.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=90, check=False)
+
+    def test_opening_a_running_container_in_t3_brings_a_killed_server_back(self):
+        rs.set_protected(self.env, ["c0ffee"])
+        self.run_ensure()
+        old = lifecycle.running_server(self.store)
+        for pid in rs.review_watchers(self.f.home) + [old["pid"]]:
+            os.kill(pid, signal.SIGKILL)
+        self.assertTrue(wait_until(lambda: lifecycle.running_server(self.store) is None))
+        proc = self.open_in_t3()
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        self.assertIn("boxa: Review server started", proc.stderr)
+        new = lifecycle.running_server(self.store)
+        self.assertEqual(self.servers(), [new["pid"]])
+        # One that runs already stays, and nothing is printed.
+        proc = self.open_in_t3()
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        self.assertEqual(self.servers(), [new["pid"]])
+
+    def test_a_failed_server_start_does_not_stop_the_open_in_t3(self):
+        rs.set_protected(self.env, ["c0ffee"])
+        with open(self.f.paths.policy_path, "w") as fh:
+            fh.write("not a policy")
+        proc = self.open_in_t3()
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        self.assertIn("the review server did not start", proc.stderr)
+        # Without a policy nothing runs.
+        os.unlink(self.f.paths.policy_path)
+        proc = self.open_in_t3()
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        self.assertEqual(self.servers(), [])
+
     def test_the_server_ends_with_the_last_protected_container_and_comes_back(self):
         rs.set_protected(self.env, ["c0ffee", "decaf"])
         self.run_ensure()

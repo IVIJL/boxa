@@ -107,9 +107,9 @@ Container cannot change it. There is no systemd service.
 - After a WSL restart or a server crash while a protected Container still
   runs, **no proposal and no rebase warning is delivered until the next
   launcher run**: the next `boxa` start or attach of any Project starts the
-  server again. T3 runs the launcher only to start a stopped Container, so
-  opening an already running Container in T3 does not. `boxa review status`
-  shows the missing server and exits with 1; start it by hand with
+  server again, and so does opening any Project in T3 or T3 Lab, also one
+  whose Container already runs. A new agent session in an open Project does
+  not. `boxa review status` shows the missing server and exits with 1; start it by hand with
   `boxa review serve`.
 - A failed start never stops the Container. The launcher prints that
   proposed changes and rebase warnings are not delivered and names
