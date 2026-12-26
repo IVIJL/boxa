@@ -6549,8 +6549,8 @@ if [ "$MODE" = "stop" ]; then
     # Ctrl-C is a cancel like the others and ends with 1.
     trap 'exit 1' INT
     selected=$(pick_container "Stop container: " "$stop_with_all" "$stop_header") || exit 1
-    trap - INT
     if [ "$selected" = "* Stop all" ]; then
+        trap - INT
         interactive_container_output=$(
             docker ps -a --filter "name=^boxa-" --format '{{.Names}}' \
                 | filter_user_containers
@@ -6583,6 +6583,7 @@ if [ "$MODE" = "stop" ]; then
                 --expect "$proj" \
                 --refusal "Nothing was stopped or deleted." || exit 1
         fi
+        trap - INT
         stop_single_container "$selected" "$proj" " "
     fi
     exit 0

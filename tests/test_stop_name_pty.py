@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import re
+import select
+import signal
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from boxa_pty_support import CANCELS, BoxaPtyTestCase  # noqa: E402
+from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 
 # Knows two running Containers and one that has ended. A file in
 # $STOP_NAME_STATES changes that: NAME holds the state, NAME.ends-at a part of
@@ -178,6 +182,66 @@ class StopNamePtyTest(BoxaPtyTestCase):
                 self.assertEqual(output.count(QUESTION), 1, output)
                 self.assertEqual(output.splitlines()[-1], REFUSED, output)
                 self.assertEqual([p for p in artifacts if not os.path.exists(p)], [])
+
+    def test_ctrl_c_right_after_the_question_is_not_lost(self) -> None:
+        # A Ctrl-C between the prompt and the read must not wait for an Enter.
+        # It hits that moment in a few of a hundred tries.
+        picker = os.path.join(ROOT, "lib", "picker.sh")
+        script = (
+            "trap 'exit 1' INT; . \"$0\"; "
+            "picker::confirm --prompt Type: --expect beta --refusal REFUSED || exit 1"
+        )
+        for attempt in range(150):
+            pid, fd = pty.fork()
+            if pid == 0:
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                os.execvp("bash", ["bash", "-c", script, picker])
+            output = b""
+            sent = False
+            deadline = time.monotonic() + 10
+            try:
+                while select.select([fd], [], [], deadline - time.monotonic())[0]:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+                    if not sent and b"Type:" in output:
+                        os.write(fd, b"\x03")
+                        sent = True
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    self.fail(f"Ctrl-C was lost in attempt {attempt}: {output!r}")
+            finally:
+                os.close(fd)
+                _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 1, output)
+            self.assertIn(b"REFUSED", output)
+
+    def test_the_answer_can_take_its_time(self) -> None:
+        # The read wakes up every second; what was typed so far must stay.
+        for first in (b"be", b"be\x04"):
+            with self.subTest(first=first):
+                script = (
+                    '. "$0"; picker::confirm --prompt Type: --expect beta --refusal REFUSED'
+                )
+                pid, fd = pty.fork()
+                if pid == 0:
+                    os.execvp(
+                        "bash",
+                        ["bash", "-c", script, os.path.join(ROOT, "lib", "picker.sh")],
+                    )
+                output = b""
+                while b"Type:" not in output:
+                    output += os.read(fd, 4096)
+                os.write(fd, first)
+                time.sleep(2.3)
+                os.write(fd, b"ta\n")
+                _, status = os.waitpid(pid, 0)
+                os.close(fd)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
     def test_no_variable_answers_the_question(self) -> None:
         # The hook of the numbered picker chooses, and still a person must type.

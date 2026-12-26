@@ -72,7 +72,7 @@ picker::has_terminal() {
 # caller's own trap stays. Ctrl-C is then a refusal like the others: the caller
 # gets 1 and is not ended by the signal.
 picker::confirm() (
-    prompt="" header="" expect="" refusal="" answer=""
+    prompt="" header="" expect="" refusal="" answer="" part="" status=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --prompt)  prompt="$2"; shift 2 ;;
@@ -87,7 +87,15 @@ picker::confirm() (
     if [ -n "$expect" ] && picker::has_terminal; then
         [ -n "$header" ] && printf '\n%s\n' "$header" >&2
         printf '\n%s ' "$prompt" >&2
-        if IFS= read -r answer </dev/tty; then
+        # A Ctrl-C that comes just before read blocks does not wake it, so read
+        # wakes up by itself (status over 128) and the trap runs then.
+        while :; do
+            status=0
+            IFS= read -r -t 1 part </dev/tty || status=$?
+            answer+="$part"
+            [ "$status" -gt 128 ] || break
+        done
+        if [ "$status" -eq 0 ]; then
             [ "$answer" = "$expect" ] && exit 0
         else
             echo "" >&2
