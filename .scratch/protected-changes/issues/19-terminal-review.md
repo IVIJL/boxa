@@ -24,3 +24,5 @@ restore, with the same checks as the page.
 Issue [18](18-rebase-approval.md), whose terminal commands set the pattern.
 
 ## Comments
+
+**2026-12-26, owner decision:** A terminal decision needs a real terminal and a typed confirmation, as in issue 18. No password or PIN: an agent that runs on the host has the user's rights anyway, and a PIN would not stop it reliably. ADR 0040 gets this as an amendment together with the limit. Acceptance criteria are still to be written.

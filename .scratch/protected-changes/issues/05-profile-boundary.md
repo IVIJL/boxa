@@ -47,3 +47,4 @@ Preserve ADR 0025's per-path consent, ADR 0028's launch-time injection and the e
 
 The owner also approved how `boxa review serve` starts: the launcher starts it when the first protected Container starts, with no systemd service. The Windows tool paths come from `wslpath`, so an automount root other than `/mnt/c` works. Both parts are a direction, not measured: prove the start under the CLI, T3 and a Job, a second launcher racing the first, a stale server after a crash, and `wslpath` with a changed automount root.
 
+**2026-12-26, owner decision:** Coding with native Opus 5.6, final review by Codex `gpt-6.1-sol`. Start only after the test on a clean Omarchy, because this issue touches logins.
