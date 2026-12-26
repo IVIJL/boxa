@@ -1,6 +1,6 @@
 # 03 — Live proof, docs and ADR 0032 amendment
 
-Status: ready-for-human
+Status: done
 
 ## Parent
 
@@ -23,11 +23,11 @@ correctly alongside "env wins".
 
 ## Acceptance criteria
 
-- [ ] On the host: `boxa stop --clean playground && boxa` (playground only),
+- [x] On the host: `boxa stop --clean playground && boxa` (playground only),
       then inside the Container `glab auth status` prints exactly one host
       section for the Forge host with no `x` line, and `glab api user`
       returns the agent persona. Record the redacted output in this issue.
-- [ ] Inside an existing Container whose volume still has the `gitlab.com`
+- [x] Inside an existing Container whose volume still has the `gitlab.com`
       stub, a plain `boxa stop <project> && boxa` (no `--clean`) leaves
       `glab auth status` clean after restart.
 - [x] `docs/forge.md` describes seeding and reconciliation and the token
@@ -75,3 +75,13 @@ correctly alongside "env wins".
   thread `01a2b37e-da26-7071-a70b-b9913368bf9d`). Still open: image rebuild on
   the host, then both live criteria above. The live config of the `boxa` Container
   was left as it is, so it can prove the second one.
+- 2026-12-26, after push, `boxa update` to `ddb172d` and a restart of the `boxa`
+  Container (its volume had the `gitlab.com` stub until then): the entrypoint
+  removed the stub, `config.yml` has no `gitlab.com` and only the Forge host.
+  `glab auth status` exits 0 with one host section and no `x` line, `glab api user`
+  answers. Second live criterion proven. Open: the first one, with a fresh
+  `playground`.
+- 2026-12-26, `playground` on the host: it had no Container, so instead of
+  `stop --clean` the owner was asked to remove only its glab volume and start it.
+  Output in the Container: one host section `rep.gaiagroup.cz`, no `x` line,
+  `glab api user` answers as the agent persona. First live criterion proven.
