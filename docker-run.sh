@@ -5392,6 +5392,7 @@ if [ "$MODE" = "doctor" ]; then
                 windows-firewall)
                     rc=0
                     "$BOXA_DIR/scripts/ensure-keep-awake.sh" heal-firewall || rc=$?
+                    # shellcheck disable=SC2034  # HOLD is read by lib/provisioning.sh
                     case "$rc" in
                         0) ;;
                         3)
@@ -5405,7 +5406,6 @@ if [ "$MODE" = "doctor" ]; then
                                 echo "windows-firewall: not repaired, the keep-awake daemon is not running. Start it and add the rule with: boxa doctor --fix keep-awake"
                             fi
                             ;;
-                        # shellcheck disable=SC2034  # read by lib/provisioning.sh
                         *) BOXA_PROVISIONING_HOLD_KEEP_AWAKE=true ;;
                     esac
                     ;;

@@ -4,6 +4,7 @@ set -euo pipefail
 BOXA_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export BOXA_DIR
 KEEP_AWAKE="$BOXA_DIR/scripts/ensure-keep-awake.sh"
+export KEEP_AWAKE_TEST_SCRIPT="$KEEP_AWAKE"
 TMPROOT="$(mktemp -d)"
 KEEP_AWAKE_TEST_SHELL_PID=$BASHPID
 trap 'if [ "$BASHPID" = "$KEEP_AWAKE_TEST_SHELL_PID" ]; then
@@ -295,7 +296,11 @@ if [ "${1:-}" = connect ] && [ "${2:-}" = host ]; then
     # loop, so a partial failure still leaves the record behind.
     mkdir -p "$(dirname "$KEEP_AWAKE_TEST_CONNECT")"
     printf 'keep-awake\thost\t17777\t17777\n' > "$KEEP_AWAKE_TEST_CONNECT"
-    [ "$KEEP_AWAKE_TEST_CONNECT_FAIL" = false ] || exit 1
+    if [ "$KEEP_AWAKE_TEST_CONNECT_FAIL" != false ]; then
+        # The relay start of the real command heals the rule on its own.
+        "$KEEP_AWAKE_TEST_SCRIPT" heal-firewall || true
+        exit 1
+    fi
 elif [ "${1:-}" = connect ] && [ "${2:-}" = rm ]; then
     rm -f "$KEEP_AWAKE_TEST_CONNECT"
 fi
@@ -1235,6 +1240,11 @@ assert_contains "declined firewall elevation preserves mirrored loopback" \
     "Mirrored networking/loopback keeps working" "$declined_firewall_output"
 assert_eq "declined firewall elevation creates no rule" false \
     "$(file_exists "$KEEP_AWAKE_TEST_FIREWALL_RULE")"
+# Enabled already, as when doctor repairs it: the relay start would heal too.
+: > "$KEEP_AWAKE_TEST_LOG"
+"$KEEP_AWAKE" enable >/dev/null 2>&1 || true
+assert_eq "declined firewall elevation asks once, also with a box to connect" 1 \
+    "$(grep -c 'New-NetFirewallRule' "$KEEP_AWAKE_TEST_LOG")"
 declined_firewall_status="$("$KEEP_AWAKE" status)"
 assert_contains "status reports absent firewall rule by name" \
     "Windows firewall rule: absent (Boxa Keep-Awake (WSL))" \

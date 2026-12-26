@@ -240,9 +240,9 @@ EOF
 # daemon is missing, so that `boxa doctor --fix` can say so.
 keep_awake::heal_firewall_rule() {
     local rc=0
-    # Harnesses that exercise the relay against mock daemons run against the
-    # real user state; this opt-out keeps them from raising a UAC dialog on the
-    # developer's machine.
+    # `enable` sets this for its own Host connection, because it has already
+    # asked. Harnesses that exercise the relay against mock daemons run against
+    # the real user state; it keeps them from raising a UAC dialog there.
     [ -z "${BOXA_KEEP_AWAKE_SKIP_FIREWALL_HEAL:-}" ] || return 1
     keep_awake::init_paths || return 1
     [ "$KEEP_AWAKE_PLATFORM" = wsl2 ] || return 1
@@ -1044,7 +1044,9 @@ keep_awake::enable() {
     # slot) must NOT tear down a working daemon: keep everything installed,
     # record state, and let a re-run of enable retry the connection.
     local host_connection_active=true connection_state=ok
-    "$KEEP_AWAKE_BOXA" connect host "$KEEP_AWAKE_PORT" "$KEEP_AWAKE_PORT" \
+    # The rule was just handled above; the relay start must not ask for it again.
+    BOXA_KEEP_AWAKE_SKIP_FIREWALL_HEAL=1 \
+        "$KEEP_AWAKE_BOXA" connect host "$KEEP_AWAKE_PORT" "$KEEP_AWAKE_PORT" \
         --name keep-awake --all || { host_connection_active=false; connection_state=incomplete; }
     if ! keep_awake::write_state true false "$autostart_mode" "$connection_state"; then
         keep_awake::rollback
