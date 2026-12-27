@@ -62,3 +62,5 @@ None — can start immediately.
 - **Proof.** 16 new tests in `test_review_notify.py`, over HTTP with a real server, and stronger tests there and in `test_review_terminal.py`. The new behaviour tests fail on the code before the change. With 17 single faults put into the new code, each one made at least one test fail. The review suite and `tests/help.sh` pass.
 - **Not proven.** A real Windows toast, a real `terminal-notifier`, and a real desktop on Linux. `terminal-notifier` ignores the wish for no alert, as for a rebase state.
 - **Seen and left alone.** When the notification of a waiting Git command cannot be delivered, its link stays valid and it is not tried again. `docs/review.md` says that the rule about failures is for proposals and rebase states.
+
+**2026-12-27, final review** (Codex, `ab931ce..e01fa0c`, both issues of the batch): clean in round 1, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-23.md` in `.scratch/tmp/handoffs/`.

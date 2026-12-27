@@ -82,3 +82,5 @@ Choices where the spec is silent:
 Not proven: a paused Container on a real Docker (the Docker in the Container cannot
 pause; the tests use the stand-in), a Container that starts between the check and the
 removal on a real Docker, macOS.
+
+**2026-12-27, final review** (Codex, `ab931ce..e01fa0c`, both issues of the batch): clean in round 1, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-23.md` in `.scratch/tmp/handoffs/`.
