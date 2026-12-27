@@ -11,6 +11,8 @@ Layout under the state directory (mode 0700, never mounted anywhere)::
     tickets/<sha256>        single-use browser launch tickets (hash only)
     tickets/<sha256>.used   what a link of the running server led to, after it
                             was used or its page ended: it only explains
+    temp/<name>/            the temporary files of one running command, which
+                            holds a flock on it
     danger.json             which rebase or cherry-pick states were announced
                             and which the owner keeps (see :mod:`review.danger`)
     danger.lock             held while one of them is announced or changed
@@ -23,13 +25,16 @@ decision.
 
 from __future__ import annotations
 
+import atexit
 import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import stat
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -119,7 +124,7 @@ class Store:
             raise StoreError(f"review state {self.root} is not owned by you")
         if st.st_mode & 0o077:
             os.chmod(self.root, 0o700)
-        for sub in ("proposals", "blobs", "journal", "tickets"):
+        for sub in ("proposals", "blobs", "journal", "tickets", "temp"):
             path = os.path.join(self.root, sub)
             try:
                 os.mkdir(path, 0o700)
@@ -243,10 +248,34 @@ class Store:
         finally:
             os.close(dfd)
 
+    def private_temp(self) -> str:
+        """A directory for the temporary files of this process, until it ends.
+        The checks of a proposal write its content to one, and in the system's
+        directory nobody would know what a killed process left. The caller
+        holds :meth:`lock`, so no other process finds it without its flock."""
+        folder = tempfile.mkdtemp(dir=self._p("temp"))
+        fcntl.flock(fsops.open_dir_nofollow(folder), fcntl.LOCK_EX)  # open until the end
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        return folder
+
     def drop_temps(self, outboxes: list) -> None:
         """Remove what a killed process left while it wrote a record, a
         snapshot, a journal or a status file. Everybody writes those under
-        :meth:`lock`, and whoever calls this holds it."""
+        :meth:`lock`, and whoever calls this holds it. Then the directories of
+        :meth:`private_temp` whose process is gone."""
+        for name in os.listdir(self._p("temp")):
+            folder = self._p("temp", name)
+            try:
+                dfd = fsops.open_dir_nofollow(folder)
+            except (OSError, fsops.FsError):
+                continue
+            try:
+                fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(folder, ignore_errors=True)
+            except BlockingIOError:
+                pass  # in use
+            finally:
+                os.close(dfd)
         for path in [self._p(sub) for sub in ("proposals", "blobs", "journal")] + outboxes:
             try:
                 dfd = fsops.open_dir_nofollow(path)

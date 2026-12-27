@@ -62,7 +62,7 @@ STYLE = re.compile(r"\x1b\[(?:0|1|2|7|31|32|36|1;31)m")
 # The real command with one thing changed in its process: it is killed, held or
 # interrupted at a point that no signal from outside could hit.
 DRIVER = """
-import os, signal, sys, time
+import glob, os, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, sys.argv[1])
 from review import apply
 kind, at, argv = sys.argv[2], sys.argv[3], sys.argv[4:]
@@ -82,11 +82,19 @@ def replace(*args, **kw):
     real(*args, **kw)
     if kind == "interrupt" and args[1] == at:
         raise KeyboardInterrupt
+def run(*args, **kw):
+    for path in glob.glob(tempfile.gettempdir() + "/boxa-review-" + at + "-*/**", recursive=True):
+        if os.path.isfile(path) and "token" in open(path).read():
+            os.kill(os.getpid(), signal.SIGKILL)
+    return real_run(*args, **kw)
+real_run = subprocess.run
+if kind == "check":
+    subprocess.run = run
 os.replace = replace
 if kind in ("step", "hold"):
     apply._checkpoint = {"step": die, "hold": hold}[kind]
 from review.cli import main
-sys.exit(main(argv))
+sys.exit(main(argv, own_process=True))
 """
 
 
@@ -880,6 +888,39 @@ class Interrupted(Base):
         self.ok("list")
         self.assertEqual(self.record(rec)["state"], "applied")
         self.assertEqual(self.f.status(rec["request_id"])["state"], "applied")
+
+    def test_killed_while_the_version_is_checked(self):
+        """Git reads a copy of the content from a temporary file."""
+        for at in ("cfg", "dest"):
+            with self.subTest(at=at):
+                fx = gs.GitFixture(submodule=False)
+                gitlayout.convert(fx.project)
+                fx.svc = fx.start_review()
+                self.use(fx)
+                proc = fx.agent("git", "config", "remote.up.url",
+                                "https://me:token@example.invalid/u.git")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                rec = fx.svc.sweep()[0]
+                system = os.path.join(fx.tmp, "system-tmp")
+                os.mkdir(system)
+                self.env["TMPDIR"] = system
+                self.assertTrue(self.killed("check", at, "approve", rec))
+                own = os.path.join(fx.paths.state_dir, "temp")
+                left = [os.path.join(root, name) for top in (own, system)
+                        for root, _, names in os.walk(top) for name in names]
+                self.assertTrue(left)
+                self.ok("list")
+                self.assertEqual(os.listdir(system) + os.listdir(own), [])
+                self.assertEqual(self.record(rec)["state"], "pending")
+
+    def test_the_temporary_files_of_a_running_command_stay(self):
+        server, own = RealServer(self), os.path.join(self.f.paths.state_dir, "temp")
+        used = os.listdir(own)
+        self.assertEqual(len(used), 1)
+        self.ok("list")
+        self.assertEqual(os.listdir(own), used)
+        server.stop()
+        self.assertEqual(os.listdir(own), [])
 
     def test_everybody_who_asked_for_the_change_is_told(self):
         """The same content twice is one proposal with two requests."""

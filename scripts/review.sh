@@ -28,5 +28,5 @@ fi
 source "$REVIEW_PY_DIR/../lib/host-python.sh"
 host_python::require "boxa review" || exit 1
 
-host_python::exec -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.cli import main; sys.exit(main(sys.argv[2:]))' \
+host_python::exec -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from review.cli import main; sys.exit(main(sys.argv[2:], own_process=True))' \
     "$REVIEW_PY_DIR" "$@"

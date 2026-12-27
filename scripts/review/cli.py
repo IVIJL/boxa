@@ -804,7 +804,7 @@ def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
 
 
 def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
-         env: Optional[dict] = None) -> int:
+         env: Optional[dict] = None, own_process: bool = False) -> int:
     parser = argparse.ArgumentParser(prog="boxa review",
                                      description="Review Protected changes proposed by "
                                                  "Containers, in a browser (open) or in this "
@@ -851,7 +851,7 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
 
     if args.cmd == "git-guard":
         return guardhost.main([args.action])
-    svc = ReviewService(default_paths(env))
+    svc = ReviewService(default_paths(env), own_process=own_process)
     platform = platform or _default_platform()
     try:
         if args.cmd == "serve":
@@ -885,4 +885,4 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(own_process=True))

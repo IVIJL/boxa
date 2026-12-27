@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import time
 from typing import Callable, Optional
 
@@ -56,8 +57,9 @@ def _log(msg: str) -> None:
 
 class ReviewService:
     def __init__(self, paths: Paths, clock: Callable[[], float] = time.time,
-                 log: Optional[Callable[[str], None]] = None) -> None:
+                 log: Optional[Callable[[str], None]] = None, own_process: bool = False) -> None:
         self.log = log or _log
+        self._own_temp = own_process  # still to be created by start()
         self.paths = paths
         self.clock = clock
         self.store = Store(paths, clock)
@@ -89,6 +91,8 @@ class ReviewService:
             self.recover()
             self.store.drop_temps([self.paths.channel_dir(p.channel)
                                    for p in policy.projects.values()])
+            if self._own_temp:
+                self._own_temp, tempfile.tempdir = False, self.store.private_temp()
             self.store.gc()  # also the content of a secret whose decision was interrupted
         return policy
 
