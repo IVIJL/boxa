@@ -1,0 +1,10 @@
+#!/bin/bash
+# The real Codex against the synthetic API. Its arguments and standard input are recorded.
+where=${BOX:-HOST}
+log=/home/tester/fake/stdin/codex.$where.$(date +%s%N)
+printf '%s\n' "$(printf '%s ' "$@" | tr '\n' ' ')" >"$log.args"
+export FAKE_KEY=synthetic
+provider="{name=\"fake\",base_url=\"http://127.0.0.1:9911/$where/v1\",wire_api=\"responses\",env_key=\"FAKE_KEY\"}"
+set -- -c model_provider=fake -c "model_providers.fake=$provider" -c analytics.enabled=false "$@"
+[[ -t 0 ]] && exec /opt/codex/bin/codex "$@"
+exec /opt/codex/bin/codex "$@" < <(exec tee "$log.in" 2>/dev/null)

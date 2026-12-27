@@ -1,0 +1,136 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index c2dc3f3..1f10548 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -4892,6 +4892,7 @@ export default function ChatView(props: ChatViewProps) {
+                     model: activeUsageModel,
+                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+                     contextWindow: activeContextWindow,
++                    liveTokenUsage: activeThreadLiveTokenUsage,
+                   }}
+                   taskList={detailsTaskList}
+                 />
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index 9905562..2ec54b8 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -21,11 +21,8 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
+ import { ThreadRepositorySections } from "./ThreadRepositorySections";
+ import { ThreadServersPanel } from "./ThreadServersPanel";
+-import {
+-  ThreadDetailsContext,
+-  ThreadDetailsUsage,
+-  type ThreadDetailsUsageInput,
+-} from "./ThreadDetailsUsage";
++import { BoxaThreadContext } from "../../boxa/threadContext/BoxaThreadContext";
++import { ThreadDetailsUsage, type ThreadDetailsUsageInput } from "./ThreadDetailsUsage";
+ import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+ import type { TaskListPlan } from "../../session-logic";
+ import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
+@@ -352,7 +349,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+           ) : null,
+           context:
+             visible.context && props.usage.contextWindow ? (
+-              <ThreadDetailsContext usage={props.usage.contextWindow} />
++              <BoxaThreadContext
++                usage={props.usage.contextWindow}
++                live={props.usage.liveTokenUsage}
++                providerInstanceId={props.usage.providerInstanceId}
++              />
+             ) : null,
+           machineLoad: visible.machineLoad ? (
+             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 510a3b9..e31bbfc 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -1,6 +1,7 @@
+ import { useAtomValue } from "@effect/atom-react";
+ import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts/orchestrationV2";
+ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import type {
+   ServerProviderUsageWindow,
+@@ -72,9 +73,10 @@ export interface ThreadDetailsUsageInput {
+   readonly model: string | null;
+   readonly sources: UsageLimitSourceSnapshots;
+   readonly contextWindow: ContextWindowSnapshot | null;
++  readonly liveTokenUsage?: OrchestrationV2ProviderTurnTokenUsage | null;
+ }
+ 
+-export type UsageTone = "error" | "warning" | null;
++export type UsageTone = "error" | "warning" | "success" | null;
+ 
+ function limitTone(left: number, ahead: boolean): UsageTone {
+   if (left <= 10) return "error";
+@@ -346,7 +348,20 @@ function UsageAccessRow({
+ }
+ 
+ /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
+-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
++export function ThreadDetailsContext({
++  usage,
++  tone,
++  note,
++  children,
++}: {
++  readonly usage: ContextWindowSnapshot;
++  /** Replaces the tone derived from the percentage used. */
++  readonly tone?: UsageTone;
++  /** One more line in the row's tooltip and spoken details. */
++  readonly note?: string | null;
++  /** Further rows of the same grid. */
++  readonly children?: ReactNode;
++}) {
+   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
+   const used =
+     maxTokens !== null && usage.usedPercentage !== null
+@@ -383,6 +398,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+           context: "token count at which the context is compacted automatically",
+         })`Compacts at ${{ tokens: formatContextWindowTokens(threshold, locale) }}`
+       : null,
++    note ?? null,
+   ].filter((detail) => detail !== null);
+   return (
+     <ThreadDetailsSection
+@@ -395,7 +411,9 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+         <UsageRow
+           label={gt({ context: "context window row label" })`Context`}
+           fill={used}
+-          tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
++          tone={
++            tone ?? (used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null)
++          }
+           tick={tick}
+           muted
+           value={
+@@ -434,9 +452,11 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+                   {formatContextWindowCompactionMessage(threshold, m, locale)}
+                 </span>
+               ) : null}
++              {note ? <span className="text-muted-foreground">{note}</span> : null}
+             </>
+           }
+         />
++        {children}
+       </div>
+     </ThreadDetailsSection>
+   );
+@@ -678,6 +698,7 @@ export function UsageRow({
+                       : muted
+                         ? "bg-muted-foreground"
+                         : "bg-foreground/80",
++                  tone === "success" && "bg-success",
+                 )}
+                 style={{ width: `max(${fill}%, 6px)` }}
+               />
+@@ -703,6 +724,7 @@ export function UsageRow({
+                 : fill === null
+                   ? "text-muted-foreground"
+                   : "text-foreground/80",
++            tone === "success" && "text-success-foreground",
+           )}
+         >
+           {value}

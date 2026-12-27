@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hands launch.py the official release archive without a network. It still checks the digest.
+for a; do case "$p" in -o) out=$a ;; esac; p=$a; done
+echo "$p" >>/home/tester/fake/curl.log
+exec cp "/w/$(basename "$p")" "$out"
