@@ -1,6 +1,6 @@
 # 01 — Honor a lower permission mode on a pending T3 Lab send
 
-Status: ready-for-agent
+Status: needs-triage
 
 ## Parent
 
@@ -55,3 +55,10 @@ or restart. The next session on issue 12 does not own this task.
 
 2026-12-27 — Tracked separately so waiting for a future client cannot hide
 a correctness issue in the Lab people use today.
+
+2026-12-27 — Put off by the owner: the old Lab gets no more fixes, the move goes
+to the client built from source. The fault is confirmed for Codex on HOST and
+**not fixed**. It stays until people stop using the compiled client. The new
+client is tested for the same case in
+[issue 13](../../t3-boxa-collaboration/issues/13-client-home-modes-send.md).
+Triage again if the new client is not adopted.

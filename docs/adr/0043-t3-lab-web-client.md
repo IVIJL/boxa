@@ -1,7 +1,9 @@
 # ADR 0043 — Build the T3 Lab web client from pinned T3 source
 
-- **Status** proposed. The owner approved an isolated delivery experiment.
-  Deployment and publication need separate decisions.
+- **Status** proposed. The isolated delivery experiment passed. The owner
+  approved building a first release candidate (RC1) locally and moving to
+  this client if a host trial confirms it. Rollout and publication need
+  separate decisions.
 - **Date** 2026-12-27
 - **Related** [ADR 0039](0039-t3-host-lab.md),
   [ADR 0042](0042-t3-boxa-collaboration.md),
@@ -21,7 +23,17 @@ ported two optional modules from T3 0.1.16 to 0.1.18. Together they changed
 four upstream files (+70, −12 on 0.1.18). Each frozen patch had one import
 conflict in a three-way merge. The send adapter changed imports. Both modules
 worked in the same rendered app. This measures one upgrade by the original
-authors. It leaves installation, other Lab features and live use unproven.
+authors.
+
+The [delivery experiment](../../.scratch/t3-boxa-collaboration/proof/client-delivery/README.md)
+built the client twice to the same archive, explained every file that differs
+from the official one, installed it without a compiler and returned to the
+compiled Lab with its data intact. It also found what module tests had missed.
+A Supervised choice in a Boxa became Full Access in a new tab or after the
+switch, because the module kept its own copy of the choice. A text that T3 had
+delivered as the reason of a refusal stayed in the draft for the same kind of
+reason. Settings written into the installed client made every changed
+preference a new installation that pushed out the version to return to.
 
 ## Proposed decision
 
@@ -36,19 +48,25 @@ manager. The existing `boxa t3` and `boxa t3 --web` remain independent.
 - Give each module a narrow typed entry point and isolate imports from T3
   in an adapter. Use static imports. T3 owns its composer, dispatch, approvals
   and state. The Project picker and host launchers keep their existing jobs.
+- A module stores no user choice of its own. The permission mode, the draft
+  and whether a message was delivered live in T3's state, which every tab and
+  the compiled Lab read too. Where T3 has no place for a choice, the module
+  falls back to the lower mode. It never restores a higher one.
 - Keep upstream sources in disposable build environments. For an upgrade,
   try the frozen series on the new tag, use the previous clean base for a
   three-way merge, resolve changes and review behavior. Freeze a new patch
   set that applies strictly to the pinned source. A release build rejects an
   unexpected base, a conflict or an unreviewed patch adjustment.
-- Test stock, each changed feature and the combined client. Check the
-  packaged output with its matching server. Track repair time, fixture
+- Test stock, each changed feature and the combined client. Every release
+  runs browser tests on the finished package with its matching server, a
+  second tab, a restart and a real switch in both directions. They fail on a
+  wrong result. A printed observation is no test. Track repair time, fixture
   changes, build resources and regressions separately. Reconsider the approach
   if T3's send flow needs replacing or successive ports take over a day each.
   Those are review triggers, not an automatic switch.
-- Start under the [issue 12 proof](../../.scratch/t3-boxa-collaboration/issues/12-build-and-deliver-web-client.md).
-  Promote reusable code to a maintained integration directory only after
-  review. Keep large archives and upstream trees out of Git.
+- Keep the maintained code in `scripts/t3-client/`. The proofs of issues 10
+  to 12 stay as they were reviewed. Keep large archives and upstream trees out
+  of Git.
 
 ### Build and distribution
 
@@ -75,6 +93,16 @@ configuration and capabilities before selection. If unavailable, keep the
 last working selection or report an actionable failure. Never silently serve
 a plain T3 client in place of an enabled Lab.
 
+Server, client and settings are separate parts. The installed client holds no
+preferences, the launcher hands them over when it starts. Changing one neither
+installs anything nor uses the version kept for a return. The compiled Lab
+stays installed as a fixed way back until the owner decides to remove it.
+
+RC1 ships the whole client, 80.8 MB packed. Of its 1,118 files 807 equal those
+of the official archive that the user downloads anyway. Shipping only the rest
+would take 6.4 MB. That is a later optimization. The installer would have to
+join both parts and check the same client digest, which nobody has tried.
+
 Switching web clients for the same server leaves the data directory intact.
 Changing the server or database schema is a separate upgrade with the
 stopped-data backup and restore procedure of [port 02](../../.scratch/t3-boxa-collaboration/proof/port-0.1.18/HOST.md).
@@ -93,12 +121,12 @@ on delegation remain in force. A web client cannot grant server authority.
   user choices unchanged.
 - Track every send path, including Resume, standalone `/compact`, side chat,
   queue edits and promotion, and reconnect. Verify the effective target,
-  mode, draft and attachments at dispatch. Resolve the [existing Lab mode
+  mode, draft and attachments at dispatch. The [existing Lab mode
   report](../../.scratch/t3-lab-permissions/issues/01-honor-lower-mode-on-send.md)
-  independently.
-- Get explicit consent before changing how long a lower Boxa mode persists,
-  preheating, the sleep notice or HOST behavior when the picker is offline.
-  Demonstrate the existing behavior alongside the candidate.
+  stays open. The owner put its separate fix off in favor of this client.
+- Keep the behavior of the compiled Lab for a lower Boxa mode, preheating, the
+  sleep notice and HOST when the picker is offline. Get explicit consent before
+  changing any of them. Sending must not be slower than in the compiled Lab.
 - Move the remaining features one at a time, leaving terminal and command
   handling until last. Require a separate opt-in trial, browser and host
   checks, demonstrated rollback and one real upstream upgrade before
