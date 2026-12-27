@@ -1,0 +1,9 @@
+#!/bin/bash
+# The real Claude Code against the synthetic API. Its arguments and standard input are recorded.
+where=${BOX:-HOST}
+log=/home/tester/fake/stdin/claude.$where.$(date +%s%N)
+printf '%s\n' "$(printf '%s ' "$@" | tr '\n' ' ')" >"$log.args"
+export ANTHROPIC_BASE_URL=http://127.0.0.1:9911/$where ANTHROPIC_API_KEY=sk-ant-synthetic
+export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+[[ -t 0 ]] && exec /opt/claude "$@"
+exec /opt/claude "$@" < <(exec tee "$log.in" 2>/dev/null)

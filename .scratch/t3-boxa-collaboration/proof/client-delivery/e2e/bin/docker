@@ -1,0 +1,51 @@
+#!/usr/bin/python3 -I
+"""Stand-in for the host Docker CLI. Runs 'exec' locally in a separate HOME. While fake/hold-ps exists,
+'ps' waits, which delays the picker's answer about registered Projects."""
+import json, os, re, sys, time
+from pathlib import Path
+S=Path("/home/tester/fake"); ST=S/"boxes.json"
+boxes=json.loads(ST.read_text()); a=sys.argv[1:]
+with (S/"docker.log").open("a") as f: f.write(json.dumps([time.time(),[x[:160] for x in a]])+"\n")
+LAB="/home/tester/.local/state/boxa/t3-host-lab"
+def find(cid): return next(((n,b) for n,b in boxes.items() if cid in (b["id"],n)),(None,None))
+def ident(n,b): return json.dumps({"projectKey":b["root"],"project":n[5:]})
+if a[0]=="ps":
+    while (S/"hold-ps").exists(): time.sleep(.05)
+    boxes=json.loads(ST.read_text())
+    if any(x.startswith("volume=") for x in a): sys.exit(0)
+    pat=next(x[5:] for x in a if x.startswith("name="))
+    alls=any(re.fullmatch("-[a-z]*a[a-z]*",x) for x in a)
+    for n,b in boxes.items():
+        if re.search(pat,"/"+n) and (alls or b["running"]): print(b["id"])
+elif a[0]=="inspect":
+    fmt=a[2]
+    for cid in a[3:]:
+        n,b=find(cid); envv=json.dumps("BOXA_PROJECT_HOST_PATH="+b["root"])
+        if "json .Mounts" in fmt:
+            m=[{"Type":"bind","Source":b["root"],"Destination":b["root"],"RW":True},
+               {"Type":"volume","Name":n+"-t3","Destination":"/home/node/.t3","RW":True},
+               {"Type":"bind","Source":"/x","Destination":"/opt/t3","RW":False}]
+            print(b["id"],str(b["running"]).lower(),json.dumps(m))
+        elif "{{.Id}} {{.Name}}" in fmt: print(b["id"],"/"+n,envv)
+        else: print("/"+n,envv)
+elif a[0]=="volume": print("{}")
+elif a[0]=="exec":
+    i=1; env={}; cwd="/"; tty=False
+    while a[i].startswith("-"):
+        if a[i] in("-u","-w","-e"):
+            if a[i]=="-w": cwd=a[i+1]
+            if a[i]=="-e":
+                k,s,v=a[i+1].partition("="); env[k]=v if s else os.environ.get(k,"")
+            i+=2
+        else: i+=1
+    n,b=find(a[i]); cmd=a[i+1:]
+    if not b or not b["running"]: sys.exit("Error: container is not running")
+    if "/etc/boxa/identity.json" in " ".join(cmd) and "python3" not in cmd[0]: print(ident(n,b)); sys.exit(0)
+    if cmd[0]=="docker": sys.exit(0)
+    if LAB+"/data/userdata/attachments" in cmd:
+        h=f"/home/node/{n}"; os.makedirs(h,exist_ok=True); env["HOME"]=h; Path(h,"identity.json").write_text(ident(n,b))
+        cmd=[x.replace(LAB,h+"/.local/state/boxa/t3-host-lab").replace("/etc/boxa/identity.json",h+"/identity.json") for x in cmd]
+    os.chdir(cwd)
+    os.execve(cmd[0] if "/" in cmd[0] else "/usr/bin/"+cmd[0] if os.path.exists("/usr/bin/"+cmd[0]) else "/bin/"+cmd[0],cmd,
+      {"HOME":"/home/node","PATH":"/home/node/.local/bin:/usr/local/bin:/usr/bin:/bin","LANG":"C.UTF-8","BOX":n,"USER":"node",**env})
+else: sys.exit("unsupported "+a[0])

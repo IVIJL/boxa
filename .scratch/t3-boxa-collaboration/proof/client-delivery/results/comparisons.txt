@@ -1,0 +1,85 @@
+== A: one, B: two
+A: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+B: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+same name and content: 1118 {'.json': 2, '.png': 11, '.js': 939, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.html': 2, '.ico': 1, '.webmanifest': 1}
+same name, other content: 0 {}
+  of these with a content hash in the name: 0
+only in A: 0 {}
+only in B: 0 {}
+  the same name apart from the hash: 0
+
+== A: two, B: with-tests
+A: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+B: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+same name and content: 1118 {'.json': 2, '.png': 11, '.js': 939, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.html': 2, '.ico': 1, '.webmanifest': 1}
+same name, other content: 0 {}
+  of these with a content hash in the name: 0
+only in A: 0 {}
+only in B: 0 {}
+  the same name apart from the hash: 0
+
+== A: official, B: issue10
+A: 1118 files, 166211539 bytes, clientDigest 705ca8725eda0930794e4f637d02622e3ac81f7419fcbe8a1cfa82cc94af2364
+B: 1118 files, 166165826 bytes, clientDigest 7eae6108b561d511b3a08c42c2583d3c6f27e56dd88ccc230763a2d4196dce03
+same name and content: 181 {'.png': 11, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.js': 5, '.glb': 5, '.mp3': 4, '.mjs': 1, '.ico': 1, '.webmanifest': 1, '.json': 1}
+same name, other content: 3 {'.json': 1, '.html': 2}
+  of these with a content hash in the name: 0
+  .vite/manifest.json
+  epub-preview.html
+  index.html
+only in A: 934 {'.js': 934}
+only in B: 934 {'.js': 934}
+  the same name apart from the hash: 934
+
+== A: official, B: release
+A: 1118 files, 166211539 bytes, clientDigest 705ca8725eda0930794e4f637d02622e3ac81f7419fcbe8a1cfa82cc94af2364
+B: 1118 files, 166211095 bytes, clientDigest b86f204be2a5a8fe52481b5900f7ad13061b32e1e4dd0dd3483f78d466a1b627
+same name and content: 807 {'.png': 11, '.js': 631, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.ico': 1, '.webmanifest': 1, '.json': 1}
+same name, other content: 3 {'.json': 1, '.html': 2}
+  of these with a content hash in the name: 0
+  .vite/manifest.json
+  epub-preview.html
+  index.html
+only in A: 308 {'.js': 308}
+only in B: 308 {'.js': 308}
+  the same name apart from the hash: 308
+
+== A: official, B: exact
+A: 1118 files, 166211539 bytes, clientDigest 705ca8725eda0930794e4f637d02622e3ac81f7419fcbe8a1cfa82cc94af2364
+B: 1118 files, 166211539 bytes, clientDigest 7330b9fcc3a94f0eb3aedb1aa78763e5b739df39f1ed98885a5385f17391fb22
+same name and content: 1117 {'.png': 11, '.js': 939, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.html': 2, '.ico': 1, '.webmanifest': 1, '.json': 1}
+same name, other content: 1 {'.json': 1}
+  of these with a content hash in the name: 0
+  .vite/manifest.json (the same JSON, keys in another order)
+only in A: 0 {}
+only in B: 0 {}
+  the same name apart from the hash: 0
+
+== A: official, B: ours
+A: 1118 files, 166211539 bytes, clientDigest 705ca8725eda0930794e4f637d02622e3ac81f7419fcbe8a1cfa82cc94af2364
+B: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+same name and content: 807 {'.png': 11, '.js': 631, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.ico': 1, '.webmanifest': 1, '.json': 1}
+same name, other content: 3 {'.json': 1, '.html': 2}
+  of these with a content hash in the name: 0
+  .vite/manifest.json
+  epub-preview.html
+  index.html
+only in A: 308 {'.js': 308}
+only in B: 308 {'.js': 308}
+  the same name apart from the hash: 308
+
+== A: release, B: ours
+A: 1118 files, 166211095 bytes, clientDigest b86f204be2a5a8fe52481b5900f7ad13061b32e1e4dd0dd3483f78d466a1b627
+B: 1118 files, 166224183 bytes, clientDigest 161e9f8235ad7c9a00782d119fa2a5e1be385072ddc21bc72fc73c1f9ad73580
+same name and content: 1008 {'.png': 11, '.js': 831, '.bcmap': 34, '.zst': 79, '.pfb': 10, 'none': 1, '.ttf': 4, '.css': 2, '.woff2': 8, '.wasm': 14, '.glb': 5, '.mp3': 4, '.mjs': 1, '.html': 1, '.ico': 1, '.webmanifest': 1, '.json': 1}
+same name, other content: 2 {'.json': 1, '.html': 1}
+  of these with a content hash in the name: 0
+  .vite/manifest.json
+  index.html
+only in A: 108 {'.js': 108}
+only in B: 108 {'.js': 108}
+  the same name apart from the hash: 108
+
+5673fe090d5519dc2d1b40b3c5fb92e452a6c5811a4646cf19024bc31d3fc153  one/t3-lab-client-0.1.18-boxa.1.tar.gz
+5673fe090d5519dc2d1b40b3c5fb92e452a6c5811a4646cf19024bc31d3fc153  two/t3-lab-client-0.1.18-boxa.1.tar.gz
+5673fe090d5519dc2d1b40b3c5fb92e452a6c5811a4646cf19024bc31d3fc153  release/t3-lab-client-0.1.18-boxa.1.tar.gz

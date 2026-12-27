@@ -1,0 +1,16 @@
+cold rc=0 seconds=51 before=288MiB peak=940MiB
+seed rc=0 seconds=28 before=277MiB peak=945MiB
+fill rc=0 seconds=50 before=276MiB peak=1517MiB
+switch1 rc=0 seconds=49 before=272MiB peak=1366MiB
+switch2 rc=0 seconds=29 before=271MiB peak=1351MiB
+switch3 rc=0 seconds=34 before=273MiB peak=1353MiB
+stale rc=0 seconds=101 before=272MiB peak=1663MiB
+panel rc=0 seconds=20 before=272MiB peak=1335MiB
+wake rc=0 seconds=99 before=269MiB peak=1401MiB
+host rc=0 seconds=30 before=271MiB peak=1572MiB
+downgrade rc=0 seconds=89 before=266MiB peak=1400MiB
+pending rc=0 seconds=177 before=268MiB peak=1439MiB
+page rc=0 seconds=252 before=267MiB peak=1789MiB
+terminal rc=0 seconds=100 before=267MiB peak=1366MiB
+outage rc=0 seconds=320 before=268MiB peak=1298MiB
+end rc=0 seconds=8 before=267MiB peak=341MiB
