@@ -14,9 +14,12 @@ What is load-bearing here:
   * one notification per pending proposal; a repeated submission and a
     second sweep add none; a burst coalesces into one summary;
   * the text names the effect and the target from the host policy and holds
-    no content, no attribution note and no credential; the click URL is a
-    credential-free loopback page;
-  * opening that URL never approves anything, with or without a session;
+    no content, no attribution note and no credential;
+  * the link starts a session once, for the page of the proposal or for the
+    list, and ends with what it announced, whoever decided it (issue 23);
+  * a used link of a proposal that still waits is replaced without an alert
+    when no session is left; an undelivered one is void and tried again;
+  * opening a page or a link never approves anything;
   * ``boxa review list`` and ``boxa review open`` are the host-only way to
     reach pending changes; ``open`` puts its single-use secret only in the
     URL it hands to the browser seam, never on stdout or stderr;
@@ -33,6 +36,7 @@ import re
 import sys
 import threading
 import unittest
+import urllib.request
 import warnings
 from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -42,8 +46,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review_support as rs  # noqa: E402
 from review import cli as review_cli  # noqa: E402
 from review import platform as review_platform  # noqa: E402
+from review import server as review_server  # noqa: E402
 from review.platform import safe_review_url  # noqa: E402
-from review.service import ReviewService  # noqa: E402
+from review.service import DecisionError, ReviewService  # noqa: E402
+from review.store import since_boot  # noqa: E402
 
 
 class Notifications(unittest.TestCase):
@@ -67,8 +73,10 @@ class Notifications(unittest.TestCase):
         self.assertIn("app", n["body"])
         for leak in ("hunter2", "UNTRUSTED", "green", "password"):
             self.assertNotIn(leak, n["title"] + n["body"] + n["url"])
-        self.assertEqual(n["url"], f"{self.base}/p/{rec['id']}")
+        self.assertEqual((n["proposal"], n["quiet"]), (rec["id"], False))
+        self.assertRegex(n["url"], f"^{self.base}/auth/[A-Za-z0-9_-]{{43}}$")
         self.assertTrue(safe_review_url(n["url"]))
+        self.assertNotIn(n["url"].rsplit("/", 1)[1], n["title"] + n["body"] + n["hint"])
         self.assertEqual(self.notify(), 0, "a second sweep does not notify again")
 
     def test_repeated_submission_coalesces(self):
@@ -92,7 +100,7 @@ class Notifications(unittest.TestCase):
         self.assertEqual(self.notify(), 1)
         n = self.rec_platform.notifications[0]
         self.assertIn("4 proposed changes", n["body"])
-        self.assertEqual(n["url"], f"{self.base}/")
+        self.assertRegex(n["url"], f"^{self.base}/auth/[A-Za-z0-9_-]{{43}}$")
 
     def test_pending_survives_restart_and_is_announced_once_again(self):
         self.f.submit()
@@ -118,6 +126,376 @@ class Notifications(unittest.TestCase):
         for bad in ("http://localhost:1/", "file:///etc/passwd", "http://127.0.0.1:1/?x=1",
                     "http://127.0.0.1:1/\"&calc", "javascript:alert(1)"):
             self.assertFalse(safe_review_url(bad), bad)
+
+
+class Links(unittest.TestCase):
+    """The link of a proposal's notification (issue 23), over HTTP."""
+
+    def setUp(self):
+        self.f = rs.Fixture()
+        self.addCleanup(self.f.cleanup)
+        for i in range(6):
+            self.f.targets.append(self.f.default_target(
+                id=f"t{i}", path=os.path.join(self.f.target_dir, f"t{i}.conf")))
+        self.f.write_policy()
+        self.log = []
+        self.server = rs.start_server(self.f.svc, self.log.append)
+        self.addCleanup(self.server.shutdown)
+        self.desktop = rs.Recorder()
+        self.later = 0.0
+        self.server.clock = lambda: since_boot() + self.later
+
+    def propose(self, *targets) -> list:
+        """New proposals, in the order of ``targets``; without one the usual."""
+        for target in targets or ("fixture-note",):
+            if target == "fixture-note":
+                self.f.submit(target=target)
+            else:
+                self.f.submit(target=target, base=None, new=b"v\n")
+        made = {r["target_id"]: r for r in self.f.svc.sweep()}
+        return [made[t] for t in targets or ("fixture-note",)]
+
+    def notify(self, desktop=None) -> int:
+        return self.f.svc.notify(desktop or self.desktop, self.server.instance,
+                                 self.server.base_url, self.server.has_session)
+
+    def sent(self) -> list:
+        """What came since the last call."""
+        new, self.desktop.notifications = self.desktop.notifications, []
+        return new
+
+    def announced(self) -> dict:
+        self.notify()
+        new = self.sent()
+        self.assertEqual(len(new), 1, new)
+        return new[0]
+
+    def click(self, note, user=None) -> tuple:
+        return (user or rs.Browser(self.server)).get(note["url"][len(self.server.base_url):])
+
+    def leads_to(self, note) -> str:
+        """The page a browser without a session gets, from the root."""
+        status, headers, _ = self.click(note)
+        self.assertEqual(status, 303)
+        return headers["location"][len(self.server.root):]
+
+    def assert_void(self, note, words) -> str:
+        status, headers, html = self.click(note)
+        self.assertEqual(status, 403)
+        self.assertNotIn("set-cookie", headers)
+        self.assertIn(words, html)
+        self.assertIn("See what waits now", html)
+        return html
+
+    def assert_ended(self, note) -> None:
+        self.assertNotIn("used already", self.assert_void(note, "This link has ended"))
+
+    def decide_elsewhere(self, rec, action="reject") -> None:
+        """Another process, such as a command in a terminal."""
+        ReviewService(self.f.paths, log=lambda m: None).decide(
+            rec["id"], action, rec["digest"], rec["scope"])
+
+    def sessions_end(self) -> None:
+        self.later += 31 * 60
+
+    def a_minute_passes(self) -> None:
+        self.f.svc._retry_at = {i: at - 61 for i, at in self.f.svc._retry_at.items()}
+
+    def valid(self) -> int:
+        tickets = os.listdir(os.path.join(self.f.svc.store.root, "tickets"))
+        return len([t for t in tickets if "." not in t])
+
+    def test_a_click_opens_the_page_in_a_browser_without_a_session(self):
+        rec, = self.propose()
+        note, user = self.announced(), rs.Browser(self.server)
+        status, headers, _ = self.click(note, user)
+        self.assertEqual((status, headers["location"]),
+                         (303, f"{self.server.root}/p/{rec['id']}"))
+        status, _, html = user.get(headers["location"], raw_path=True)
+        self.assertEqual(status, 200)
+        self.assertIn('class="add"', html)
+        # The click decided nothing, and the page keeps its rules.
+        self.assertEqual(self.f.svc.store.load(rec["id"])["state"], "pending")
+        path = f"/p/{rec['id']}/decide"
+        form = rs.form_fields(html, path)
+        self.assertEqual(form["action"], "approve")
+        self.assertEqual(rs.Browser(self.server).post(path, form)[0], 401)
+        for change in ({"csrf": "0" * 64}, {"digest": "0" * 64}):
+            self.assertEqual(user.post(path, dict(form, **change))[0], 403, change)
+        self.assertEqual(user.post(path, form, origin="http://evil.example")[0], 403)
+        self.assertEqual(self.f.read_target(), rs.BASE_TEXT)
+        self.assertEqual(user.post(path, form)[0], 200)
+        self.assertEqual(self.f.read_target(), rs.NEW_TEXT)
+
+    def test_a_click_on_the_summary_opens_the_list(self):
+        recs = self.propose("t0", "t1", "t2")
+        note, user = self.announced(), rs.Browser(self.server)
+        self.assertEqual(note["proposal"], None)
+        status, headers, _ = self.click(note, user)
+        self.assertEqual((status, headers["location"]), (303, f"{self.server.root}/"))
+        html = user.get("/")[2]
+        for rec in recs:
+            self.assertIn(rec["id"], html)
+
+    def test_it_works_once_and_only_its_hash_is_kept(self):
+        self.propose()
+        note = self.announced()
+        secret = note["url"].rsplit("/", 1)[1]
+
+        def kept_somewhere():
+            for folder, _, names in os.walk(self.f.home):
+                for name in names:
+                    with open(os.path.join(folder, name), "rb") as fh:
+                        if secret in name or secret.encode() in fh.read():
+                            return os.path.join(folder, name)
+        self.assertEqual(self.valid(), 1)
+        self.assertIsNone(kept_somewhere())
+        self.assertEqual(self.click(note)[0], 303)
+        self.assertIn("The proposal still waits", self.assert_void(note, "used already"))
+        self.assertIsNone(kept_somewhere())
+        self.assertIn("GET auth 303", self.log)
+        self.assertNotIn(secret, "\n".join(self.log + self.f.log))
+
+    def test_a_used_link_leads_a_browser_with_its_session_back_to_the_page(self):
+        rec, = self.propose()
+        note, user = self.announced(), rs.Browser(self.server)
+        self.click(note, user)
+        status, headers, _ = self.click(note, user)
+        self.assertEqual((status, headers["location"]),
+                         (303, f"{self.server.root}/p/{rec['id']}"))
+        self.assertNotIn("set-cookie", headers)
+
+    def test_it_belongs_to_the_running_server(self):
+        self.propose()
+        note = self.announced()
+        other = rs.start_server(ReviewService(self.f.paths, log=lambda m: None))
+        self.addCleanup(other.shutdown)
+        secret = note["url"].rsplit("/", 1)[1]
+        self.assertEqual(rs.Browser(other).get(f"/auth/{secret}")[0], 403)
+        self.assertFalse(other.has_session())
+
+    def test_it_ends_with_its_proposal_whoever_decided(self):
+        def terminal(action):
+            return lambda rec: self.decide_elsewhere(rec, action)
+
+        def in_the_browser(rec):
+            user, path = rs.Browser(self.server), f"/p/{rec['id']}"
+            rs.login(self.server, user, path)
+            form = rs.form_fields(user.get(path)[2], path + "/decide")
+            self.assertEqual(user.post(path + "/decide", dict(form, action="reject"))[0], 200)
+
+        def replaced(rec):
+            self.f.submit(new=b"another\n")
+            self.assertEqual(len(self.f.svc.sweep()), 1)
+
+        def stale(rec):
+            with open(self.f.target, "ab") as fh:
+                fh.write(b"moved\n")
+            with self.assertRaises(DecisionError):
+                self.decide_elsewhere(rec, "approve")
+        for name, end, state in (("a terminal", terminal("reject"), "rejected"),
+                                 ("a browser", in_the_browser, "rejected"),
+                                 ("a newer one", replaced, "superseded"),
+                                 ("a changed target", stale, "stale"),
+                                 ("an approval", terminal("approve"), "applied")):
+            with self.subTest(name):
+                with open(self.f.target, "wb") as fh:
+                    fh.write(rs.BASE_TEXT)
+                rec, note = self.propose()[0], self.announced()
+                end(rec)
+                self.assertEqual(self.f.svc.store.load(rec["id"])["state"], state)
+                self.notify()
+                self.assertEqual(self.desktop.cleared[-1], [rec["id"]])
+                self.assert_ended(note)
+                for left in self.f.svc.store.pending():
+                    self.decide_elsewhere(left)
+                self.notify()
+                self.sent()
+                self.assertEqual(self.valid(), 0)
+
+    def test_before_the_next_look_it_only_shows_what_was_decided(self):
+        rec, = self.propose()
+        note, user = self.announced(), rs.Browser(self.server)
+        self.decide_elsewhere(rec)
+        status, headers, _ = self.click(note, user)
+        self.assertEqual(status, 303)
+        status, _, html = user.get(headers["location"], raw_path=True)
+        self.assertEqual(status, 200)
+        self.assertIn("rejected", html)
+        self.assertNotIn("<form", html)
+        self.assertEqual(self.f.read_target(), rs.BASE_TEXT)
+
+    def test_the_link_of_a_summary_ends_with_its_last_proposal(self):
+        recs = self.propose("t0", "t1", "t2")
+        note = self.announced()
+        for rec in recs[:2]:
+            self.decide_elsewhere(rec)
+            self.assertEqual(self.notify(), 0)
+        self.assertEqual((self.valid(), self.desktop.cleared), (1, []))
+        # One that came later has its own link and does not keep this one.
+        later, = self.propose("t3")
+        own = self.announced()
+        self.decide_elsewhere(recs[2])
+        self.notify()
+        self.assertEqual(self.desktop.cleared, [[""]])
+        self.assert_ended(note)
+        self.assertEqual(self.leads_to(own), f"/p/{later['id']}")
+
+    def test_a_link_of_its_own_stays_when_a_summary_comes(self):
+        first, = self.propose()
+        own = self.announced()
+        self.propose("t0", "t1", "t2")
+        summary = self.announced()
+        self.assertIn("3 proposed changes", summary["body"])
+        self.assertEqual(self.leads_to(own), f"/p/{first['id']}")
+        self.assertEqual(self.leads_to(summary), "/")
+
+    def test_a_newer_summary_takes_the_place_of_the_older(self):
+        """Windows shows one of them, so it speaks for all it replaced."""
+        old_ones = self.propose("t0", "t1", "t2")
+        old = self.announced()
+        new_ones = self.propose("t3", "t4", "t5")
+        new = self.announced()
+        self.assertIn("6 proposed changes", new["body"])
+        self.assertFalse(new["quiet"])
+        self.assert_ended(old)
+        for rec in new_ones + old_ones[:2]:
+            self.decide_elsewhere(rec)
+        self.notify()
+        self.assertEqual(self.leads_to(new), "/")
+
+    def test_a_used_link_without_a_session_gets_a_new_one_without_an_alert(self):
+        rec, = self.propose()
+        old = self.announced()
+        self.later += 3 * 24 * 3600
+        self.assertEqual(self.notify(), 0, "it was not used")
+        self.assertEqual(self.leads_to(old), f"/p/{rec['id']}")
+        self.assertEqual(self.notify(), 0, "the session can still decide")
+        self.sessions_end()
+        new = self.announced()
+        self.assertEqual((new["proposal"], new["quiet"], new["body"]),
+                         (rec["id"], True, old["body"]))
+        self.assertEqual(self.notify(), 0)
+        self.assertEqual(self.desktop.cleared, [])
+        self.assert_void(old, "used already")
+        self.assertEqual(self.leads_to(new), f"/p/{rec['id']}")
+        self.sessions_end()
+        self.decide_elsewhere(rec)
+        self.assertEqual(self.notify(), 0, "nothing waits")
+
+    def test_a_look_during_the_click_brings_no_second_link(self):
+        self.propose()
+        note, real, seen = self.announced(), self.f.svc.store.consume_ticket, []
+        sweep = threading.Thread(target=lambda: seen.append(self.notify()))
+
+        def consume(*args):
+            page = real(*args)
+            sweep.start()  # the link is used, and its session is not there yet
+            sweep.join(0.5)
+            return page
+        with mock.patch.object(self.f.svc.store, "consume_ticket", consume):
+            self.assertEqual(self.click(note)[0], 303)
+        sweep.join(10)
+        self.assertEqual((seen, self.valid()), ([0], 0))
+
+    def test_the_link_of_a_summary_is_renewed_for_what_still_waits(self):
+        recs = self.propose("t0", "t1", "t2", "t3")
+        self.leads_to(self.announced())
+        self.decide_elsewhere(recs[0])
+        self.assertEqual(self.notify(), 0)
+        self.sessions_end()
+        note = self.announced()
+        self.assertEqual((note["proposal"], note["quiet"]), (None, True))
+        self.assertIn("3 proposed changes", note["body"])
+        self.assertEqual(self.leads_to(note), "/")
+        # Two are no summary any more: each gets its own, and the summary goes.
+        self.decide_elsewhere(recs[1])
+        self.assertEqual(self.notify(), 0)
+        self.sessions_end()
+        self.notify()
+        notes = self.sent()
+        self.assertEqual({(n["proposal"], n["quiet"]) for n in notes},
+                         {(r["id"], True) for r in recs[2:]})
+        self.assertEqual(self.notify(), 0)
+        self.assertEqual(self.desktop.cleared, [[""]])
+        self.assertEqual([self.leads_to(n) for n in notes],
+                         [f"/p/{n['proposal']}" for n in notes])
+
+    def test_a_notification_that_failed_leaves_no_link_and_is_tried_again(self):
+        class Dead(rs.Recorder):
+            raises = False
+
+            def notify(self, *args, **kw):
+                super().notify(*args, **kw)
+                if self.raises:
+                    raise OSError
+                return False
+        dead = Dead()
+        rec, = self.propose()
+        self.assertEqual(self.notify(dead), 1)
+        self.assertEqual(self.valid(), 0)
+        self.assertEqual(self.click(dead.notifications[0])[0], 403)
+        self.assertEqual(self.notify(dead), 0, "not every second")
+        self.a_minute_passes()
+        self.assertEqual(self.notify(dead), 1)
+        self.assertEqual(len([m for m in self.f.log if "not delivered" in m]), 1)
+        self.a_minute_passes()
+        dead.raises = True
+        with self.assertRaises(OSError):
+            self.notify(dead)
+        self.assertEqual((self.valid(), self.notify(dead)), (0, 0))
+        self.a_minute_passes()
+        note = self.announced()  # a backend works again
+        self.assertEqual((note["proposal"], note["quiet"]), (rec["id"], False))
+        self.leads_to(note)
+        self.sessions_end()
+        dead.raises = False
+        self.assertEqual(self.notify(dead), 1)
+        self.assertEqual(self.valid(), 0)
+        self.a_minute_passes()
+        self.assertTrue(self.announced()["quiet"], "it was announced before")
+
+    def test_a_slow_desktop_holds_up_no_decision(self):
+        test = self
+        rec, = self.propose()
+
+        class Slow(rs.Recorder):
+            def notify(self, *args, **kw):
+                other = threading.Thread(target=test.decide_elsewhere, args=(rec,), daemon=True)
+                other.start()
+                other.join(10)
+                test.assertFalse(other.is_alive(), "the decision waits for the desktop")
+                return super().notify(*args, **kw)
+        slow = Slow()
+        self.assertEqual(self.notify(slow), 1)
+        self.assertEqual(self.f.svc.store.load(rec["id"])["state"], "rejected")
+        self.assertEqual(self.notify(slow), 0)
+        self.assertEqual(slow.cleared, [[rec["id"]]])
+        self.assert_ended(slow.notifications[0])
+
+    def test_what_each_desktop_gets(self):
+        """Linux asks for the server that runs at the click; macOS gets the link."""
+        rec, = self.propose()
+        for tool, system in (("notify-send", "linux"), ("terminal-notifier", "darwin")):
+            argvs = []
+            with self.subTest(tool), \
+                    mock.patch.object(review_platform.sys, "platform", system), \
+                    mock.patch.object(review_platform, "_is_wsl", return_value=False), \
+                    mock.patch.dict(os.environ, {"DISPLAY": ":99"}), \
+                    mock.patch.object(review_platform.shutil, "which",
+                                      side_effect=lambda name: name == tool), \
+                    mock.patch.object(review_platform, "_detach",
+                                      side_effect=lambda argv: argvs.append(argv) or True):
+                svc = ReviewService(self.f.paths, log=lambda m: None)
+                self.assertEqual(svc.notify(review_platform.RealPlatform(["boxa-open", "open"]),
+                                            self.server.instance, self.server.base_url), 1)
+                argv, = argvs
+                link = [a for a in argv if "/auth/" in a]
+                if system == "linux":
+                    self.assertEqual((argv[-3:], link), (["boxa-open", "open", rec["id"]], []))
+                else:
+                    self.assertEqual(argv[-2:], ["-open"] + link)
+                    self.assertEqual(self.leads_to({"url": link[0]}), f"/p/{rec['id']}")
 
 
 class RealPlatformArgv(unittest.TestCase):
@@ -285,13 +663,13 @@ class OpeningNeverApproves(unittest.TestCase):
         self.f.submit()
         self.rec = self.f.svc.sweep()[0]
 
-    def test_click_url_without_session(self):
+    def test_page_without_session(self):
         status, _, body = rs.Browser(self.server).get(f"/p/{self.rec['id']}")
         self.assertEqual(status, 401)
         self.assertIn("boxa review open", body)
         self.assertEqual(self.f.svc.store.load(self.rec["id"])["state"], "pending")
 
-    def test_click_url_with_session(self):
+    def test_page_with_session(self):
         browser = rs.Browser(self.server)
         rs.login(self.server, browser, f"/p/{self.rec['id']}")
         for _ in range(3):
@@ -383,7 +761,20 @@ class HostCommands(unittest.TestCase):
             threading.Event().wait(0.05)
         self.assertEqual(len(recorder.notifications), 1)
         self.assertTrue(recorder.notifications[0]["url"].startswith(
-            f"http://127.0.0.1:{info['port']}{info['root']}/p/"))
+            f"http://127.0.0.1:{info['port']}{info['root']}/auth/"))
+        # A browser without a session, against the server as it really runs.
+        secret = recorder.notifications[0]["url"].rsplit("/", 1)[1]
+        with urllib.request.build_opener(urllib.request.HTTPCookieProcessor()).open(
+                recorder.notifications[0]["url"], timeout=10) as page:
+            self.assertIn("Approve this version", page.read().decode())
+        self.assertNotIn(secret, err.getvalue() + repr(info) + repr(self.f.log))
+        self.assertEqual(len(recorder.notifications), 1)
+        with mock.patch.object(review_server, "SESSION_IDLE_SECONDS", -1):  # no session is left
+            for _ in range(200):
+                if len(recorder.notifications) > 1:
+                    break
+                threading.Event().wait(0.05)
+        self.assertTrue(recorder.notifications[1]["quiet"])
         stop.set()
         thread.join(10)
         self.assertIsNone(self.f.svc.store.read_server_info())
@@ -418,8 +809,8 @@ class BackendMissing(unittest.TestCase):
         self.addCleanup(f.cleanup)
 
         class Dead(rs.Recorder):
-            def notify(self, title, body, url, proposal_id, hint=""):
-                super().notify(title, body, url, proposal_id)
+            def notify(self, *args, **kw):
+                super().notify(*args, **kw)
                 return False
 
         f.submit()

@@ -40,6 +40,8 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -1107,6 +1109,12 @@ class Texts(Base):
         self.assertEqual(note["hint"], "")
         self.assertEqual(self.answer("approve", rec)[0], 0)
         wait_for(lambda: any(rec["id"] in tags for tags in desktop.cleared), what="its end")
+        # The server learns of a decision of another process at its next look.
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(note["url"], timeout=10)
+        with caught.exception as answer:
+            self.assertEqual(answer.code, 403)
+            self.assertIn("This link has ended", answer.read().decode())
 
     def test_a_long_text_leaves_the_command_and_the_target_visible(self):
         self.f.targets = [self.f.default_target(effect="Replace " + "very " * 36 + "much")]

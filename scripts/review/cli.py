@@ -189,7 +189,7 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
             try:
                 svc.sweep()
                 if not args.no_notify:
-                    svc.notify(sender, server.instance, server.base_url)
+                    svc.notify(sender, server.instance, server.base_url, server.has_session)
                     svc.notify_requests(sender, server.instance, server.base_url,
                                         server.has_session)
                     svc.notify_rebase(sender, server.instance, server.base_url,

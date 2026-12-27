@@ -1086,7 +1086,7 @@ class Announce(Base):
         self.assertEqual(self.notify(), 1)
         self.assertEqual(len(self.alerts(self.desktop)), 1)
         tickets = os.listdir(os.path.join(self.svc.store.root, "tickets"))
-        self.assertEqual(len([t for t in tickets if not t.endswith(".used")]), 1)
+        self.assertEqual(len([t for t in tickets if not t.endswith((".used", ".ended"))]), 1)
 
     def test_many_states_at_once_are_one_notification(self):
         for name in ("a", "b", "c", "d"):

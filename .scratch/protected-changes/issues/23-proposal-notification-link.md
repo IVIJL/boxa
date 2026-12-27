@@ -1,6 +1,6 @@
 # 23 — A click on a proposal's notification opens the proposal
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Parent
 
@@ -27,15 +27,15 @@ that proposal. The summary for three or more proposals does the same for the lis
 
 ## Acceptance criteria
 
-- [ ] A click on the notification of a proposal opens its page without a terminal step, also in a browser without a review session. A click on the summary opens the list the same way.
-- [ ] The link works once. Its secret is stored only as a hash, belongs to the running server, and is in no log. It opens a page and decides nothing: Approve and Reject still need the session, the anti-forgery token and the displayed digest.
-- [ ] The link ends when its proposal is approved, rejected, replaced or stale, also when the decision was made in a terminal, and when the server ends. The link of a summary ends when none of its proposals waits. A used or ended link says which it is and leads to what waits now, as for a Git command.
-- [ ] When the link was used, no browser session is left and the proposal still waits, a new notification brings a new link. It replaces the old one without a new alert, as for a rebase state.
-- [ ] A notification that could not be delivered leaves no valid link behind.
-- [ ] The text of the notification stays: `boxa review show` or `boxa review list` first, no content, no agent's note, no credential in the text. `boxa review open` and the terminal commands work as before.
-- [ ] Linux: a click still asks for the server that runs then. macOS with `terminal-notifier` gets the launch link.
-- [ ] `docs/review.md` describes one behaviour for all three kinds of notification, with the exposure of a link that lives as long as the proposal waits. The text about a click without a session goes. The comments in the code that say the same are updated.
-- [ ] Tests over HTTP with a real server cover each point and fail without the change. The review suite passes.
+- [x] A click on the notification of a proposal opens its page without a terminal step, also in a browser without a review session. A click on the summary opens the list the same way.
+- [x] The link works once. Its secret is stored only as a hash, belongs to the running server, and is in no log. It opens a page and decides nothing: Approve and Reject still need the session, the anti-forgery token and the displayed digest.
+- [x] The link ends when its proposal is approved, rejected, replaced or stale, also when the decision was made in a terminal, and when the server ends. The link of a summary ends when none of its proposals waits. A used or ended link says which it is and leads to what waits now, as for a Git command.
+- [x] When the link was used, no browser session is left and the proposal still waits, a new notification brings a new link. It replaces the old one without a new alert, as for a rebase state.
+- [x] A notification that could not be delivered leaves no valid link behind.
+- [x] The text of the notification stays: `boxa review show` or `boxa review list` first, no content, no agent's note, no credential in the text. `boxa review open` and the terminal commands work as before.
+- [x] Linux: a click still asks for the server that runs then. macOS with `terminal-notifier` gets the launch link.
+- [x] `docs/review.md` describes one behaviour for all three kinds of notification, with the exposure of a link that lives as long as the proposal waits. The text about a click without a session goes. The comments in the code that say the same are updated.
+- [x] Tests over HTTP with a real server cover each point and fail without the change. The review suite passes.
 - [ ] Host run on WSL2: a click on a real toast opens the proposal in a browser without a session, and again after the session is gone.
 
 ## Not in this issue
@@ -50,3 +50,15 @@ None — can start immediately.
 ## Comments
 
 **2026-12-27, triage:** From finding 1 of host test 19. The owner decided on the one-time link. Chosen here and not discussed: the summary gets one too, and the new notification after a used link comes without an alert. A proposal can wait for days, so an alert each time a session ends would be noise.
+
+**2026-12-27, implemented:** Only the host run is open.
+
+- **What was built.** `service.py`: `notify` sends a launch link for the page of the proposal or, in a summary, for the list. It remembers which notification names which proposal and the hash of its link. At each look, about once a second, it ends the links of proposals that do not wait any more. So a decision in a terminal needs no message to the server. Until that look the link only opens a page without a decision. A used link without a session is replaced quietly. The files of the Git guard are unchanged, so this change needs no new installation of it.
+- **The record.** `notified_instance` is gone from new records. The server's memory answers that question now, as for waiting Git commands. So the server saves no record to announce it, and it does not hold the store's lock while it looks or sends.
+- **A failed notification.** The old rule never tried it again on the same server, so a proposal stayed without a notification although a backend worked again. Now it follows `danger.py`: the link ends at once, the next try comes after a minute, and the log has one line for a proposal, not one each minute.
+- **A race found by the tests.** Between the end of a link and the start of its session the server could look, see a used link and no session, and send a second link. It happened in 3 of 24 runs with a look every 0.05 seconds. `server.py` now makes that look wait for the session. All three kinds of notification had this fault, and the fix covers all three.
+- **Used or ended.** The store now keeps these two apart (`.used` and `.ended`), because the link of a summary leads to the list and nothing else could tell. The link of a DANGER summary profits too.
+- **Chosen where the spec is silent.** A newer summary replaces an older one, because Windows shows only one of them. It counts what still waits from both, and the older link ends. When fewer than three proposals of a used summary still wait, each gets its own quiet notification. After a restart of the server the new notification still comes with an alert, as before.
+- **Proof.** 16 new tests in `test_review_notify.py`, over HTTP with a real server, and stronger tests there and in `test_review_terminal.py`. The new behaviour tests fail on the code before the change. With 17 single faults put into the new code, each one made at least one test fail. The review suite and `tests/help.sh` pass.
+- **Not proven.** A real Windows toast, a real `terminal-notifier`, and a real desktop on Linux. `terminal-notifier` ignores the wish for no alert, as for a rebase state.
+- **Seen and left alone.** When the notification of a waiting Git command cannot be delivered, its link stays valid and it is not tried again. `docs/review.md` says that the rule about failures is for proposals and rebase states.

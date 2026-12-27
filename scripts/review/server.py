@@ -11,23 +11,23 @@ Authorization model:
   across ports, so without this another local web app on another port would
   receive the session cookie; with it the browser sends the cookie only to
   that root path, which no other app serves.
-* A session starts only from a launch ticket: ``boxa review open`` (a host
-  command) writes the SHA-256 of a fresh secret into the 0700 state
-  directory and opens ``/auth/<secret>`` in the default browser. The server
-  consumes the ticket once (a replay fails), checks it belongs to this
-  server instance and is younger than two minutes, and answers with a
-  redirect that sets an ``HttpOnly; SameSite=Strict`` cookie whose name
-  carries the instance id. Sessions live in memory only, so a restart
-  invalidates all of them.
+* A session starts only from a launch ticket: the SHA-256 of a fresh secret,
+  written into the 0700 state directory. ``/auth/<secret>`` is the launch
+  link. ``boxa review open`` (a host command) opens one in the default
+  browser, valid for two minutes. Every notification of this server carries
+  one: for the page of a proposal, of a waiting Git command (issue 18,
+  :mod:`review.approval`) or of a rebase or cherry-pick state that would run a
+  program (issue 20, :mod:`review.danger`), or for the list when it is a
+  summary. That one is valid as long as what it announced waits. The server
+  consumes a ticket once (a replay fails), checks it belongs to this
+  server instance and has not ended, and answers with a redirect that sets
+  an ``HttpOnly; SameSite=Strict`` cookie whose name carries the instance id.
+  Sessions live in memory only, so a restart invalidates all of them.
 * Without that cookie every page is a fixed "no session" page. Foreign
   cookies (a T3 session, any other loopback app) are ignored.
-* A waiting Git command (issue 18, :mod:`review.approval`) has a page and a
-  decision under the same rules. Its notification carries a launch ticket for
-  that page, valid as long as the command waits. The same holds for a rebase
-  or cherry-pick state that would run a program (issue 20,
-  :mod:`review.danger`), as long as the state is there.
-* A launch link that was used, or whose page has ended, says so. It tells
-  nothing else to a browser without a session.
+* A launch link opens a page and decides nothing. One that was used, or whose
+  page has ended, says so. It tells nothing else to a browser without a
+  session.
 * Decisions and restores are POST only, need a per-proposal anti-forgery
   token derived from the session and the displayed digest, and need
   ``Origin: http://127.0.0.1:<port>``.
@@ -35,8 +35,9 @@ Authorization model:
 What stops the Agent-browser (ADR 0010): it can reach host loopback, but it
 runs as another OS user (or under a seatbelt profile on macOS) and cannot
 read the state directory where tickets live, never sees a launch URL (those
-go to the user's default browser), and does not share the default browser's
-cookie jar. Without a session cookie it can only get the "no session" page.
+go to the user's desktop and default browser), and does not share the default
+browser's cookie jar. Without a session cookie it can only get the "no
+session" page.
 
 Logs carry the method, a route label and the status. Never a path with a
 ticket, never a cookie, never content.
@@ -56,7 +57,7 @@ from urllib.parse import parse_qs
 
 from . import approval, render
 from .service import DecisionError, ReviewService
-from .store import since_boot
+from .store import PENDING, since_boot
 
 __all__ = ["ReviewServer", "SESSION_IDLE_SECONDS", "SESSION_MAX_SECONDS"]
 
@@ -93,6 +94,7 @@ class ReviewServer:
         self._key = secrets.token_bytes(32)
         self._sessions: dict = {}  # sha256(cookie) -> {"created", "seen"}
         self._slock = threading.Lock()
+        self._opening = threading.Lock()  # held from the end of a launch link to its session
         self._log = log or (lambda m: print(f"boxa-review: {m}", file=sys.stderr, flush=True))
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), self._handler_class())
         self.httpd.daemon_threads = True
@@ -118,9 +120,10 @@ class ReviewServer:
             or now - sess["created"] > SESSION_MAX_SECONDS
 
     def has_session(self) -> bool:
-        """Can some browser still use the pages?"""
+        """Can some browser still use the pages? One whose link was just used
+        can, or the sweep would replace that link at once."""
         now = self.clock()
-        with self._slock:
+        with self._opening, self._slock:
             return any(not self._over(s, now) for s in self._sessions.values())
 
     def session_for(self, cookie_header: Optional[str]) -> Optional[str]:
@@ -343,7 +346,7 @@ class ReviewServer:
             def _spent(self, secret: str) -> None:
                 """A link that starts no session: used, ended or unknown."""
                 svc = server.service
-                nxt = svc.store.spent_ticket(secret, server.instance)
+                nxt, used = svc.store.spent_ticket(secret, server.instance) or (None, False)
                 if nxt and _NEXT_RE.match(nxt) and server.session_for(self.headers.get("Cookie")):
                     # This browser has its session already, so only the page counts.
                     nonce = secrets.token_urlsafe(16)
@@ -368,18 +371,30 @@ class ReviewServer:
                         if state else \
                         ["This is over: the rebase or cherry-pick is gone, or it does not run a "
                          "program any more. There is nothing to decide."]
-                else:
+                elif nxt.startswith("/p/"):
+                    rec = svc.store.load(nxt[3:])
+                    said = [again, "The proposal still waits. Its notification gets a new link "
+                            "within a minute, once no browser has a review session."] \
+                        if rec and rec["state"] == PENDING else \
+                        ["This link has ended: the proposal does not wait any more, so there is "
+                         "nothing to decide. This is not a fault."]
+                elif used:
                     said = [again]
+                else:
+                    said = ["This link has ended: what its notification announced does not wait "
+                            "any more, or a newer notification took its place. This is not a "
+                            "fault."]
                 nonce = secrets.token_urlsafe(16)
                 self._send(403, render.spent_link(said, nonce), nonce)
 
             def _auth(self, secret: str) -> None:
-                nxt = server.service.store.consume_ticket(secret, server.instance)
+                with server._opening:
+                    nxt = server.service.store.consume_ticket(secret, server.instance)
+                    value = None if nxt is None else server.new_session()
                 if nxt is None:
                     return self._spent(secret)
                 if not _NEXT_RE.match(nxt):
                     nxt = "/"
-                value = server.new_session()
                 nonce = secrets.token_urlsafe(16)
                 body = render.message("Boxa review", "Session started.", nonce, "ok")
                 self._send(303, body, nonce, {

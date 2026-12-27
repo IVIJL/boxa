@@ -10,7 +10,8 @@ Layout under the state directory (mode 0700, never mounted anywhere)::
     journal/<op-id>.json    an activation in flight (see :mod:`review.apply`)
     tickets/<sha256>        single-use browser launch tickets (hash only)
     tickets/<sha256>.used   what a link of the running server led to, after it
-                            was used or its page ended: it only explains
+                            was used: it only explains
+    tickets/<sha256>.ended  the same for a link that ended before anybody used it
     temp/<name>/            the temporary files of one running command, which
                             holds a flock on it
     danger.json             which rebase or cherry-pick states were announced
@@ -364,19 +365,23 @@ class Store:
         return os.path.exists(os.path.join(self._p("tickets"), secret_hash))
 
     def drop_ticket(self, secret_hash: str) -> None:
+        """End a link. One that was used already stays a used one."""
         path = os.path.join(self._p("tickets"), secret_hash)
         try:
-            os.rename(path, path + ".used")
+            os.rename(path, path + ".ended")
         except FileNotFoundError:
             pass
 
-    def spent_ticket(self, secret: str, instance: str) -> Optional[str]:
-        """Where a link that opens nothing any more led; None when unknown."""
+    def spent_ticket(self, secret: str, instance: str) -> Optional[tuple]:
+        """``(page, was it used)`` of a link that opens nothing any more; None
+        when it is unknown."""
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
             return None
-        doc = self._read_json(self._p("tickets", sha256(secret.encode()) + ".used")) or {}
-        nxt = doc.get("next")
-        return nxt if doc.get("instance") == instance and isinstance(nxt, str) else None
+        for end in (".used", ".ended"):
+            doc = self._read_json(self._p("tickets", sha256(secret.encode()) + end)) or {}
+            if doc.get("instance") == instance and isinstance(doc.get("next"), str):
+                return doc["next"], end == ".used"
+        return None
 
     def prune_tickets(self) -> None:
         tdir = self._p("tickets")
@@ -388,11 +393,11 @@ class Store:
                 if instance is None or doc.get("instance") != instance:
                     over = self.clock() - os.lstat(path).st_mtime > TICKET_TTL_SECONDS
                 else:
-                    # One without an end belongs to a request of the running
+                    # One without an end belongs to a notification of the running
                     # server, and a spent one explains itself until it ends.
                     ends = doc.get("ends", 0)
                     over = ends is not None and since_boot() > ends \
-                        and not name.endswith(".used")
+                        and not name.endswith((".used", ".ended"))
                 if over:
                     os.unlink(path)
             except FileNotFoundError:

@@ -15,8 +15,8 @@ names. The host notifies you. You read the diff, then approve or reject
 exactly the version shown. Nothing changes until you approve. T3 is not
 involved. There are two complete ways with the same checks:
 
-- **in a browser**, in a session that only a host command can authorize
-  ([below](#the-browser-session)),
+- **in a browser**, in a session that only the link of a notification or a host
+  command can start ([below](#the-browser-session)),
 - **in a terminal alone**, for example over SSH, with a typed `yes`
   ([below](#in-a-terminal-alone)).
 
@@ -236,40 +236,57 @@ request gets a reason code; it never gets content from the host.
 One notification per new pending proposal. A repeated identical submission
 adds none. Three or more at once become one summary. The text starts with the
 terminal command, `boxa review show` or `boxa review list`, then names the
-effect, the target id and the Project; long ones are cut. It never contains content, the
-agent's note or a credential.
+effect, the target id and the Project; long ones are cut. The text never contains
+content, the agent's note or a credential.
 
 A waiting Git command gets one notification of its own. It names the operation,
 the Project and the number of programs, nothing the agent wrote. Its first
-line is the `boxa review show` command. On WSL2 and macOS its link is a
-**launch link**: it starts a session once and opens the page, so the click
-needs no `boxa review open` first. The link is a credential until it is used or the
-command stops waiting, which has no time limit. When it was used and no browser
-session is left, a new notification brings a new link. Windows keeps it in the notification
-of your user, with the same exposure as a launch URL
-([below](#the-browser-session)).
-
-- **WSL2**: a Windows toast. A click opens the diff URL in the Windows
-  default browser. If that browser has no live review session, the page names
-  `boxa review open` and, for the terminal alone, `boxa review show`. When
-  `powershell.exe` is not on `PATH`, as in T3 or the server the launcher starts, Boxa asks `wslpath` for the
-  System32 location of PowerShell, so an automount root other than `/mnt/`
-  works.
-- **Linux**: `notify-send` with a default action. A click runs
-  `boxa review open <id>`, which authorizes a fresh session and opens the
-  diff.
-- **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
-  the notification cannot be clicked.
+line is the `boxa review show` command.
 
 The server also sends a DANGER notification when the rebase to-do of a
 Project in the policy contains lines that run a program, or its rebase or
 cherry-pick state names a merge strategy that runs a program, because the
 Container can write that state and host Git runs them on `git rebase --continue` or
 `git cherry-pick --continue`. See
-[Rebase state](protected-git.md#rebase-state-reported-not-blocked). Its link is a
-launch link like that of a waiting Git command, valid as long as the state is
-there, and opens the page of that state. The text also says whether plain
-`git` is guarded on this host, see [The Git guard](protected-git.md#the-git-guard).
+[Rebase state](protected-git.md#rebase-state-reported-not-blocked). The text also
+says whether plain `git` is guarded on this host, see
+[The Git guard](protected-git.md#the-git-guard).
+
+**The link** is the same for all three. It is a **launch link**: it starts a
+session once and opens the page of the proposal, the Git command or the state, so
+a click needs no `boxa review open` first. The link of a summary opens the list.
+It decides nothing: Approve and every other decision still need the session, its
+anti-forgery token and the digest of what was shown ([below](#the-browser-session)).
+
+- **How long it is valid.** Until it is used, or until what it announced does not
+  wait any more: decided in the browser or in a terminal, replaced, stale or
+  gone. The server sees that at its next look, about a second later; until then
+  the link opens a page that has nothing to decide. The link of a summary ends with the
+  last thing that summary announced. There is no time limit, but every link ends
+  with the server.
+- **A new link.** When the link was used, no browser session is left and the thing
+  still waits, a new notification with a new link takes the place of the old one,
+  without a new alert.
+- **The exposure.** The link is a credential as long as it is valid, and a proposal
+  can wait for days. Windows keeps it in the notification of your user, and any
+  Windows process of that user can read it there. On macOS it is also in the
+  arguments of `terminal-notifier` while that runs. Whoever has it can start one
+  session and decide in it, as with a launch URL that is read in time. Your own
+  click then says that the link was used already. The link is not in the server's
+  log, and Boxa stores only its hash. A Container and the Agent-browser do not see
+  it.
+
+What a click does on each desktop:
+
+- **WSL2**: a Windows toast. A click opens the link in the Windows
+  default browser. When `powershell.exe` is not on `PATH`, as in T3 or the server the launcher starts, Boxa asks `wslpath` for the
+  System32 location of PowerShell, so an automount root other than `/mnt/`
+  works.
+- **Linux**: `notify-send` with a default action. A click runs
+  `boxa review open <id>`, which authorizes a fresh session and opens the
+  page. The launch link itself is not handed to `notify-send`.
+- **macOS**: `terminal-notifier` behaves like WSL2. With only `osascript`
+  the notification cannot be clicked.
 
 Windows shows the title and four lines of a notification, its notification
 centre less. So these notifications are short and start with the terminal
@@ -281,7 +298,8 @@ states at once give one notification that names `boxa review list`. Long Project
 names are cut.
 
 If no backend can deliver a notification, the server logs that and points to
-`boxa review list`.
+`boxa review list`. For a proposal and a rebase state the link of that notification
+ends at once, and the server tries again after a minute.
 
 ### Old notifications
 
@@ -331,8 +349,8 @@ commands that ended. An address that can always answer would need a permanent
 service, and there is none.
 
 A link that was used or has ended opens a page that says which it is, and
-leads to what waits now. In a browser that still has its session a used link
-opens its page again.
+leads to what waits now. In a browser that still has its session it opens its
+page again.
 
 When no notification can be clicked, `boxa review list`, `boxa review show`
 and `boxa review open` reach every pending proposal. Opening a page never
@@ -351,7 +369,8 @@ The launcher sends the same DANGER notification when a protected Container
 starts without a terminal (T3), unless the server did, and it opens the same
 page; on a terminal it prints the `DANGER` block.
 
-**Not verified:** a review over a real SSH login, the replacement
+**Not verified:** the link of a proposal's notification from a real toast, a review
+over a real SSH login, the replacement
 after a kill with real Windows notifications,
 WSL mirrored mode, native Linux with `notify-send`, macOS,
 and `wslpath` with a changed automount root on a real WSL. These are tested in
@@ -365,10 +384,10 @@ and for `wslpath`.
 - `boxa review open` writes the hash of a single-use secret into the state
   directory and opens `http://127.0.0.1:<port>/auth/<secret>`. The secret is
   valid for two minutes, once, and only for the running server instance. It
-  is never printed or logged. The notification of a waiting Git command or of a
-  rebase state holds such a secret for that page, valid as long as the command
-  waits or the state is there. The hash of a used one stays, with the page it
-  led to, until the server ends. It opens nothing.
+  is never printed or logged. [The link of a notification](#notifications-and-opening-a-diff)
+  holds such a secret for its page, valid as long as what it announced waits. The
+  hash of a used or ended one stays, with the page it led to, until the server
+  ends. It opens nothing.
 - Every page lives below a random root per server instance,
   `/r/<16 hex>/`. The server answers the launch with a session cookie:
   `HttpOnly`, `SameSite=Strict`, named after the server instance, with
@@ -406,8 +425,9 @@ The launch URL appears in the host process list of the browser launch.
 When the default browser is not running yet, the launched browser process
 keeps the `/auth/` link in its command line for as long as it runs, after
 the secret is consumed. On WSL2 any Windows process of the same user can
-read it. The secret is single-use and valid for two minutes, so a link read
-this way opens nothing, and the risk is low. Containers run in their own PID
+read it. The secret is consumed by then, or two minutes old, so a link read
+this way opens nothing, and the risk is low. The link of a notification that nobody
+clicked yet is the longer [exposure](#notifications-and-opening-a-diff). Containers run in their own PID
 namespace and do not see the process list.
 
 ## Approval, conflicts and recovery

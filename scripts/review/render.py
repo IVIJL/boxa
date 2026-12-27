@@ -71,9 +71,9 @@ def unauthorized(nonce: str) -> bytes:
         "host terminal (not inside a Container):</p><pre>boxa review open</pre>"
         "<p>Everything also works in that terminal alone, without a browser. This shows what waits "
         "and names the commands that decide it:</p><pre>boxa review show</pre>"
-        "<p>While a Git command waits for your decision, a new notification with a working link "
-        "comes within a minute. The notification of a rebase that would run a program gets a "
-        "working link again as well.</p>"), nonce)
+        "<p>The notification of what waits for your decision has a link that opens its page "
+        "without that command. The link works once. When it was used and no browser has a review "
+        "session any more, the notification gets a new one within a minute.</p>"), nonce)
 
 
 def spent_link(sentences: list, nonce: str) -> bytes:

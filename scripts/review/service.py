@@ -66,7 +66,10 @@ class ReviewService:
         self.states = danger.States(paths, self.store, lambda: list(self.load_policy().projects),
                                     self.log)
         self._rebase_failed = False  # said in the log that a rebase warning was not delivered
-        self._proposals_shown: set = set()  # what this server's notifications of proposals name
+        # The notifications of proposals. "" is the summary, else the tag is the proposal's id.
+        self._announced: dict = {}  # id of a proposal -> the tag of its notification
+        self._links: dict = {}      # tag -> its ticket's hash
+        self._retry_at: dict = {}   # id -> when a notification that failed is due again
         self.guard_dir = approval.state_dir_for(paths)
         self._requests_announced: dict = {}  # id of a waiting Git command -> its ticket's hash
         self._requests_looked = False
@@ -213,8 +216,7 @@ class ReviewService:
                 "note": "", "secret": secret, "secret_reason": secret_reason, "created_at": now,
                 "decided_at": now,
                 # The sentence for the agent quotes the push URL.
-                "outcome": "applied" if secret else detail, "notified_instance": None,
-                "superseded_by": None,
+                "outcome": "applied" if secret else detail, "superseded_by": None,
             }
             journal = {"op_id": rec_id, "op": "operation", "record": rec,
                        "destination": destination, "expected_sha256": base_sha,
@@ -304,8 +306,7 @@ class ReviewService:
                 "digest": proposal_digest("proposal", rec_id, project.key, target.id,
                                           destination, scope, cur_sha, new_sha),
                 "note": req.note, "secret": secret, "secret_reason": secret_reason,
-                "created_at": now, "decided_at": None, "outcome": "",
-                "notified_instance": None, "superseded_by": None,
+                "created_at": now, "decided_at": None, "outcome": "", "superseded_by": None,
             }
             if member_kind is not None:
                 rec.update(member=req.member, member_kind=member_kind, host_notes=host_notes,
@@ -354,57 +355,102 @@ class ReviewService:
 
     # --- notifications ------------------------------------------------------
 
-    def notifications_due(self, instance: str) -> list:
-        """Pending records not yet announced by this server instance."""
-        return [r for r in self.store.pending() if r.get("notified_instance") != instance]
-
-    def _clear_decided(self, platform) -> None:
-        """Take back the notifications of proposals that are decided, and the
-        summary (named "") with the last one."""
-        if not self._proposals_shown:
-            return
-        pending = {r["id"] for r in self.store.pending()}
-        ended = self._proposals_shown - pending - ({""} if pending else set())
+    def _end_proposal_links(self, platform, waiting: set) -> None:
+        """End the links of proposals that do not wait any more and take their
+        notifications back. It does not matter who decided: a terminal is
+        another process. The summary goes with the last one it announced."""
+        for rec_id in set(self._announced) - waiting:
+            del self._announced[rec_id]
+        ended = sorted(set(self._links) - set(self._announced.values()))
+        for tag in ended:
+            self.store.drop_ticket(self._links.pop(tag))
         if ended:
-            self._proposals_shown -= ended
-            platform.clear(sorted(ended))
+            platform.clear(ended)
 
-    def notify(self, platform, instance: str, base_url: str) -> int:
+    def notify(self, platform, instance: str, base_url: str,
+               has_session: Callable[[], bool] = lambda: True) -> int:
         """One notification per new pending proposal; many at once coalesce.
 
-        Text comes from the host policy (effect, target id, Project name).
-        It never contains the attribution note, content or a credential. The
-        terminal command comes first: Windows cuts the end (review.platform).
-        Returns the number of notifications sent.
+        Its link starts a session once, for the page of the proposal or for the
+        list. When it was used, no browser session is left and the proposal
+        still waits, a notification with a new link takes its place without a
+        new alert. One that could not be delivered is tried again after a
+        minute. The store's lock is not held: a desktop can take 30 seconds,
+        and a decision must not wait for it.
+        Returns how many were due.
         """
-        self._clear_decided(platform)
-        with self.store.lock():
-            due = self.notifications_due(instance)
-            if not due:
-                return 0
-            if len(due) >= SUMMARY_THRESHOLD:
-                messages = [("Boxa review: changes waiting",
-                             f"{way_in('boxa review list', True)}\n"
-                             f"{len(due)} proposed changes await your review.",
-                             f"{base_url}/", None)]
-            else:
-                messages = [("Boxa review: change waiting",
-                             f"{way_in('boxa review show', True)}\n{cut(r['effect'], 60)}\n"
-                             f"Target: {cut(r['target_id'])} "
-                             f"(Project {cut(os.path.basename(r['project_key']))})",
-                             f"{base_url}/p/{r['id']}", r["id"]) for r in due]
-            for rec in due:
-                rec["notified_instance"] = instance
-                self.store.save(rec)
-        self._proposals_shown |= {rec_id or "" for _, _, _, rec_id in messages}
-        failed = sum(1 for title, body, url, rec_id in messages
-                     if platform.notify(title, body, url, rec_id, hint="") is False)
+        pending = self.store.pending()
+        waiting = {r["id"] for r in pending}
+        self._end_proposal_links(platform, waiting)
+        self._retry_at = {i: at for i, at in self._retry_at.items() if i in waiting}
+
+        def due(recs: list) -> list:
+            return [r for r in recs if time.monotonic() >= self._retry_at.get(r["id"], 0.0)]
+
+        def groups(recs: list) -> list:
+            return [recs] if len(recs) >= SUMMARY_THRESHOLD else [[r] for r in recs]
+
+        def in_summary() -> list:
+            return [r for r in pending if self._announced.get(r["id"]) == ""]
+
+        new = due([r for r in pending if r["id"] not in self._announced])
+        if len(new) >= SUMMARY_THRESHOLD:
+            new = in_summary() + new  # it takes the place of an earlier summary
+        failed = []
+        batch = groups(new)
+        for group in batch:
+            failed += self._announce(platform, group, instance, base_url, False)
+        used = {tag for tag, ticket in self._links.items() if not self.store.has_ticket(ticket)}
+        if used and not has_session():
+            again = groups(due(in_summary())) if "" in used else []
+            again += [[r] for r in due(pending) if self._announced.get(r["id"]) in used - {""}]
+            for group in again:
+                failed += self._announce(platform, group, instance, base_url, True)
+            batch += again
         if failed:
             # Never silent: without a notification the user learns about
             # pending work only from this line or from `boxa review list`.
-            self.log(f"notification not delivered for {failed} pending change(s): no working "
+            self.log(f"notification not delivered for {len(failed)} pending change(s): no working "
                      "desktop notification backend. See them with: boxa review list")
-        return len(messages)
+        return len(batch)
+
+    def _announce(self, platform, group: list, instance: str, base_url: str, quiet: bool) -> list:
+        """Send one notification for ``group``; the proposals whose
+        notification failed now and not already the last time.
+
+        The text comes from the host policy (effect, target id, Project name).
+        It never contains the attribution note, content or a credential; the
+        link is one. The terminal command comes first: Windows cuts the end
+        (review.platform)."""
+        if len(group) == 1:
+            rec = group[0]
+            tag, page, title = rec["id"], f"/p/{rec['id']}", "Boxa review: change waiting"
+            body = (f"{way_in('boxa review show', True)}\n{cut(rec['effect'], 60)}\n"
+                    f"Target: {cut(rec['target_id'])} "
+                    f"(Project {cut(os.path.basename(rec['project_key']))})")
+        else:
+            tag, page, title = "", "/", "Boxa review: changes waiting"
+            body = (f"{way_in('boxa review list', True)}\n"
+                    f"{len(group)} proposed changes await your review.")
+        secret, done = self.store.create_ticket(instance, page, None), False
+        ticket = hashlib.sha256(secret.encode()).hexdigest()
+        try:
+            done = platform.notify(title, body, f"{base_url}/auth/{secret}", tag or None, hint="",
+                                   quiet=quiet) is not False
+        finally:
+            if not done:
+                self.store.drop_ticket(ticket)
+                failed = [r for r in group if r["id"] not in self._retry_at]
+                self._retry_at.update({r["id"]: time.monotonic() + danger.RETRY for r in group})
+        if not done:
+            return failed
+        if tag in self._links:
+            self.store.drop_ticket(self._links[tag])
+        self._links[tag] = ticket
+        for rec in group:
+            self._announced[rec["id"]] = tag
+            self._retry_at.pop(rec["id"], None)
+        return []
 
     def notify_rebase(self, platform, instance: str = "", base_url: str = "",
                       has_session: Callable[[], bool] = lambda: True) -> int:
@@ -678,7 +724,7 @@ class ReviewService:
                                           rec["new_sha256"], rec["base_sha256"]),
                 "note": "", "secret": False, "secret_reason": "", "created_at": now,
                 "decided_at": now, "outcome": f"restored the version before {rec['id']}",
-                "notified_instance": None, "superseded_by": None,
+                "superseded_by": None,
             }
             if rec.get("member_kind"):
                 errors = self._layout_errors(rec["project_key"])

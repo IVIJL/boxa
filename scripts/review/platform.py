@@ -9,17 +9,17 @@ implementation below stays thin and mirrors the backend cascade of
 
 Click behavior:
 
-* **WSL2** — the toast's protocol launch opens the credential-free diff URL
-  in the Windows default browser. It shows the diff when that browser holds
-  a live review session; otherwise it names the commands that lead on. The
-  notifications of a waiting Git command (issue 18) and of a dangerous rebase
-  state (issue 20) carry a single-use launch link instead, so their click
-  always opens the page.
+* **WSL2** — the toast's protocol launch opens a single-use launch link in the
+  Windows default browser, which starts a session and shows the page. This
+  holds for a proposal (issue 23), a waiting Git command (issue 18) and a
+  dangerous rebase state (issue 20). The link is a credential: it reaches
+  PowerShell in the environment and never in an argument.
 * **Linux** — the default action runs ``boxa review open <id>`` on the host,
-  which authorizes a fresh session and opens the page. When it cannot, a
-  second notification says why.
-* **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
-  cannot be clicked, the body names the terminal command.
+  which authorizes a fresh session and opens the page. The launch link is not
+  used. When the command cannot, a second notification says why.
+* **macOS** — ``terminal-notifier -open`` gets the launch link, as an argument,
+  and behaves like WSL2; ``osascript`` cannot be clicked, the body names the
+  terminal command.
 
 ``danger`` adds a warning icon (WSL2 toast, ``notify-send -u critical``).
 :meth:`Platform.warn` is such a notification without a click, for when no
