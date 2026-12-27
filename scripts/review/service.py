@@ -197,6 +197,7 @@ class ReviewService:
             except gitops.OpRefused as exc:
                 return self._status(rid, "refused", exc.code, detail=str(exc))
             destination = target.destination("config")
+            secret, secret_reason = classify(target.secret, base, new)  # the rest of the file too
             base_sha, new_sha = self.store.put_blob(base), self.store.put_blob(new)
             rec_id = new_id()
             now = self.clock()
@@ -209,8 +210,10 @@ class ReviewService:
                 "scope": target.scopes[0], "base_sha256": base_sha, "new_sha256": new_sha,
                 "digest": proposal_digest("operation", rec_id, project.key, target.id,
                                           destination, target.scopes[0], base_sha, new_sha),
-                "note": "", "secret": False, "secret_reason": "", "created_at": now,
-                "decided_at": now, "outcome": detail, "notified_instance": None,
+                "note": "", "secret": secret, "secret_reason": secret_reason, "created_at": now,
+                "decided_at": now,
+                # The sentence for the agent quotes the push URL.
+                "outcome": "applied" if secret else detail, "notified_instance": None,
                 "superseded_by": None,
             }
             journal = {"op_id": rec_id, "op": "operation", "record": rec,
@@ -220,6 +223,8 @@ class ReviewService:
                 activate(self.store, journal, lambda: self.store.save(rec))
             except Conflict as exc:
                 return self._status(rid, "refused", "target-changed", detail=str(exc))
+            finally:
+                self._purge_secret(rec)
         self.log(f"automatic operation {op.op} applied for target {target.id}")
         return self._status(rid, "applied", "automatic-operation", rec_id, detail=detail)
 
@@ -310,6 +315,7 @@ class ReviewService:
                 old.update(state=SUPERSEDED, superseded_by=rec_id, decided_at=now,
                            outcome="replaced by a newer proposal for the same target")
                 self._settle(old)
+                self._purge_secret(old)
         self.log(f"proposal {rec_id} pending for target {target.id}")
         return self._status(rid, "pending", "awaiting-review", rec_id), rec
 
@@ -724,8 +730,10 @@ class ReviewService:
 
         with self.store.lock():
             outcomes = recover(self.store, applied, not_applied)
-            for rec in self.store.records():
-                if rec.pop("untold", False):
-                    self.publish_status(rec)
-                    self.store.save(rec)
+            untold = [rec for rec in self.store.records() if rec.pop("untold", False)]
+            for rec in untold:
+                self.publish_status(rec)
+                self.store.save(rec)
+            if outcomes or untold:
+                self.store.gc()  # the content of a secret goes with its decision
         return outcomes

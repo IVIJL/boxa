@@ -792,6 +792,20 @@ class Secrets(Base):
         self.assertIn("host checks: project-remote.", str(caught.exception))
         self.assertNotIn("sk-live", str(caught.exception))
 
+    def test_its_content_goes_with_every_end(self):
+        blobs = os.path.join(self.f.paths.state_dir, "blobs")
+        self.proposed(new=SECRET)
+        last = self.proposed(new=b"plain\n")
+        self.assertNotIn(rs.sha(SECRET), os.listdir(blobs), "replaced")
+        rec = self.proposed(new=SECRET)
+        with mock.patch.object(self.f.svc, "publish_status", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.f.svc.decide(rec["id"], "reject", rec["digest"], rec["scope"])
+        self.assertIn(rs.sha(SECRET), os.listdir(blobs))
+        with self.assertRaises(DecisionError):  # another decision, as the page makes it
+            self.f.svc.decide(last["id"], "reject", last["digest"], last["scope"])
+        self.assertNotIn(rs.sha(SECRET), os.listdir(blobs), "interrupted")
+
     def test_a_replaced_one_is_decided_too(self):
         """Its snapshot is still there until the server cleans up."""
         rec = self.proposed(new=SECRET)

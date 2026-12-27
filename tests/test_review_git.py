@@ -517,6 +517,21 @@ class SetUpstream(GitReviewBase):
         self.assertEqual((rec["kind"], rec["state"]), ("operation", APPLIED))
         self.assertEqual(gitlayout.check(self.fx.project)["errors"], [])
 
+    def test_a_secret_elsewhere_in_the_file_is_not_kept(self):
+        self.fx.git("config", "http.https://example.invalid/.extraHeader",
+                    "Authorization: Basic c2stbGl2ZQ==")
+        self.fx.git("remote", "set-url", "--push", "origin", "https://me:sk-live@example.invalid/x")
+        rec = self.svc.store.load(self.op("origin/feature")["proposal"])
+        self.assertEqual((rec["kind"], rec["state"], rec["secret"]), ("operation", APPLIED, True))
+        self.assertNotIn("sk-live", str(rec))
+        self.assertEqual(os.listdir(os.path.join(self.fx.paths.state_dir, "blobs")), [])
+        self.assertEqual(self.upstream(), "origin/feature")
+        other = b"[http]\n\textraHeader = Authorization: Basic eA==\n"
+        plan = (self.svc.store.get_blob(rec["base_sha256"]) or b"", other, "")
+        with mock.patch("review.gitops.plan_set_upstream", return_value=plan):
+            self.op("origin/feature", expect="refused")  # the file is another one by then
+        self.assertEqual(os.listdir(os.path.join(self.fx.paths.state_dir, "blobs")), [])
+
     def test_refusals(self):
         self.add_remote("fork", "https://example.invalid/fork.git")
         cases = (("origin/main", "different-name"), ("nope/feature", "unknown-remote"),
