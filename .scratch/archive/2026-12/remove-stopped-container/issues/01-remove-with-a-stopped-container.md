@@ -1,11 +1,11 @@
 # 01 — `boxa remove` handles a Project whose Container is stopped
 
-Status: ready-for-human
+Status: done
 
 ## Parent
 
 None — not covered by an ADR. Related:
-[delete-data-by-name 02](../../archive/2026-12/delete-data-by-name/issues/02-remove-needs-the-name.md),
+[delete-data-by-name 02](../../delete-data-by-name/issues/02-remove-needs-the-name.md),
 whose questions stay.
 
 ## Why
@@ -36,7 +36,7 @@ is of no use. The question of the picker lists the Container among what is delet
 - [x] A volume that cannot be deleted is an error that names it. `Removed volume` is printed only for a deleted one, the settings of that Project stay, and the exit code is 1.
 - [x] `* Remove all` goes on with the other Projects after an error, names those that failed at the end, and exits 1.
 - [x] Tests cover each point and fail on the code before the change. `tests/remove.sh`, `tests/test_remove_pty.py` and `shellcheck` pass.
-- [ ] Host run: a disposable Project, `docker stop`, then `boxa remove`.
+- [x] Host run: a disposable Project, `docker stop`, then `boxa remove`.
 
 ## Blocked by
 
@@ -84,3 +84,8 @@ pause; the tests use the stand-in), a Container that starts between the check an
 removal on a real Docker, macOS.
 
 **2026-12-27, final review** (Codex, `ab931ce..e01fa0c`, both issues of the batch): clean in round 1, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-23.md` in `.scratch/tmp/handoffs/`.
+
+**2026-12-27, host run** (WSL2, `e01fa0c`): passed. The running Container was refused with exit code 1 and kept its 5 volumes. After `docker stop`, `boxa remove` deleted the Container, the volumes and the settings with exit code 0.
+
+**2026-12-27, found in the host run and fixed.** From a directory `boxa-agent` may not enter, `boxa remove` could not list the agent-browser logs, warned and left them there. `find` now starts in `/`. `tests/remove.sh` has a test that fails on the code before, with a stand-in for `sudo` that fails as the real `find` did on the host.
+Commit `1dd592c`; Codex review clean in round 1. Not repeated on a host.

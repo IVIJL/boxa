@@ -90,4 +90,4 @@ Not proven: the host run. Chosen where the criteria are silent: with standard ou
 - Without a server `list` says so and names `boxa review serve`; `history` works. `temp` and `journal` were empty at the end.
 - The notifications came and went away after the decisions. The owner did not confirm their exact text.
 
-Two findings, neither against these criteria: a click on a proposal's notification needs `boxa review open` first, now issue [23](23-proposal-notification-link.md), and `boxa remove` fails on a stopped Container, now [remove-stopped-container 01](../../remove-stopped-container/issues/01-remove-with-a-stopped-container.md).
+Two findings, neither against these criteria: a click on a proposal's notification needs `boxa review open` first, now issue [23](23-proposal-notification-link.md), and `boxa remove` fails on a stopped Container, now [remove-stopped-container 01](../../archive/2026-12/remove-stopped-container/issues/01-remove-with-a-stopped-container.md).

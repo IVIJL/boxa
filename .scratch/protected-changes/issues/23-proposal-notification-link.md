@@ -1,6 +1,6 @@
 # 23 — A click on a proposal's notification opens the proposal
 
-Status: ready-for-human
+Status: done
 
 ## Parent
 
@@ -36,7 +36,7 @@ that proposal. The summary for three or more proposals does the same for the lis
 - [x] Linux: a click still asks for the server that runs then. macOS with `terminal-notifier` gets the launch link.
 - [x] `docs/review.md` describes one behaviour for all three kinds of notification, with the exposure of a link that lives as long as the proposal waits. The text about a click without a session goes. The comments in the code that say the same are updated.
 - [x] Tests over HTTP with a real server cover each point and fail without the change. The review suite passes.
-- [ ] Host run on WSL2: a click on a real toast opens the proposal in a browser without a session, and again after the session is gone.
+- [x] Host run on WSL2: a click on a real toast opens the proposal in a browser without a session, and again after the session is gone.
 
 ## Not in this issue
 
@@ -64,3 +64,8 @@ None — can start immediately.
 - **Seen and left alone.** When the notification of a waiting Git command cannot be delivered, its link stays valid and it is not tried again. `docs/review.md` says that the rule about failures is for proposals and rebase states.
 
 **2026-12-27, final review** (Codex, `ab931ce..e01fa0c`, both issues of the batch): clean in round 1, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-23.md` in `.scratch/tmp/handoffs/`.
+
+**2026-12-27, host run** (WSL2, `e01fa0c`): passed. Both clicks on a real toast opened the page of the proposal without a session, the second one after the session had ended. A decision in the terminal removed the toast from Windows within 2 seconds, and no link was in the log. The owner on the quiet second notification: one does not notice it. It works as specified here.
+
+**2026-12-27, owner's decision after the host run.** The notification that replaces a used link pops up. "Without a new alert" in the criteria above no longer holds. This covers a proposal, the summary of proposals, a rebase state and the summary of those; a waiting Git command popped up already. Only a click makes a new link due, so nothing repeats by itself. Quiet as before: the replacement after a restart of the server, the one after a launcher without a server, and the farewell of a server that ends. Not proven: the second popup on a real Windows desktop, the host run saw only the quiet one.
+Commit `dd8f796`; 602 review tests in the Container; Codex review clean in round 1.
