@@ -1,6 +1,6 @@
 # 19 — Review proposals with a terminal alone
 
-Status: in-progress
+Status: ready-for-human
 
 ## Parent
 
@@ -40,7 +40,7 @@ restore, with the same checks as the page.
 - [x] **Secrets.** A pending secret-bearing proposal is shown as on the page, after a line that says so and that the text stays in the scrollback of the terminal. After the decision no command prints its content, and `restore` gives the page's reason why it is not available. No content goes into a log, an error text or a process list.
 - [x] **Without the review server** all of these commands work on what the host already has. `list` says when no server runs, because new proposals do not arrive then, and names the command that starts it.
 - [x] **An interrupted decision.** A command killed at any point of `approve` or `restore` leaves the target whole, old or new. The next `boxa review` command that lists, shows or decides settles the record, also while a review server is running, which today does this only at its start. No leftover temporary file stays.
-  Note: the record is settled. A kill between the record and the agent's status file of a *refused* approve (stale) or a reject leaves that status file at `pending`; for an applied one it is repaired.
+  Note: the agent's status file is repaired too, since the review fixes below.
 - [x] **Notifications and texts.** A proposal's notification names `boxa review show`, as the others do, and goes away after a decision in the terminal. The page for a browser without a session, `boxa review list`, `--help` and `boxa help` name the terminal way. `open` stays.
 - [x] **ADR 0040 is amended** in the same change: a decision is authorized by a review session in the host browser, or by a typed `yes` on a terminal of the same host user. It states the limit: an agent that runs on the host as that user can open a terminal and type the answer, as it can change the files directly. That is outside the Container boundary, and a password or PIN would not reliably stop it. A Container has no access to the review state and cannot decide. `docs/review.md` and `docs/protected-git.md` describe both ways.
 - [x] **Proof.** Terminal decisions are tested through a real pty, the races of a browser and a terminal with real processes. Each new test fails without its fix. The existing review suite passes.
@@ -79,3 +79,5 @@ Not proven: the host run. Chosen where the criteria are silent: with standard ou
 **2026-12-27, review round 4** (`4a7f9e3..35a938c`): the fix of round 3 holds, two new P2, both fixed. A host check that names a configuration key with a password in it was kept with the decided record and shown; a decided secret-bearing record keeps no host checks now, and a failed check of such a proposal names only its code. The check of destinations gave URLs to Git as arguments, visible in the process list, also before this issue; they go through the scratch configuration now. This changes `gitcheck.py`, so an installed Git guard needs `boxa review git-guard install` once after the update. 583 review tests pass.
 
 **2026-12-27, review round 5** (`4a7f9e3..7187a26`): the fixes of round 4 hold, two new P2, both fixed. The snapshot of a secret-bearing proposal stayed for up to an hour when a newer one replaced it; now its content goes with every end, also when an interrupted decision is settled or an automatic operation is refused. An automatic `set-upstream` kept the whole configuration in history, with a credential elsewhere in the file; its record is classified like a proposal now. 585 review tests pass.
+
+**2026-12-27, review round 6** (`4a7f9e3..21c600b`): clean, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-19.md` in `.scratch/tmp/handoffs/`.
