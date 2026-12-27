@@ -1,0 +1,138 @@
+diff --git a/threadContext/testing/app.tsx b/threadContext/testing/app.tsx
+index ad64c4c..e88e931 100644
+--- a/threadContext/testing/app.tsx
++++ b/threadContext/testing/app.tsx
+@@ -4,16 +4,17 @@
+ import { createMemoryHistory } from "@tanstack/react-router";
+ import {
+   NodeId,
+-  ORCHESTRATION_V2_WS_METHODS,
+-  ProviderDriverKind,
+-  ProviderInstanceId,
+   ProviderThreadId,
+   ProviderTurnId,
++  type ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import {
++  ORCHESTRATION_V2_WS_METHODS,
+   type OrchestrationV2ProviderTurnTokenUsage,
+   type OrchestrationV2ThreadProjection,
+   type OrchestrationV2ThreadStreamItem,
+-  type ThreadId,
+-} from "@t3tools/contracts";
++} from "@t3tools/contracts/orchestrationV2";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+ import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+@@ -163,31 +164,43 @@ export async function openApp(threads: ReadonlyArray<ThreadUsage>, at: string) {
+       },
+     }),
+   );
+-  const lease = await Effect.runPromise(Effect.scoped(fakeDriver.connect({ target: {} } as never)));
+-  const original = (lease.session.client as unknown as Record<string, Subscribe>)[subscribeThread]!;
++  const lease = await Effect.runPromise(
++    Effect.scoped(fakeDriver.connect({ target: { environmentId: ENVIRONMENT_ID } } as never)),
++  );
++  const client = lease.session.client as unknown as Record<string, Subscribe>;
++  // The fake client looks its handler up per call, so ours steps aside while it asks for T3's.
++  let ours: Disposable;
++  stack.defer(() => ours[Symbol.dispose]());
++  const original: Subscribe = (input) => {
++    ours[Symbol.dispose]();
++    try {
++      return client[subscribeThread]!(input);
++    } finally {
++      ours = answerRpc(subscribeThread, subscribe as never);
++    }
++  };
+   const current = new Map(threads.map((thread) => [thread.name, thread]));
+   const live = new Map<
+     string,
+     { queue: Queue.Queue<OrchestrationV2ThreadStreamItem>; base: Projection }
+   >();
+   let sequence = 1000;
+-  stack.use(
+-    answerRpc(subscribeThread, ((input: { readonly threadId: ThreadId }) =>
+-      Stream.unwrap(
+-        Effect.gen(function* () {
+-          const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+-          const first = original(input).pipe(
+-            Stream.map((item): OrchestrationV2ThreadStreamItem => {
+-              const thread = current.get(input.threadId);
+-              if (item.kind !== "snapshot" || !thread) return item;
+-              live.set(input.threadId, { queue, base: item.projection });
+-              return { ...item, projection: withUsage(item.projection, thread) };
+-            }),
+-          );
+-          return Stream.merge(first, Stream.fromQueue(queue));
+-        }),
+-      )) as never),
+-  );
++  const subscribe: Subscribe = (input) =>
++    Stream.unwrap(
++      Effect.gen(function* () {
++        const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
++        const first = original(input).pipe(
++          Stream.map((item): OrchestrationV2ThreadStreamItem => {
++            const thread = current.get(input.threadId);
++            if (item.kind !== "snapshot" || !thread) return item;
++            live.set(input.threadId, { queue, base: item.projection });
++            return { ...item, projection: withUsage(item.projection, thread) };
++          }),
++        );
++        return Stream.merge(first, Stream.fromQueue(queue));
++      }),
++    );
++  ours = answerRpc(subscribeThread, subscribe as never);
+   __setClientSettingsForTests({
+     ...DEFAULT_CLIENT_SETTINGS,
+     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+@@ -255,7 +268,8 @@ export function readContextRow() {
+   const fill = barParts.find((part) => !part.hasAttribute("aria-hidden"));
+   const tick = barParts.find((part) => part.hasAttribute("aria-hidden"));
+   return {
+-    label: row.getAttribute("aria-label"),
++    // Newer T3 appends the tooltip details to the name.
++    label: row.getAttribute("aria-label")?.split(". ")[0],
+     value: value?.textContent,
+     width: fill?.style.width,
+     tick: tick?.style.left ?? null,
+diff --git a/threadContext/testing/native.browser.test.tsx b/threadContext/testing/native.browser.test.tsx
+index f848006..8a91b93 100644
+--- a/threadContext/testing/native.browser.test.tsx
++++ b/threadContext/testing/native.browser.test.tsx
+@@ -25,10 +25,6 @@ vi.mock(
+     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+   },
+ );
+-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+-  ...(await original()),
+-  trackRpcRequestSent: () => {},
+-}));
+ 
+ const usage = {
+   usedTokens: 320_000,
+diff --git a/threadContext/threadContext.browser.test.tsx b/threadContext/threadContext.browser.test.tsx
+index 7bb67af..f6b9fae 100644
+--- a/threadContext/threadContext.browser.test.tsx
++++ b/threadContext/threadContext.browser.test.tsx
+@@ -29,10 +29,6 @@ vi.mock(
+     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+   },
+ );
+-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+-  ...(await original()),
+-  trackRpcRequestSent: () => {},
+-}));
+ 
+ function enableBoxa(content = '{"claudeContextDisplayLimit":400000}'): Disposable {
+   const meta = document.createElement("meta");
+@@ -95,6 +91,7 @@ it("keeps the provider's numbers in the tooltip", async () => {
+   using _boxa = enableBoxa();
+   await using _app = await openApp([boxa({ usedTokens: 320_000 })], NOW);
+   await shows({ label: "Context: 80% used" });
++  expect(contextRow()!.getAttribute("aria-label")).toContain("Boxa scale, model window 1m");
+   await userEvent.hover(contextRow()!);
+   await expect.element(page.getByText("320,000 of 400,000 tokens")).toBeVisible();
+   await expect.element(page.getByText(/367/)).toBeVisible();
