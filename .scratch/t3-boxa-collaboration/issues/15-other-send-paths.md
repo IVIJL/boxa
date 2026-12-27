@@ -36,3 +36,7 @@ behave the same and safely, leave it as it is.
 [Issue 14](14-preheat-and-speed.md)
 
 ## Comments
+
+From issue 13: after a refused send the server can keep the thread's higher mode until the
+next send. Resume, `/compact` and the queue skip the check before the request, so test
+them right after a lowered and refused send.

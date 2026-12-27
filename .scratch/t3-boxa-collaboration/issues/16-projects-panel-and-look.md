@@ -38,3 +38,6 @@ What `scripts/t3-host-lab/boxa-lab.js` and the display parts of `wake.js` and
 [Issue 15](15-other-send-paths.md)
 
 ## Comments
+
+From issue 13: in a browser that never opened the compiled Lab the Context row stays
+hidden until T3's own setting is switched on. The configured look has to cover this.
