@@ -454,11 +454,13 @@ Usage: boxa remove [name|path]
 
 Delete the data of a Project (volumes, routes, HTTPS artifacts, agent-browser
 logs), its registered path, its forge and SSH settings, and its ssh-agent. The
-files of the Project stay. A Project whose Container is running is not removed.
+files of the Project stay. A stopped Container is removed too. A Project whose
+Container is running or paused is not removed.
 With a name or a path you are not asked to confirm. Without one you pick the
 Project and then type what the picker showed, its name or its path. For
-"* Remove all" you type: remove all. Any other answer deletes nothing. Without a
-terminal the name or the path is required.
+"* Remove all" you type: remove all. Any other answer deletes nothing. It goes on
+after an error and names the Projects that failed. Without a terminal the name or
+the path is required.
 EOF
             ;;
         port)           printf 'boxa port <port>               Expose port via Traefik\n' ;;
@@ -6595,8 +6597,20 @@ fi
 # --- boxa remove [nazev] ----------------------------------------------------
 
 if [ "$MODE" = "remove" ]; then
-    is_project_running() {
-        docker ps --filter "name=^boxa-${1}$" --format '{{.ID}}' | grep -q .
+    # Print `running` or `stopped` for the Container of a name, nothing when
+    # there is none. A paused or restarting Container counts as running: Docker
+    # lists it without `-a`. Fails when Docker does not answer.
+    project_container_state() {
+        local container="boxa-$1" listed
+        listed="$(docker ps --filter "name=^${container}$" --format '{{.Names}}')" \
+            || return 1
+        if grep -qxF -- "$container" <<< "$listed"; then
+            echo running
+            return 0
+        fi
+        listed="$(docker ps -a --filter "name=^${container}$" --format '{{.Names}}')" \
+            || return 1
+        ! grep -qxF -- "$container" <<< "$listed" || echo stopped
     }
 
     project_has_route_yamls() {
@@ -6638,18 +6652,58 @@ if [ "$MODE" = "remove" ]; then
         project_has_route_yamls "$project" || project_has_https_artifacts "$project"
     }
 
+    # Remove a Container that was stopped when it was checked. Never by force:
+    # Docker refuses one that has started since.
+    remove_stopped_container() {
+        local container="$1" reason state
+        if reason="$(_boxa::remove_container_after_oom_sweep "$container" 2>&1)"; then
+            echo "  Removed Container: $container"
+            return 0
+        fi
+        state="$(project_container_state "${container#boxa-}" 2>/dev/null)" \
+            || state=unknown
+        case "$state" in
+            "")
+                echo "  Note: Container $container is already gone."
+                return 0
+                ;;
+            running)
+                echo "  ERROR: Container $container was started meanwhile — stop it first." >&2
+                ;;
+            *)
+                echo "  ERROR: Container $container could not be removed: ${reason#Error response from daemon: }" >&2
+                ;;
+        esac
+        echo "  No data of the Project was deleted." >&2
+        return 1
+    }
+
+    # Fails when a volume could not be deleted, and then leaves the rest of the
+    # Project as it is, so that the removal can be run again.
     remove_project_artifacts() {
-        local proj="$1" suffix vol volume_count=0 archive_output
+        local proj="$1" suffix vol volumes reason volume_count=0 archive_output
+        local volume_failed=false
         _BOXA_REMOVE_ARTIFACT_FOUND=false
+        if ! volumes="$(docker volume ls -q --filter "name=boxa-")"; then
+            echo "  ERROR: Docker did not list the volumes. No data of the Project was deleted." >&2
+            return 1
+        fi
         for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
             vol="$(boxa::volume_name "$proj" "$suffix")"
-            if docker volume inspect "$vol" > /dev/null 2>&1; then
-                docker volume rm "$vol" > /dev/null
+            grep -qxF -- "$vol" <<< "$volumes" || continue
+            if reason="$(docker volume rm "$vol" 2>&1)"; then
                 echo "  Removed volume: $vol"
                 volume_count=$((volume_count + 1))
                 _BOXA_REMOVE_ARTIFACT_FOUND=true
+            else
+                echo "  ERROR: volume $vol could not be deleted: ${reason#Error response from daemon: }" >&2
+                volume_failed=true
             fi
         done
+        if [ "$volume_failed" = true ]; then
+            echo "  The settings of the Project stay. Run the removal again when the cause is gone." >&2
+            return 1
+        fi
         [ "$volume_count" -gt 0 ] \
             || echo "  Note: no volumes for project $proj."
         if project_has_route_yamls "$proj"; then
@@ -6807,8 +6861,8 @@ if [ "$MODE" = "remove" ]; then
     }
 
     # Find what a name or a path stands for. Sets _BOXA_REMOVE_TARGET (the name
-    # that owns the data), _BOXA_REMOVE_MAPPING_NAME (the name in projects.json,
-    # empty for a path) and _BOXA_REMOVE_PATHS. Deletes nothing.
+    # that owns the data), _BOXA_REMOVE_NAMES (that name and the one in
+    # projects.json, when it is another) and _BOXA_REMOVE_PATHS. Deletes nothing.
     resolve_removal_target() {
         local requested="$1" target mapping_name="" legacy_match=false
         local suffix path_token
@@ -6847,15 +6901,36 @@ if [ "$MODE" = "remove" ]; then
             done
         fi
         _BOXA_REMOVE_TARGET="$target"
-        _BOXA_REMOVE_MAPPING_NAME="$mapping_name"
+        _BOXA_REMOVE_NAMES=("$target")
+        [ -z "$mapping_name" ] || [ "$mapping_name" = "$target" ] \
+            || _BOXA_REMOVE_NAMES+=("$mapping_name")
         _BOXA_REMOVE_PATHS=("${paths[@]}")
+    }
+
+    # Look up the Container under every name of the resolved Project. Sets
+    # _BOXA_REMOVE_RUNNING and _BOXA_REMOVE_STOPPED to the Containers found.
+    find_removal_containers() {
+        local name state
+        _BOXA_REMOVE_RUNNING=()
+        _BOXA_REMOVE_STOPPED=()
+        for name in "${_BOXA_REMOVE_NAMES[@]}"; do
+            if ! state="$(project_container_state "$name")"; then
+                echo "ERROR: Docker did not say whether Container boxa-$name is running. No data of the Project was deleted." >&2
+                return 1
+            fi
+            case "$state" in
+                running) _BOXA_REMOVE_RUNNING+=("boxa-$name") ;;
+                stopped) _BOXA_REMOVE_STOPPED+=("boxa-$name") ;;
+            esac
+        done
     }
 
     # Say what remove_target deletes for an entry of the picker.
     describe_removal() {
-        local entry="$1" path
+        local entry="$1" path container
 
         resolve_removal_target "$entry" || return 1
+        find_removal_containers || return 1
         if [[ "$entry" != /* ]]; then
             echo "This data of the Project $entry is deleted:"
             project_data_list
@@ -6866,6 +6941,9 @@ if [ "$MODE" = "remove" ]; then
         else
             echo "This is deleted for $entry:"
         fi
+        for container in "${_BOXA_REMOVE_STOPPED[@]}"; do
+            echo "  - the stopped Container $container"
+        done
         echo "  - agent-browser logs of boxa-$_BOXA_REMOVE_TARGET"
         if [ "${#_BOXA_REMOVE_PATHS[@]}" -gt 1 ]; then
             echo "  - registered paths with their forge and SSH settings and ssh-agents;"
@@ -6882,13 +6960,15 @@ if [ "$MODE" = "remove" ]; then
         echo "The files of the Project stay."
     }
 
+    # Returns 2 when there is nothing to remove, 1 for every other failure.
+    # `set -e` is off in here, because the callers look at the result: every
+    # step that can fail is checked.
     remove_target() {
         local requested="$1" purge_all_mappings="${2:-false}"
-        local target mapping_name path selected
-        local found=false running_name index
+        local target path selected
+        local found=false container index
         local agent_status agent_failed=false
         local -a paths=() path_choices=()
-        local -A resolved_names=()
 
         if ! _boxa::validate_project_registry; then
             echo "  ERROR: malformed or unsupported projects.json; removal aborted." >&2
@@ -6897,7 +6977,6 @@ if [ "$MODE" = "remove" ]; then
 
         resolve_removal_target "$requested" || return 1
         target="$_BOXA_REMOVE_TARGET"
-        mapping_name="$_BOXA_REMOVE_MAPPING_NAME"
         paths=("${_BOXA_REMOVE_PATHS[@]}")
         if [ "${#paths[@]}" -gt 1 ] && [ "$purge_all_mappings" != true ]; then
             for path in "${paths[@]}"; do
@@ -6916,14 +6995,11 @@ if [ "$MODE" = "remove" ]; then
             fi
         fi
 
-        resolved_names["$target"]=1
-        [ -z "$mapping_name" ] || resolved_names["$mapping_name"]=1
-        for running_name in "${!resolved_names[@]}"; do
-            if is_project_running "$running_name"; then
-                echo "Container boxa-${running_name} is running — stop it first." >&2
-                return 1
-            fi
-        done
+        find_removal_containers || return 1
+        if [ "${#_BOXA_REMOVE_RUNNING[@]}" -gt 0 ]; then
+            echo "Container ${_BOXA_REMOVE_RUNNING[0]} is running — stop it first." >&2
+            return 1
+        fi
         for path in "${paths[@]}"; do
             if ! _boxa::forge_validate_project_purge_state "$path"; then
                 echo "  ERROR: invalid path-keyed state prevents removal of $path." >&2
@@ -6931,7 +7007,12 @@ if [ "$MODE" = "remove" ]; then
             fi
         done
         echo "Removing data for project: $target"
-        remove_project_artifacts "$target"
+        # The Container holds the volumes, so it goes first.
+        for container in "${_BOXA_REMOVE_STOPPED[@]}"; do
+            remove_stopped_container "$container" || return 1
+            found=true
+        done
+        remove_project_artifacts "$target" || return 1
         [ "$_BOXA_REMOVE_ARTIFACT_FOUND" = false ] || found=true
         if [ "${#paths[@]}" -eq 0 ]; then
             echo "  Note: no projects.json path mapping for $target; config purge skipped."
@@ -6950,14 +7031,14 @@ if [ "$MODE" = "remove" ]; then
         fi
         if [ "$found" = false ]; then
             echo "nothing to remove for $requested" >&2
-            return 1
+            return 2
         fi
         [ "$agent_failed" = false ]
     }
 
     if [ -n "$PROJECT_FILTER" ]; then
-        remove_target "$PROJECT_FILTER"
-        exit $?
+        remove_target "$PROJECT_FILTER" || exit 1
+        exit 0
     fi
 
     # Interactive: union volume-backed Projects with every path-keyed store.
@@ -6983,7 +7064,9 @@ if [ "$MODE" = "remove" ]; then
         removal_prompt="Type \"remove all\" to go on:"
         removal_header="These Projects are removed:"
         removal_header+=$'\n'"$(printf '%s\n' "$removal_targets" | sed 's/^/  /')"
-        removal_header+=$'\n'"For each of them this is deleted:"$'\n'"$(project_data_list)"
+        removal_header+=$'\n'"For each of them this is deleted:"
+        removal_header+=$'\n'"  - its Container, when it is stopped"
+        removal_header+=$'\n'"$(project_data_list)"
         removal_header+=$'\n'"  - agent-browser logs"
         removal_header+=$'\n'"  - its registered paths, forge and SSH settings"
         removal_header+=$'\n'"  - its ssh-agent"
@@ -7000,11 +7083,24 @@ if [ "$MODE" = "remove" ]; then
     trap - INT
 
     if [ "$selected" = "* Remove all" ]; then
-        while IFS= read -r proj; do
-            remove_target "$proj" true || true
-        done <<< "$removal_targets"
+        failed_targets=()
+        mapfile -t removal_target_list <<< "$removal_targets"
+        for proj in "${removal_target_list[@]}"; do
+            removal_status=0
+            remove_target "$proj" true || removal_status=$?
+            # 2: an entry before it had the same data, and nothing is left.
+            case "$removal_status" in
+                0|2) ;;
+                *) failed_targets+=("$proj") ;;
+            esac
+        done
+        if [ "${#failed_targets[@]}" -gt 0 ]; then
+            echo "ERROR: these Projects were not removed, or only in part:" >&2
+            printf '  %s\n' "${failed_targets[@]}" >&2
+            exit 1
+        fi
     else
-        remove_target "$selected"
+        remove_target "$selected" || exit 1
     fi
     exit 0
 fi

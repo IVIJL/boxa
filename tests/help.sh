@@ -122,6 +122,8 @@ assert_contains "remove help names the answer for all Projects" \
     '"* Remove all" you type: remove all.' "$remove_help"
 assert_contains "remove help says that a given name is not asked for" \
     "With a name or a path you are not asked to confirm" "$remove_help"
+assert_contains "remove help says what happens to a stopped Container" \
+    "A stopped Container is removed too." "$remove_help"
 
 overview_help="$(run_boxa help)"
 assert_contains "overview advertises command help" \

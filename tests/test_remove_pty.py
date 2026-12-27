@@ -14,14 +14,40 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 
-# Keeps the names of the volumes in the file $REMOVE_VOLUMES.
+# Keeps the names of the volumes in the file $REMOVE_VOLUMES, and the Containers
+# in $REMOVE_CONTAINERS as lines of "name state". A Container holds its volumes.
 DOCKER = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$BOXA_PTY_DOCKER_LOG"
-[ "${1:-}" = volume ] || exit 0
+case "${1:-}" in
+    ps)
+        while read -r name state; do
+            [[ " $* " == *" name=^$name$ "* ]] || continue
+            [[ "$state" != exited || " $* " == *" -a "* ]] || continue
+            printf '%s\n' "$name"
+        done < "$REMOVE_CONTAINERS"
+        exit 0 ;;
+    rm)
+        if [ "$2" = "${REMOVE_KEEPS:-}" ]; then
+            echo "Error response from daemon: driver failed" >&2
+            exit 1
+        fi
+        grep -v -- "^$2 " "$REMOVE_CONTAINERS" > "$REMOVE_CONTAINERS.tmp"
+        mv "$REMOVE_CONTAINERS.tmp" "$REMOVE_CONTAINERS"
+        exit 0 ;;
+    volume) ;;
+    *) exit 0 ;;
+esac
 case "${2:-}" in
     ls) cat "$REMOVE_VOLUMES" ;;
     inspect) grep -qxF -- "${3:-}" "$REMOVE_VOLUMES" ;;
     rm)
+        while read -r name _; do
+            [[ "$3" != "$name"-* ]] || held=true
+        done < "$REMOVE_CONTAINERS"
+        if [ "${held:-}" = true ] || [ "$3" = "${REMOVE_KEEPS:-}" ]; then
+            echo "Error response from daemon: remove $3: volume is in use - [c0ffee]" >&2
+            exit 1
+        fi
         grep -vxF -- "${3:-}" "$REMOVE_VOLUMES" > "$REMOVE_VOLUMES.tmp"
         mv "$REMOVE_VOLUMES.tmp" "$REMOVE_VOLUMES" ;;
 esac
@@ -59,7 +85,12 @@ class RemovePtyTest(BoxaPtyTestCase):
         self.config = os.path.join(self.home, ".config", "boxa")
         self.volumes = os.path.join(self.home, "volumes")
         # A known order of the picker.
-        self.env.update(LC_ALL="C", REMOVE_VOLUMES=self.volumes)
+        self.containers = os.path.join(self.home, "containers")
+        self.env.update(
+            LC_ALL="C",
+            REMOVE_VOLUMES=self.volumes,
+            REMOVE_CONTAINERS=self.containers,
+        )
         self.agents: dict[str, int] = {}
         self.untouched: dict[str, object] | None = None
         self.addCleanup(self._kill_agents)
@@ -124,6 +155,55 @@ class RemovePtyTest(BoxaPtyTestCase):
                 self.assertEqual(self._registered(), left)
                 self.assertNotEqual(bool(self._destructive_calls()), cancelled)
 
+    def test_a_stopped_container_goes_with_the_data(self) -> None:
+        self._write(self.containers, "boxa-beta exited\nboxa-alpha exited\n")
+        code, output = self._boxa(["remove"], b"3\n", confirm=b"beta\n")
+        self.assertEqual(code, 0, output)
+        above, _, below = output.partition("(beta) to go on: ")
+        self.assertIn("\n  - the stopped Container boxa-beta\n", above)
+        self.assertNotIn("boxa-alpha", above)
+        self.assertIn("\n  Removed Container: boxa-beta\n", below)
+        self.assertNotIn("rror", output)
+        self.assertEqual(
+            self._destructive_calls(),
+            ["rm boxa-beta", *(f"volume rm boxa-beta-{s}" for s in SUFFIXES)],
+        )
+        self.assertEqual(self._containers(), ["boxa-alpha exited"])
+        self._assert_left("alpha", "orphan")
+
+    def test_a_running_container_is_refused_after_the_question(self) -> None:
+        for state in ("running", "paused"):
+            with self.subTest(state=state):
+                self._write(self.containers, f"boxa-beta {state}\n")
+                code, output = self._boxa(["remove"], b"3\n", confirm=b"beta\n")
+                self._assert_nothing_done(code, output)
+                # The question must not promise what is refused.
+                self.assertNotIn("the stopped Container", output)
+                self.assertTrue(
+                    output.endswith(
+                        "\nContainer boxa-beta is running — stop it first.\n"
+                    ),
+                    output,
+                )
+
+    def test_a_stopped_container_stays_without_the_exact_answer(self) -> None:
+        self._write(self.containers, "boxa-beta exited\n")
+        for choice in (b"3\n", b"a\n"):
+            for answer in (b"\n", b"y\n", b"\x03"):
+                with self.subTest(choice=choice, answer=answer):
+                    code, output = self._boxa(["remove"], choice, confirm=answer)
+                    self._assert_nothing_done(code, output)
+                    self.assertEqual(self._containers(), ["boxa-beta exited"])
+
+    def test_a_volume_that_stays_is_an_error_and_keeps_the_settings(self) -> None:
+        self.env["REMOVE_KEEPS"] = "boxa-beta-docker"
+        code, output = self._boxa(["remove"], b"3\n", confirm=b"beta\n")
+        self.assertEqual(code, 1, output)
+        self.assertIn("ERROR: volume boxa-beta-docker could not be deleted: ", output)
+        self.assertNotIn("Removed volume: boxa-beta-docker", output)
+        self._assert_settings_untouched()
+        self.assertIn("boxa-beta-docker", self._volumes())
+
     # --- What the question says ----------------------------------------------
 
     def test_question_says_what_is_deleted_for_a_name(self) -> None:
@@ -174,6 +254,8 @@ class RemovePtyTest(BoxaPtyTestCase):
                 *settings,
             ],
         )
+        self._write(self.containers, "boxa-my-orphan exited\n")
+        self.assertIn("  - the stopped Container boxa-my-orphan", self._header(b"1\n"))
 
     # --- Remove all ----------------------------------------------------------
 
@@ -199,6 +281,7 @@ class RemovePtyTest(BoxaPtyTestCase):
         self.assertEqual(
             listed[2].splitlines(),
             [
+                "  - its Container, when it is stopped",
                 *DATA,
                 "  - agent-browser logs",
                 "  - its registered paths, forge and SSH settings",
@@ -216,6 +299,57 @@ class RemovePtyTest(BoxaPtyTestCase):
         )
         self._assert_left()
         self.assertEqual(os.listdir(os.path.join(self.config, "ssh-agents")), [])
+
+    def test_remove_all_goes_on_after_an_error_and_names_the_failed(self) -> None:
+        for containers, keeps, reason in (
+            (
+                "boxa-alpha running\nboxa-zeta exited\n",
+                "",
+                "Container boxa-alpha is running",
+            ),
+            (
+                "boxa-alpha exited\nboxa-zeta exited\n",
+                "boxa-alpha",
+                "ERROR: Container boxa-alpha could not be removed: driver failed\n"
+                "  No data of the Project was deleted.",
+            ),
+            (
+                "boxa-zeta exited\n",
+                "boxa-alpha-history",
+                "ERROR: volume boxa-alpha-history could not be deleted: ",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                self._fill()
+                with open(self.volumes, "a", encoding="utf-8") as fh:
+                    fh.write("boxa-zeta-history\n")
+                self._write(self.containers, containers)
+                self.env["REMOVE_KEEPS"] = keeps
+                code, output = self._boxa(["remove"], b"a\n", confirm=b"remove all\n")
+                self.assertEqual(code, 1, output)
+                self.assertIn(reason, output)
+                self.assertTrue(
+                    output.endswith(
+                        "\nERROR: these Projects were not removed, or only in part:\n"
+                        "  alpha\n"
+                    ),
+                    output,
+                )
+                self.assertIn("  Removed Container: boxa-zeta\n", output)
+                self.assertNotIn("Removed volume: boxa-alpha-history", output)
+                self._assert_settings("alpha")
+                left = {line.split("-")[1] for line in self._volumes()}
+                self.assertEqual(left, {"alpha"})
+                self.assertIn("boxa-alpha-history", self._volumes())
+
+    def test_remove_all_is_no_error_when_an_entry_took_the_data_of_another(self) -> None:
+        # The path and the name share the volumes; the path goes first.
+        self._write(self.volumes, "boxa-my-orphan-history\n")
+        self._write_projects({})
+        code, output = self._boxa(["remove"], b"a\n", confirm=b"remove all\n")
+        self.assertIn("nothing to remove for my-orphan\n", output)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("ERROR", output)
 
     # --- Nothing is deleted --------------------------------------------------
 
@@ -327,6 +461,7 @@ class RemovePtyTest(BoxaPtyTestCase):
 
     def _fill(self) -> None:
         """Write everything Boxa keeps and start the ssh-agents."""
+        self._write(self.containers, "")
         self._write(
             self.volumes,
             "".join(f"boxa-{n}-{s}\n" for n in ("alpha", "beta") for s in SUFFIXES),
@@ -377,6 +512,14 @@ class RemovePtyTest(BoxaPtyTestCase):
                 }
             ),
         )
+
+    def _containers(self) -> list[str]:
+        with open(self.containers, encoding="utf-8") as fh:
+            return fh.read().splitlines()
+
+    def _volumes(self) -> list[str]:
+        with open(self.volumes, encoding="utf-8") as fh:
+            return fh.read().splitlines()
 
     def _registered(self) -> list[str]:
         with open(os.path.join(self.config, "projects.json"), encoding="utf-8") as fh:
@@ -452,8 +595,16 @@ class RemovePtyTest(BoxaPtyTestCase):
         )
         self.assertNotIn("Cancel", output)
 
-    def _assert_left(self, *names: str) -> None:
-        """Only these Projects keep their data, settings and ssh-agent."""
+    def _assert_settings_untouched(self) -> None:
+        """Everything but the volumes is as before."""
+        state = self._state()
+        assert self.untouched is not None
+        for key in state.keys() | self.untouched.keys():
+            if key != self.volumes:
+                self.assertEqual(state.get(key), self.untouched.get(key), key)
+
+    def _assert_settings(self, *names: str) -> None:
+        """Only these Projects keep their settings, routes and ssh-agent."""
         named = sorted(set(names) - {"orphan"})
         self.assertEqual(self._registered(), [PATHS[name] for name in named])
         for store in STORES[1:]:
@@ -461,12 +612,15 @@ class RemovePtyTest(BoxaPtyTestCase):
                 sections = re.findall(r"^\[(.*)\]$", fh.read(), re.M)
             self.assertEqual(sorted(sections), sorted(PATHS[name] for name in names))
         self.assertEqual({n for n in self.agents if self._alive(n)}, set(names))
-        with open(self.volumes, encoding="utf-8") as fh:
-            owners = {line.split("-")[1] for line in fh}
-        self.assertLessEqual(owners, set(named))
         self.assertEqual(
             [n for n in ("alpha", "beta") if os.path.exists(self._route(n))], named
         )
+
+    def _assert_left(self, *names: str) -> None:
+        """Only these Projects keep their data, settings and ssh-agent."""
+        self._assert_settings(*names)
+        owners = {line.split("-")[1] for line in self._volumes()}
+        self.assertLessEqual(owners, set(names) - {"orphan"})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 01 — `boxa remove` handles a Project whose Container is stopped
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Parent
 
@@ -30,12 +30,12 @@ is of no use. The question of the picker lists the Container among what is delet
 
 ## Acceptance criteria
 
-- [ ] With a stopped Container, also one that was created and never started, `boxa remove NAME` and the choice in the picker remove the Container and then the data, and say so. The question of the picker names the Container when there is one. No raw Docker error is shown.
-- [ ] A running or paused Container is refused as today, and nothing is deleted.
-- [ ] The Container is checked under each name the Project resolves to, as the check for a running one does.
-- [ ] A volume that cannot be deleted is an error that names it. `Removed volume` is printed only for a deleted one, the settings of that Project stay, and the exit code is 1.
-- [ ] `* Remove all` goes on with the other Projects after an error, names those that failed at the end, and exits 1.
-- [ ] Tests cover each point and fail on the code before the change. `tests/remove.sh`, `tests/test_remove_pty.py` and `shellcheck` pass.
+- [x] With a stopped Container, also one that was created and never started, `boxa remove NAME` and the choice in the picker remove the Container and then the data, and say so. The question of the picker names the Container when there is one. No raw Docker error is shown.
+- [x] A running or paused Container is refused as today, and nothing is deleted.
+- [x] The Container is checked under each name the Project resolves to, as the check for a running one does.
+- [x] A volume that cannot be deleted is an error that names it. `Removed volume` is printed only for a deleted one, the settings of that Project stay, and the exit code is 1.
+- [x] `* Remove all` goes on with the other Projects after an error, names those that failed at the end, and exits 1.
+- [x] Tests cover each point and fail on the code before the change. `tests/remove.sh`, `tests/test_remove_pty.py` and `shellcheck` pass.
 - [ ] Host run: a disposable Project, `docker stop`, then `boxa remove`.
 
 ## Blocked by
@@ -45,3 +45,40 @@ None — can start immediately.
 ## Comments
 
 **2026-12-27, triage:** From finding 2 of host test 19.
+
+**2026-12-27, implemented (native Opus 5.6), not reviewed yet:** Only the host run
+remains.
+
+Built: `boxa remove` does all checks first, then removes the stopped Container with
+`docker rm` as `boxa stop` does, never by force, then the volumes, then the rest. A
+Container that started meanwhile, or that Docker does not remove, is an error and no
+data is deleted. A volume that cannot be deleted is named with Docker's reason. The
+other volumes are still tried. After that the routes, HTTPS files, settings and the
+ssh-agent stay, and a second run removes the rest. The help text says the new rules.
+
+Proof: `tests/remove.sh` 137 checks passed, 33 of them fail on the code before.
+`tests/test_remove_pty.py` 20 tests passed, 5 of them fail on the code before. The new
+cases that also pass on the old code guard what stays: the refusal of a running or
+paused Container, a cancelled question, invalid settings. Also passed:
+`test_stop_name_pty.py` 25, `stop-all.sh` 94, `help.sh` 63, `shellcheck -x`. A real
+Docker with a disposable Container and volumes: running refused, stopped and
+created-only removed, a volume held by another Container is the named error. The old
+code failed there with `volume is in use`.
+
+Choices where the spec is silent:
+
+- When Docker does not answer, the removal is refused, also for a Project that has
+  only settings. Otherwise the settings could go while the volumes stay.
+- The question of `* Remove all` says "its Container, when it is stopped" and does not
+  name each one. The question for one Project names it. For a running Container it
+  says nothing, because the removal is refused after it.
+- In `* Remove all` an entry whose data went with an entry before it is not a failure.
+  An ssh-agent that cannot be stopped is one, and now gives exit code 1.
+- The picker does not offer a Project that has only a stopped Container, no volumes
+  and no settings. `boxa remove NAME` removes it. Boxa creates the volumes with the
+  Container, and Docker keeps them while it exists, so this should not occur. To list
+  every `boxa-*` Container would let `* Remove all` delete ones that are no Project.
+
+Not proven: a paused Container on a real Docker (the Docker in the Container cannot
+pause; the tests use the stand-in), a Container that starts between the check and the
+removal on a real Docker, macOS.

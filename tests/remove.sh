@@ -29,6 +29,16 @@ case "${1:-}" in
                 ;;
             rm)
                 volume="${3:-}"
+                printf 'volume %s\n' "$volume" >> "$BOXA_REMOVE_TEST_ORDER"
+                # A Container that still exists holds its volumes.
+                while read -r name _; do
+                    [[ "$volume" != "$name"-* ]] || held=true
+                done < "$BOXA_REMOVE_TEST_CONTAINERS"
+                if [ "${held:-}" = true ] \
+                        || [ "$volume" = "${BOXA_REMOVE_TEST_HELD_VOLUME:-}" ]; then
+                    echo "Error response from daemon: remove $volume: volume is in use - [c0ffee]" >&2
+                    exit 1
+                fi
                 printf '%s\n' "$volume" >> "$BOXA_REMOVE_TEST_REMOVED_VOLUMES"
                 grep -vxF -- "$volume" "$BOXA_REMOVE_TEST_VOLUMES" \
                     > "$BOXA_REMOVE_TEST_VOLUMES.tmp" || true
@@ -37,10 +47,36 @@ case "${1:-}" in
         esac
         ;;
     ps)
-        if [ -n "${BOXA_REMOVE_TEST_RUNNING:-}" ] \
-                && [[ " $* " == *" name=^boxa-${BOXA_REMOVE_TEST_RUNNING}$ "* ]]; then
-            printf '%s\n' running-id
+        if [ -n "${BOXA_REMOVE_TEST_DOCKER_DOWN:-}" ]; then
+            echo "Cannot connect to the Docker daemon" >&2
+            exit 1
         fi
+        # Lines of "name state". Without -a Docker leaves out the stopped ones.
+        while read -r name state; do
+            [[ " $* " == *" name=^$name$ "* ]] || continue
+            case "$state" in
+                exited|created) [[ " $* " == *" -a "* ]] || continue ;;
+            esac
+            printf '%s\n' "$name"
+        done < "$BOXA_REMOVE_TEST_CONTAINERS"
+        ;;
+    rm)
+        printf '%s\n' "$*" >> "$BOXA_REMOVE_TEST_ORDER"
+        case "${BOXA_REMOVE_TEST_RM:-}" in
+            starts)
+                echo "$2 running" > "$BOXA_REMOVE_TEST_CONTAINERS"
+                echo "Error response from daemon: cannot remove container \"$2\": container is running: stop the container before removing or force remove" >&2
+                exit 1
+                ;;
+            fails)
+                echo "Error response from daemon: driver failed to remove root filesystem" >&2
+                exit 1
+                ;;
+            gone) : > "$BOXA_REMOVE_TEST_CONTAINERS"; exit 1 ;;
+        esac
+        grep -v -- "^$2 " "$BOXA_REMOVE_TEST_CONTAINERS" \
+            > "$BOXA_REMOVE_TEST_CONTAINERS.tmp" || true
+        mv "$BOXA_REMOVE_TEST_CONTAINERS.tmp" "$BOXA_REMOVE_TEST_CONTAINERS"
         ;;
 esac
 STUB
@@ -70,6 +106,8 @@ chmod +x "$TEST_BOXA_DIR/docker-run.sh" "$_TMPROOT/bin/docker" \
 
 export BOXA_REMOVE_TEST_VOLUMES="$_TMPROOT/volumes"
 export BOXA_REMOVE_TEST_REMOVED_VOLUMES="$_TMPROOT/removed-volumes"
+export BOXA_REMOVE_TEST_CONTAINERS="$_TMPROOT/containers"
+export BOXA_REMOVE_TEST_ORDER="$_TMPROOT/order"
 export BOXA_REMOVE_TEST_FORGE_LOCK="$TEST_CONFIG/forge.conf.lock"
 export BOXA_REMOVE_TEST_SSH_LOCK="$TEST_CONFIG/ssh-key-registry.lock"
 export BOXA_REMOVE_TEST_PROJECT_LOCK_ORDER="$_TMPROOT/project-lock-order"
@@ -121,7 +159,10 @@ reset_stores() {
     : > "$BOXA_REMOVE_TEST_VOLUMES"
     : > "$BOXA_REMOVE_TEST_REMOVED_VOLUMES"
     : > "$BOXA_REMOVE_TEST_PROJECT_LOCK_ORDER"
-    unset BOXA_REMOVE_TEST_RUNNING
+    : > "$BOXA_REMOVE_TEST_CONTAINERS"
+    : > "$BOXA_REMOVE_TEST_ORDER"
+    unset BOXA_REMOVE_TEST_RM BOXA_REMOVE_TEST_HELD_VOLUME
+    unset BOXA_REMOVE_TEST_DOCKER_DOWN
     unset BOXA_REMOVE_TEST_REGISTER_ON_LOCK
 }
 
@@ -285,7 +326,7 @@ assert_eq "legacy target also purges its sanitized registry mapping" 0 \
 reset_stores
 write_projects '{"/work/legacy-running":{"name":"legacy-running","lastSeen":"now"}}'
 printf '%s\n' boxa-legacy.running-history > "$BOXA_REMOVE_TEST_VOLUMES"
-export BOXA_REMOVE_TEST_RUNNING=legacy-running
+echo "boxa-legacy-running running" > "$BOXA_REMOVE_TEST_CONTAINERS"
 running_output="$(run_boxa remove legacy.running 2>&1)"
 running_rc=$?
 assert_eq "sanitized running Container blocks legacy removal" 1 "$running_rc"
@@ -295,6 +336,138 @@ assert_eq "blocked legacy removal preserves its volume" \
     boxa-legacy.running-history "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
 assert_eq "blocked legacy removal preserves its registry path" 1 \
     "$(jq '.projects | length' "$TEST_CONFIG/projects.json")"
+
+# A stopped Container is removed first, because it holds the volumes.
+held_project() {
+    reset_stores
+    write_projects '{"/work/held":{"name":"held","lastSeen":"now"}}'
+    printf '[/work/held]\nforge = on\n' > "$TEST_CONFIG/forge.conf"
+    printf '[/work/held]\ngate = on\n' > "$TEST_CONFIG/ssh.conf"
+    printf '%s\n' boxa-held-history boxa-held-docker > "$BOXA_REMOVE_TEST_VOLUMES"
+    printf '%s\n' "$@" > "$BOXA_REMOVE_TEST_CONTAINERS"
+}
+held_state() {
+    cat "$BOXA_REMOVE_TEST_VOLUMES" "$TEST_CONFIG/projects.json" \
+        "$TEST_CONFIG/forge.conf" "$TEST_CONFIG/ssh.conf"
+}
+for state in exited created; do
+    for how in held /work/held; do
+        held_project "boxa-held $state"
+        held_output="$(run_boxa remove "$how" 2>&1)"
+        assert_eq "$state Container, $how: removal succeeds" 0 "$?"
+        assert_contains "$state Container, $how: the removal says so" \
+            "  Removed Container: boxa-held" "$held_output"
+        assert_eq "$state Container, $how: no Docker error is shown" "" \
+            "$(grep -i error <<< "$held_output")"
+        assert_eq "$state Container, $how: it goes before the volumes, not by force" \
+            "rm boxa-held|volume boxa-held-history|volume boxa-held-docker|" \
+            "$(tr '\n' '|' < "$BOXA_REMOVE_TEST_ORDER")"
+        assert_eq "$state Container, $how: Container, volumes and settings are gone" 0 \
+            "$(cat "$BOXA_REMOVE_TEST_CONTAINERS" "$BOXA_REMOVE_TEST_VOLUMES" \
+                "$TEST_CONFIG/forge.conf" "$TEST_CONFIG/ssh.conf" \
+                <(jq -r '.projects | keys[]' "$TEST_CONFIG/projects.json") | wc -c | tr -d ' ')"
+    done
+done
+
+for state in running paused restarting; do
+    held_project "boxa-held $state"
+    held_before="$(held_state)"
+    held_output="$(run_boxa remove held 2>&1)"
+    assert_eq "$state Container: removal is refused" 1 "$?"
+    assert_eq "$state Container: only the refusal is printed" \
+        "Container boxa-held is running — stop it first." "$held_output"
+    assert_eq "$state Container: nothing is deleted" "$held_before" "$(held_state)"
+    assert_eq "$state Container: Docker is not asked to remove anything" "" \
+        "$(cat "$BOXA_REMOVE_TEST_ORDER")"
+done
+
+# The stopped Container under the other name of a legacy Project goes too, and
+# a running one there keeps both.
+for state in exited running; do
+    reset_stores
+    write_projects '{"/work/legacy":{"name":"legacy-name","lastSeen":"now"}}'
+    printf '%s\n' boxa-legacy.name-history > "$BOXA_REMOVE_TEST_VOLUMES"
+    printf '%s\n' "boxa-legacy.name exited" "boxa-legacy-name $state" \
+        > "$BOXA_REMOVE_TEST_CONTAINERS"
+    held_output="$(run_boxa remove legacy.name 2>&1)"
+    held_rc=$?
+    if [ "$state" = exited ]; then
+        assert_eq "stopped Containers under both names are removed" "0 0" \
+            "$held_rc $(wc -l < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
+    else
+        assert_eq "a running Container under one name keeps the stopped one" "1 2" \
+            "$held_rc $(wc -l < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
+        assert_eq "a running Container under one name keeps the volume" \
+            boxa-legacy.name-history "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
+    fi
+done
+
+# A Container that Docker does not remove keeps all data.
+for fault in starts fails; do
+    held_project "boxa-held exited"
+    held_before="$(held_state)"
+    export BOXA_REMOVE_TEST_RM="$fault"
+    held_output="$(run_boxa remove held 2>&1)"
+    assert_eq "Container removal $fault: exit code" 1 "$?"
+    case "$fault" in
+        starts) held_reason="ERROR: Container boxa-held was started meanwhile — stop it first." ;;
+        fails) held_reason="ERROR: Container boxa-held could not be removed: driver failed" ;;
+    esac
+    assert_contains "Container removal $fault: the reason is given" "$held_reason" "$held_output"
+    assert_contains "Container removal $fault: nothing is lost" \
+        "No data of the Project was deleted." "$held_output"
+    assert_eq "Container removal $fault: nothing is deleted" "$held_before" "$(held_state)"
+    assert_eq "Container removal $fault: tried once, without force" "rm boxa-held" \
+        "$(cat "$BOXA_REMOVE_TEST_ORDER")"
+done
+
+held_project "boxa-held exited"
+export BOXA_REMOVE_TEST_RM=gone
+held_output="$(run_boxa remove held 2>&1)"
+assert_eq "a Container that vanished meanwhile is no error" "0 0" \
+    "$? $(wc -c < "$BOXA_REMOVE_TEST_VOLUMES" | tr -d ' ')"
+
+# Path-keyed state that cannot be purged is found before the Container goes.
+held_project "boxa-held exited"
+printf '[/work/held]\ngarbage\n' > "$TEST_CONFIG/ssh-key-registry"
+held_output="$(run_boxa remove held 2>&1)"
+assert_eq "invalid path-keyed state keeps the stopped Container" "1 boxa-held exited" \
+    "$? $(cat "$BOXA_REMOVE_TEST_CONTAINERS")"
+
+# Without an answer from Docker the settings must not go while data may stay.
+held_project "boxa-held exited"
+held_before="$(held_state)"
+export BOXA_REMOVE_TEST_DOCKER_DOWN=1
+held_output="$(run_boxa remove held 2>&1)"
+assert_eq "Docker does not answer: exit code" 1 "$?"
+assert_contains "Docker does not answer: the reason is given" \
+    "ERROR: Docker did not say whether Container boxa-held is running." "$held_output"
+assert_eq "Docker does not answer: nothing is deleted" "$held_before" "$(held_state)"
+
+# A volume that cannot be deleted keeps the settings, and a second run ends it.
+held_project
+export BOXA_REMOVE_TEST_HELD_VOLUME=boxa-held-history
+held_output="$(run_boxa remove held 2>&1)"
+assert_eq "undeletable volume: exit code" 1 "$?"
+assert_contains "undeletable volume: the error names it" \
+    "ERROR: volume boxa-held-history could not be deleted: " "$held_output"
+assert_eq "undeletable volume: only the deleted one is reported" \
+    "  Removed volume: boxa-held-docker" "$(grep "Removed" <<< "$held_output")"
+assert_eq "undeletable volume: it is still there" boxa-held-history \
+    "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
+assert_eq "undeletable volume: the settings stay" "held|[/work/held]|[/work/held]" \
+    "$(jq -r '.projects[].name' "$TEST_CONFIG/projects.json")|$(head -1 "$TEST_CONFIG/forge.conf")|$(head -1 "$TEST_CONFIG/ssh.conf")"
+unset BOXA_REMOVE_TEST_HELD_VOLUME
+held_output="$(run_boxa remove held 2>&1)"
+assert_eq "undeletable volume: the second run removes the rest" "0 0" \
+    "$? $(cat "$BOXA_REMOVE_TEST_VOLUMES" "$TEST_CONFIG/forge.conf" "$TEST_CONFIG/ssh.conf" | wc -c | tr -d ' ')"
+
+# Only a stopped Container is something to remove.
+reset_stores
+echo "boxa-bare exited" > "$BOXA_REMOVE_TEST_CONTAINERS"
+held_output="$(run_boxa remove bare 2>&1)"
+assert_eq "only a stopped Container: removed" "0 0" \
+    "$? $(wc -c < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
 
 # Malformed SSH registry data fails loudly before any config rewrite.
 reset_stores
