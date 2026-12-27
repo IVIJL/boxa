@@ -1376,6 +1376,8 @@ _boxa::remove_project_agent_browser_archives() {
     # and silently leave this project's archives behind. Sudo for the
     # listing parallels the sudo for deletion below; if enumeration fails
     # we surface a warning rather than masking the cleanup gap.
+    # It runs in /: `find` fails when it cannot return to the directory it
+    # started in, and boxa-agent may not enter the caller's.
     #
     # macOS: the archive tree is developer-owned (the broker's _AGENT_RUN
     # block — agent-side processes run as the developer there), so both the
@@ -1384,7 +1386,7 @@ _boxa::remove_project_agent_browser_archives() {
     local -a agent_run=(sudo -u boxa-agent)
     [ "$(uname -s 2>/dev/null || echo Unknown)" = "Darwin" ] && agent_run=(env)
     local listing
-    if ! listing=$("${agent_run[@]}" \
+    if ! listing=$(cd / && "${agent_run[@]}" \
         find "$archive_dir" -maxdepth 1 -type f \
              \( -name "${container}-*.netlog.json" \
              -o -name "${container}-*.proxy.log" \

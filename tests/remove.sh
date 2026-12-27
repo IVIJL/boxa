@@ -14,7 +14,9 @@ TEST_BOXA_DIR="$_TMPROOT/boxa"
 TEST_HOME="$_TMPROOT/home"
 TEST_CONFIG="$TEST_HOME/.config/boxa"
 mkdir -p "$TEST_BOXA_DIR" "$_TMPROOT/bin" "$TEST_CONFIG"
-cp "$SCRIPT_DIR/../docker-run.sh" "$TEST_BOXA_DIR/docker-run.sh"
+TEST_ARCHIVE="$_TMPROOT/agent-browser"
+sed "s|local archive_dir=\"/var/log/boxa/agent-browser\"|local archive_dir=\"$TEST_ARCHIVE\"|" \
+    "$SCRIPT_DIR/../docker-run.sh" > "$TEST_BOXA_DIR/docker-run.sh"
 cp -R "$SCRIPT_DIR/../lib" "$TEST_BOXA_DIR/lib"
 cp -R "$SCRIPT_DIR/../config" "$TEST_BOXA_DIR/config"
 
@@ -81,9 +83,18 @@ case "${1:-}" in
 esac
 STUB
 
+# Runs what boxa-agent would run, as the caller. A real `find` of another user
+# prints its result and then fails when it may not enter the directory it
+# started in.
 cat > "$_TMPROOT/bin/sudo" <<'STUB'
 #!/bin/bash
-exit 0
+[ "$1 $2" = "-u boxa-agent" ] || exit 0
+shift 2
+"$@" || exit
+if [ "$1" = find ] && [ -n "$(find . -prune ! -perm -001)" ]; then
+    echo "find: Failed to restore initial working directory: $PWD: Permission denied" >&2
+    exit 1
+fi
 STUB
 
 cat > "$_TMPROOT/bin/flock" <<'STUB'
@@ -678,6 +689,24 @@ for fault in agent.env project-path; do
     assert_eq "damaged $fault: the rest of the Project is removed" agent-b \
         "$(jq -r '.projects[].name' "$TEST_CONFIG/projects.json")"
     kill "$pid_a"
+done
+
+# The agent-browser logs of the Project go, also when boxa-agent may not enter
+# the directory `boxa remove` runs in. Those of a longer name stay.
+private_cwd="$_TMPROOT/private"
+mkdir -m 700 "$private_cwd"
+for cwd in / "$private_cwd"; do
+    reset_stores
+    write_projects '{"/work/logs":{"name":"logs","lastSeen":"now"}}'
+    mkdir -p "$TEST_ARCHIVE"
+    touch "$TEST_ARCHIVE"/boxa-logs{,-other}-20261227T083505Z.{netlog.json,proxy.log,summary.md}
+    logs_output="$(cd "$cwd" && run_boxa remove logs 2>&1)"
+    assert_eq "logs, from ${cwd##*/}/: the removal succeeds" 0 "$?"
+    assert_contains "logs, from ${cwd##*/}/: they are reported" \
+        "Removed 3 agent-browser archive file(s)" "$logs_output"
+    assert_eq "logs, from ${cwd##*/}/: only those of the other Project stay" \
+        "boxa-logs-other-20261227T083505Z.netlog.json boxa-logs-other-20261227T083505Z.proxy.log boxa-logs-other-20261227T083505Z.summary.md" \
+        "$(cd "$TEST_ARCHIVE" && echo *)"
 done
 
 # Only a target absent from every store fails.
