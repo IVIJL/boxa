@@ -116,7 +116,7 @@ class ReviewService:
                     except FileNotFoundError:
                         continue
                     handled += 1
-                    rid = name[:-5]
+                    rid, rec = name[:-5], None
                     try:
                         raw = fsops.read_regular_at(dfd, name, MAX_REQUEST_BYTES)
                     except fsops.NotRegular:
@@ -133,6 +133,8 @@ class ReviewService:
                         if rec is not None:
                             created.append(rec)
                     with self.store.lock():  # see start(): no temporary file without it
+                        if rec is not None:  # it may be decided by now
+                            status = self._record_status(self.store.load(rec["id"]) or rec)
                         self._write_status_at(dfd, rid, status)
             finally:
                 os.close(dfd)
@@ -294,8 +296,7 @@ class ReviewService:
             for old in same_target:
                 old.update(state=SUPERSEDED, superseded_by=rec_id, decided_at=now,
                            outcome="replaced by a newer proposal for the same target")
-                self.store.save(old)
-                self.publish_status(old)
+                self._settle(old)
         self.log(f"proposal {rec_id} pending for target {target.id}")
         return self._status(rid, "pending", "awaiting-review", rec_id), rec
 
@@ -306,18 +307,27 @@ class ReviewService:
         except OSError as exc:
             self.log(f"could not write a status file ({exc.__class__.__name__})")
 
-    def publish_status(self, rec: dict) -> None:
-        """Tell the agent about a decision through its own channel."""
+    def _record_status(self, rec: dict) -> dict:
         reason = {APPLIED: "approved-and-applied", REJECTED: "rejected-by-user",
                   STALE: "target-changed", SUPERSEDED: "superseded",
                   PENDING: "awaiting-review"}.get(rec["state"], rec["state"])
+        return self._status(rec["request_id"], rec["state"], reason, rec["id"])
+
+    def _settle(self, rec: dict) -> None:
+        """Save a decision without a journal and tell the agent. The mark is for
+        :meth:`recover`, when the process is killed before the agent is told."""
+        self.store.save(dict(rec, untold=True))
+        self.publish_status(rec)
+        self.store.save(rec)
+
+    def publish_status(self, rec: dict) -> None:
+        """Tell the agent about a decision through its own channel."""
         try:
             dfd = fsops.open_dir_nofollow(self.paths.channel_dir(rec["channel"]))
         except (OSError, fsops.FsError):
             return  # the decision stands, also when the agent cannot be told
         try:
-            self._write_status_at(dfd, rec["request_id"],
-                                  self._status(rec["request_id"], rec["state"], reason, rec["id"]))
+            self._write_status_at(dfd, rec["request_id"], self._record_status(rec))
         finally:
             os.close(dfd)
 
@@ -515,15 +525,13 @@ class ReviewService:
             now = self.clock()
             if action == "reject":
                 rec.update(state=REJECTED, decided_at=now, outcome="rejected")
-                self.store.save(rec)
-                self.publish_status(rec)
+                self._settle(rec)
                 self._purge_secret(rec)
                 return rec
             if not self._target_still_allowed(rec):
                 rec.update(state=STALE, decided_at=now,
                            outcome="the policy for this target changed; nothing was applied")
-                self.store.save(rec)
-                self.publish_status(rec)
+                self._settle(rec)
                 self._purge_secret(rec)
                 raise DecisionError(409, "The policy for this target changed since the proposal "
                                          "arrived. Nothing was changed.")
@@ -545,8 +553,7 @@ class ReviewService:
             except Conflict as exc:
                 rec.update(state=STALE, decided_at=self.clock(),
                            outcome=f"not applied: {exc}")
-                self.store.save(rec)
-                self.publish_status(rec)
+                self._settle(rec)
                 self._purge_secret(rec)
                 raise DecisionError(409, "The target changed since this diff was shown, so the "
                                          "change was not applied. A new proposal and a new diff "
@@ -698,4 +705,10 @@ class ReviewService:
                 self.publish_status(rec)
             self.store.save(rec)
 
-        return recover(self.store, applied, not_applied)
+        with self.store.lock():
+            outcomes = recover(self.store, applied, not_applied)
+            for rec in self.store.records():
+                if rec.pop("untold", False):
+                    self.publish_status(rec)
+                    self.store.save(rec)
+        return outcomes

@@ -368,7 +368,8 @@ class WholeDiff(Base):
                  "a\u202eb", "a\\u202eb", "a\x9b2J", "a\\x9b2J", "a\\u009b2J", "a\x1b[2J",
                  "a<no newline at end of file>", "a<invalid byte 0xff>", "a\udcff", "a<wrapped>",
                  "a" * 40 + "+b", "a" * 31 + "<wrapped>" + "a" * 9 + "+b", "a" * 32, "a\n", "\n",
-                 "<\\x3c", "<\\x3c>", "<<\\r>"]
+                 "<\\x3c", "<\\x3c>", "<<\\r>", "\ta", " " * 7 + "a", " " * 8 + "a", "<\\t>a",
+                 "<\t>a", " \ta"]
         versions = [line.encode("utf-8", "surrogateescape") for line in lines]
         versions = dict.fromkeys(versions + [v + b"\n" for v in versions])
         for encoding, width in itertools.product(("utf-8", "latin-1"), (0, 32)):
@@ -376,6 +377,7 @@ class WholeDiff(Base):
             for new in versions:
                 text = view(width, encoding).diff(b"base\n", new, "t")
                 text.encode(encoding)
+                text = text.expandtabs()  # as a terminal shows it
                 self.assertNotIn(text, seen, (encoding, width, new, seen.get(text)))
                 seen[text] = new
             seen = {}
@@ -827,6 +829,68 @@ class Interrupted(Base):
         its temporary file complete."""
         hits = dict(self.each([("write", n) for n in range(1, 12)]))
         self.assertEqual(hits, {"approve": 4, "restore": 3})
+
+    def test_killed_before_the_agent_is_told(self):
+        """A rejection, and an approval that is refused: neither has a journal."""
+        def policy_changed():
+            self.f.write_policy(dict(self.f.policy_doc(), projects=[]))
+
+        def target_changed():
+            with open(self.f.target, "wb") as fh:
+                fh.write(b"other\n")
+        for action, change, state in (("reject", lambda: None, "rejected"),
+                                      ("approve", target_changed, "stale"),
+                                      ("approve", policy_changed, "stale")):
+            for at in (1, 2, 3):
+                with self.subTest(state=state, change=change, at=at):
+                    self.use(rs.Fixture())
+                    policy = self.f.policy_doc()
+                    rec = self.proposed()
+                    term = self.driven("write", at, action, rec["id"])
+                    term.expect(ASKS)
+                    change()
+                    term.send("yes\n")
+                    self.assertEqual(term.finish(), 128 + signal.SIGKILL, term.text)
+                    self.f.write_policy(policy)
+                    self.ok("list")
+                    wanted = "pending" if at == 1 else state
+                    self.assertEqual(self.record(rec)["state"], wanted)
+                    self.assertEqual(self.f.status(rec["request_id"])["state"], wanted)
+                    self.assertNotIn("untold", self.record(rec))
+                    self.assertEqual(self.leftovers(), [])
+
+    def test_a_replaced_proposal_is_told_too(self):
+        old = self.proposed()
+        with mock.patch.object(self.f.svc, "publish_status", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.proposed(new=b"newer\n")
+        self.assertEqual(self.f.status(old["request_id"])["state"], "pending")
+        self.ok("list")
+        self.assertEqual(self.f.status(old["request_id"])["state"], "superseded")
+
+    def test_the_cleanup_leaves_an_interrupted_approval_to_the_next_command(self):
+        """The server's own cleanup runs after the 30 days, before any command."""
+        rec = self.proposed()
+        self.assertTrue(self.killed("step", "renamed", "approve", rec))
+        later = ReviewService(self.f.paths, log=lambda m: None,
+                              clock=lambda: time.time() + 31 * 86400)
+        self.assertEqual(later.store.gc(), [])
+        self.ok("list")
+        self.assertEqual(self.record(rec)["state"], "applied")
+        self.assertEqual(self.f.status(rec["request_id"])["state"], "applied")
+
+    def test_a_decision_right_after_the_arrival_is_not_overwritten(self):
+        """Between the record and the server's first status for the agent."""
+        svc, real = self.f.svc, self.f.svc._ingest_one
+
+        def decided_at_once(*args):
+            status, rec = real(*args)
+            ReviewService(self.f.paths, log=lambda m: None).decide(
+                rec["id"], "reject", rec["digest"], rec["scope"])
+            return status, rec
+        with mock.patch.object(svc, "_ingest_one", decided_at_once):
+            rec = self.proposed()
+        self.assertEqual(self.f.status(rec["request_id"])["state"], "rejected")
 
     def test_a_secret_does_not_outlive_a_killed_decision(self):
         rec = self.proposed(new=SECRET)

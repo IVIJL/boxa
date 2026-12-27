@@ -372,21 +372,25 @@ class Store:
         """Delete records older than the retention and unreferenced blobs.
 
         Returns the ids of deleted records. A pending record that reaches
-        the retention is dropped as "no answer": nothing is applied.
+        the retention is dropped as "no answer": nothing is applied. One with a
+        journal stays, because its approval may have been interrupted after the
+        change was applied, and recovery needs the record.
         """
         removed = []
         with self.lock():
             now = self.clock()
             live_blobs = set()
+            journals = self.journals()
+            interrupted = {doc.get("record_id") for doc in journals}
             for rec in self.records():
                 last = max(rec.get("created_at", 0), rec.get("decided_at") or 0)
-                if now - last > RETENTION_SECONDS:
+                if now - last > RETENTION_SECONDS and rec["id"] not in interrupted:
                     os.unlink(self._p("proposals", rec["id"] + ".json"))
                     removed.append(rec["id"])
                     continue
                 if rec.get("state") == PENDING or not rec.get("secret"):
                     live_blobs.update(b for b in (rec.get("base_sha256"), rec.get("new_sha256")) if b)
-            for doc in self.journals():
+            for doc in journals:
                 live_blobs.update(b for b in (doc.get("expected_sha256"), doc.get("new_sha256")) if b)
             for name in os.listdir(self._p("blobs")):
                 if _SHA_RE.match(name) and name not in live_blobs:

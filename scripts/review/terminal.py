@@ -9,9 +9,10 @@ can move the cursor, change the title or reorder a line.
 
 A mark is written as ``<\\r>``. On a terminal it is also in reverse video, but
 the text alone has to be unambiguous too: text that looks like such a mark has
-its ``<`` spelled out, as ``<\\x3c>``. A terminal breaks a long row by itself, and
-the rest of it would look like a row of its own, so rows are broken here and each
-continuation begins with a mark.
+its ``<`` spelled out, as ``<\\x3c>``. A tab is a mark here, because a terminal
+shows it like the spaces up to the next tab stop. A terminal breaks a long row
+by itself, and the rest of it would look like a row of its own, so rows are
+broken here and each continuation begins with a mark.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from . import render
 __all__ = ["View"]
 
 _LOOKS_LIKE_A_MARK = re.compile(
-    r"<(?=(?:\\[rvf]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4,6}|invalid byte 0x[0-9a-f]{2}"
+    r"<(?=(?:\\[rvft]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4,6}|invalid byte 0x[0-9a-f]{2}"
     rf"|non-ASCII: [0-9A-FU+ ]+|{render.NO_NEWLINE}|wrapped)>)")
 _WRAPPED = "<wrapped>"
 _MIN_WIDTH = 2 * len(_WRAPPED)
@@ -60,6 +61,8 @@ class View:
                 out.append((True, f"<{piece}>"))
             elif at in fakes:
                 out.append((True, "<\\x3c>"))
+            elif piece == "\t":
+                out.append((True, "<\\t>"))
             elif self.plain_only and ord(piece) > 0x7E:
                 out.append((True, f"<\\u{ord(piece):04x}>"))
             else:
@@ -79,12 +82,11 @@ class View:
             for ch in piece:
                 # Two columns for each non-ASCII character: rather too early
                 # than too late.
-                cells = 8 - column % 8 if ch == "\t" else 1 if ch <= "~" else 2
+                cells = 1 if ch <= "~" else 2
                 if self.width >= _MIN_WIDTH and column + cells > self.width:
                     flush()
                     out += ["\n", self._paint(_WRAPPED, _MARK)]
                     column = len(_WRAPPED)
-                    cells = 8 - column % 8 if ch == "\t" else cells
                 if mark != run_mark:
                     flush()
                     run_mark = mark

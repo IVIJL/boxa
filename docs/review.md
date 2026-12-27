@@ -95,9 +95,10 @@ proposal arrives, and `boxa review list` says so.
 - **Characters.** The rules are [those of the page](#the-browser-session). What
   is spelled out stands in `<` and `>`, for example `<\r>`, in reverse video.
   Text that only looks like such a mark has its `<` spelled out as `<\x3c>`. A
-  row that is longer than the terminal is wide goes on after `<wrapped>`, so
-  its rest cannot pass for a row of its own. No text of a Container reaches the
-  terminal as a control sequence.
+  tab is written as `<\t>`, because a terminal shows it like spaces. A row that
+  is longer than the terminal is wide goes on after `<wrapped>`, so its rest
+  cannot pass for a row of its own. No text of a Container reaches the terminal
+  as a control sequence.
 - **Secrets.** A pending [secret-bearing](#history-and-restore) proposal is
   printed after a line that says so. Its text stays in the scrollback of the
   terminal. After the decision no command prints it.
