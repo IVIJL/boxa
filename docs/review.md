@@ -11,9 +11,14 @@
 > Profile files come in later issues.
 
 An agent in a **Container** proposes a change to a target the host policy
-names. The host notifies you. You open a local diff in a browser session
-that only a host command can authorize, then approve or reject exactly the
-version shown. Nothing changes until you approve. T3 is not involved.
+names. The host notifies you. You read the diff, then approve or reject
+exactly the version shown. Nothing changes until you approve. T3 is not
+involved. There are two complete ways with the same checks:
+
+- **in a browser**, in a session that only a host command can authorize
+  ([below](#the-browser-session)),
+- **in a terminal alone**, for example over SSH, with a typed `yes`
+  ([below](#in-a-terminal-alone)).
 
 ## Commands
 
@@ -29,8 +34,13 @@ boxa review list                             list pending proposals, waiting Git
 boxa review open [ID]                        authorize a fresh browser session and open the
                                              list, a proposal, a waiting Git command or a rebase
                                              state
-boxa review show [ID]                        print a waiting Git command or a rebase state in
-                                             full; without an ID the one that waits, or the list
+boxa review show [ID]                        print a proposal, a decision, a waiting Git command or
+                                             a rebase state in full; without an ID the one that
+                                             waits, or the list
+boxa review approve|reject ID                decide a proposal, after a `yes` on the terminal
+boxa review history                          the decisions of the last 30 days
+boxa review restore ID                       show what going back to the version before a change
+                                             would do, ask for `yes`, and restore it
 boxa review agree|reject|abort ID            decide a waiting Git command, after a `yes` on the
                                              terminal
 boxa review remove|abort|keep ID             the same for a rebase state
@@ -57,6 +67,44 @@ a reason. A named safe Git operation is `applied` at once or `refused`. A
 refusal of a Git proposal or operation carries a `detail` text that explains
 it. A request that is `stale-base` was made against a version that is
 no longer active; the agent must look again and resubmit.
+
+An ID can be shortened to 4 characters or more. One that fits more than one
+thing does nothing and names the matches. `approve` changes a protected file,
+`agree` lets a waiting Git command run programs; each says so when it gets the
+ID of the other.
+
+## In a terminal alone
+
+`boxa review show`, `approve`, `reject` and `restore` print everything the page
+shows (issue 19): the effect, target, destination, Project and scope, the
+agent's note, labelled as such, and the whole diff, however long it is. They
+need no browser, no notification and no review server. Without a server no new
+proposal arrives, and `boxa review list` says so.
+
+- **The question.** `approve`, `reject` and `restore` repeat the effect, the
+  destination and the scope below the diff and ask. Only `yes`, in any letter
+  case, goes on. Another answer, an empty one, Ctrl-C and the end of input
+  decide nothing and exit with 1. The answer comes from the terminal itself, so
+  `yes yes | boxa review approve ID` does not answer. Without a terminal, or
+  with the output sent somewhere else, nothing is asked and nothing is decided.
+  No option and no environment variable answers.
+- **What it decides.** Exactly the version printed above the question. When the
+  proposal was replaced or decided, or its target changed while the question
+  waited, nothing is applied and the text says why. Of a browser and a
+  terminal, or of two terminals, one decides.
+- **Characters.** The rules are [those of the page](#the-browser-session). What
+  is spelled out stands in `<` and `>`, for example `<\r>`, in reverse video.
+  Text that only looks like such a mark has its `<` spelled out as `<\x3c>`. A
+  row that is longer than the terminal is wide goes on after `<wrapped>`, so
+  its rest cannot pass for a row of its own. No text of a Container reaches the
+  terminal as a control sequence.
+- **Secrets.** A pending [secret-bearing](#history-and-restore) proposal is
+  printed after a line that says so. Its text stays in the scrollback of the
+  terminal. After the decision no command prints it.
+- **The limit.** An agent that runs on the host as your user can open a
+  terminal and type `yes`, as it can change the files directly. That is outside
+  the Container boundary, and a password or PIN would not reliably stop it. A
+  Container cannot decide: it has no access to the review state.
 
 ## A Git command that waits for you
 
@@ -185,8 +233,9 @@ request gets a reason code; it never gets content from the host.
 ## Notifications and opening a diff
 
 One notification per new pending proposal. A repeated identical submission
-adds none. Three or more at once become one summary. The text names the
-effect, the target id and the Project. It never contains content, the
+adds none. Three or more at once become one summary. The text starts with the
+terminal command, `boxa review show` or `boxa review list`, then names the
+effect, the target id and the Project; long ones are cut. It never contains content, the
 agent's note or a credential.
 
 A waiting Git command gets one notification of its own. It names the operation,
@@ -200,9 +249,9 @@ of your user, with the same exposure as a launch URL
 ([below](#the-browser-session)).
 
 - **WSL2**: a Windows toast. A click opens the diff URL in the Windows
-  default browser. If that browser has no live review session, the page says
-  to run `boxa review open`. When `powershell.exe` is not on `PATH`, as in
-  T3 or the server the launcher starts, Boxa asks `wslpath` for the
+  default browser. If that browser has no live review session, the page names
+  `boxa review open` and, for the terminal alone, `boxa review show`. When
+  `powershell.exe` is not on `PATH`, as in T3 or the server the launcher starts, Boxa asks `wslpath` for the
   System32 location of PowerShell, so an automount root other than `/mnt/`
   works.
 - **Linux**: `notify-send` with a default action. A click runs
@@ -284,8 +333,8 @@ A link that was used or has ended opens a page that says which it is, and
 leads to what waits now. In a browser that still has its session a used link
 opens its page again.
 
-When no notification can be clicked, `boxa review list` and
-`boxa review open` reach every pending proposal. Opening a page never
+When no notification can be clicked, `boxa review list`, `boxa review show`
+and `boxa review open` reach every pending proposal. Opening a page never
 approves anything. Pending proposals survive a restart of
 `boxa review serve`; after a restart it announces them once more.
 
@@ -300,7 +349,8 @@ The launcher sends the same DANGER notification when a protected Container
 starts without a terminal (T3), unless the server did, and it opens the same
 page; on a terminal it prints the `DANGER` block.
 
-**Not verified:** the replacement after a kill with real Windows notifications,
+**Not verified:** the review in a terminal alone on a host, the replacement
+after a kill with real Windows notifications,
 WSL mirrored mode, native Linux with `notify-send`, macOS,
 a proposal from a real boxa Container through its mounted outbox, and
 `wslpath` with a changed automount root on a real WSL. These are tested in
@@ -361,34 +411,38 @@ namespace and do not see the process list.
 ## Approval, conflicts and recovery
 
 Approval binds a digest over the proposal id, Project key, target,
-destination, scope, base and proposed bytes. The page shows that version.
+destination, scope, base and proposed bytes. The page or the terminal shows
+that version.
 On approval the host checks the target still holds the base, writes the
 proposed bytes from its own snapshot to a temporary file in the same
 directory, fsyncs, checks again and renames it over the target. A changed
 target, a symlink in its place or a policy change applies nothing and marks
 the proposal `stale`; the agent must submit again.
 
-A journal records each activation. After a crash, `boxa review serve`
-removes a leftover temporary file and checks the target. If the rename
-happened, the record becomes `applied`. If not, the proposal stays pending
+A journal records each activation. After a crash the start of
+`boxa review serve`, the next decision or the next `boxa review` command that
+lists, shows or decides removes a leftover temporary file and checks the
+target, also while a server runs. It waits for a decision that is being made
+and does not touch it. If the rename happened, the record becomes `applied`. If
+not, the proposal stays pending
 and needs a new approval, or becomes `stale` if the target changed
 meanwhile. Rejection and no answer change nothing.
 
 ## History and restore
 
 Decisions and the versions around each applied change are kept for 30 days,
-then deleted with their snapshots. **History** lists them. An applied
-change can be restored to the version before it. Restore shows a fresh diff,
-requires a confirmation tick and fails if the target changed after that
-diff.
+then deleted with their snapshots. **History** and `boxa review history` list
+them. An applied change can be restored to the version before it. Restore
+shows a fresh diff, requires a confirmation tick, or `yes` in the terminal, and
+fails if the target changed after that diff.
 
 A change is **secret-bearing** when the policy marks its target `secret` or
 its content looks like a credential (private key block, `password =`,
 token prefixes, credentials in a URL). Its snapshots are deleted as soon as
 it is decided, history keeps only digests, notifications never show it, and
-the page explains that restore is unavailable. While it is pending, its
-diff is visible in the authorized session so that you can see what you
-approve.
+the page and `boxa review restore` explain that restore is unavailable. While
+it is pending, its diff is visible in the authorized session and with
+`boxa review show` so that you can see what you approve.
 
 ## Not done yet
 

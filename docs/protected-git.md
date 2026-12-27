@@ -15,8 +15,8 @@ merges and worktrees. Git on the host also runs things from that checkout:
 hooks, filters, fsmonitor, credential helpers, signing programs and the
 destinations of a push. Under L3 those inputs live in a **Protected store**
 the Container can read but cannot change. The agent proposes a change with
-`boxa-review git`, and you approve it on the host in the browser flow of
-[docs/review.md](review.md).
+`boxa-review git`, and you approve it on the host, in the browser or in a
+terminal alone, as [docs/review.md](review.md) describes.
 
 ## What is protected, and how
 
@@ -646,6 +646,9 @@ in one of two complete ways:
   ```
 
   The three decisions ask on the terminal. Without one they decide nothing.
+  `agree` lets this command run programs. A proposal that changes a protected
+  file has a word of its own, `boxa review approve`, see
+  [review.md](review.md#in-a-terminal-alone).
 
 The command that waits prints the exact `boxa review show` line at once, and
 the program lines below it. It prints them on **standard output**. Standard

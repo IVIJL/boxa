@@ -28,8 +28,8 @@ from .request import MAX_REQUEST_BYTES, OpRequest, RequestError, parse_any
 from .store import (APPLIED, PENDING, REJECTED, RETENTION_SECONDS, STALE, SUPERSEDED,
                     Store, new_id, proposal_digest)
 
-__all__ = ["ReviewService", "DecisionError", "STATUS_SCHEMA", "MAX_PENDING_PER_PROJECT",
-           "MAX_REQUESTS_PER_SWEEP", "SUMMARY_THRESHOLD"]
+__all__ = ["ReviewService", "DecisionError", "not_pending", "STATUS_SCHEMA",
+           "MAX_PENDING_PER_PROJECT", "MAX_REQUESTS_PER_SWEEP", "SUMMARY_THRESHOLD"]
 
 STATUS_SCHEMA = "boxa.review.status/1"
 MAX_PENDING_PER_PROJECT = 32
@@ -42,6 +42,10 @@ class DecisionError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+def not_pending(rec: dict) -> str:
+    return f"This proposal is no longer pending ({rec['state']}). Nothing was changed."
 
 
 def _log(msg: str) -> None:
@@ -71,10 +75,19 @@ class ReviewService:
         return policy
 
     def start(self) -> Policy:
-        """Validate locations, create state, finish interrupted activations."""
+        """Validate locations, create state, finish interrupted activations.
+
+        The server does this once, a command that lists, shows or decides each
+        time, also while a server runs. A decision holds the store's lock from
+        its journal to the end, so a journal or a temporary file that is there
+        under the lock belongs to a process that is gone."""
         policy = self.load_policy()
         self.store.ensure()
-        self.recover()
+        with self.store.lock():
+            self.recover()
+            self.store.drop_temps([self.paths.channel_dir(p.channel)
+                                   for p in policy.projects.values()])
+            self.store.gc()  # also the content of a secret whose decision was interrupted
         return policy
 
     # --- ingest -------------------------------------------------------------
@@ -119,7 +132,8 @@ class ReviewService:
                         status, rec = self._ingest_one(policy, project, rid, raw)
                         if rec is not None:
                             created.append(rec)
-                    self._write_status_at(dfd, rid, status)
+                    with self.store.lock():  # see start(): no temporary file without it
+                        self._write_status_at(dfd, rid, status)
             finally:
                 os.close(dfd)
         return created
@@ -299,8 +313,8 @@ class ReviewService:
                   PENDING: "awaiting-review"}.get(rec["state"], rec["state"])
         try:
             dfd = fsops.open_dir_nofollow(self.paths.channel_dir(rec["channel"]))
-        except (FileNotFoundError, fsops.FsError):
-            return
+        except (OSError, fsops.FsError):
+            return  # the decision stands, also when the agent cannot be told
         try:
             self._write_status_at(dfd, rec["request_id"],
                                   self._status(rec["request_id"], rec["state"], reason, rec["id"]))
@@ -328,7 +342,8 @@ class ReviewService:
         """One notification per new pending proposal; many at once coalesce.
 
         Text comes from the host policy (effect, target id, Project name).
-        It never contains the attribution note, content or a credential.
+        It never contains the attribution note, content or a credential. The
+        terminal command comes first: Windows cuts the end (review.platform).
         Returns the number of notifications sent.
         """
         self._clear_decided(platform)
@@ -338,19 +353,21 @@ class ReviewService:
                 return 0
             if len(due) >= SUMMARY_THRESHOLD:
                 messages = [("Boxa review: changes waiting",
+                             f"{way_in('boxa review list', True)}\n"
                              f"{len(due)} proposed changes await your review.",
                              f"{base_url}/", None)]
             else:
                 messages = [("Boxa review: change waiting",
-                             f"{r['effect']}\nTarget: {r['target_id']} "
-                             f"(Project {os.path.basename(r['project_key'])})",
+                             f"{way_in('boxa review show', True)}\n{cut(r['effect'], 60)}\n"
+                             f"Target: {cut(r['target_id'])} "
+                             f"(Project {cut(os.path.basename(r['project_key']))})",
                              f"{base_url}/p/{r['id']}", r["id"]) for r in due]
             for rec in due:
                 rec["notified_instance"] = instance
                 self.store.save(rec)
         self._proposals_shown |= {rec_id or "" for _, _, _, rec_id in messages}
         failed = sum(1 for title, body, url, rec_id in messages
-                     if platform.notify(title, body, url, rec_id) is False)
+                     if platform.notify(title, body, url, rec_id, hint="") is False)
         if failed:
             # Never silent: without a notification the user learns about
             # pending work only from this line or from `boxa review list`.
@@ -484,12 +501,12 @@ class ReviewService:
         if action not in ("approve", "reject"):
             raise DecisionError(400, "Unknown action.")
         with self.store.lock():
+            self.recover()  # an interrupted decision counts before this one
             rec = self.store.load(rec_id)
             if rec is None or rec.get("kind") != "proposal":
                 raise DecisionError(404, "No such proposal.")
             if rec["state"] != PENDING:
-                raise DecisionError(409, f"This proposal is no longer pending ({rec['state']}). "
-                                         "Nothing was changed.")
+                raise DecisionError(409, not_pending(rec))
             if digest != rec["digest"]:
                 raise DecisionError(409, "The decision does not match the displayed version. "
                                          "Nothing was changed.")
@@ -514,6 +531,7 @@ class ReviewService:
             def finish() -> None:
                 rec.update(state=APPLIED, decided_at=self.clock(), outcome="applied")
                 self.store.save(rec)
+                self.publish_status(rec)  # before the journal goes, or a crash leaves it out
 
             if rec.get("member_kind"):
                 self._git_precheck(rec)
@@ -533,7 +551,6 @@ class ReviewService:
                 raise DecisionError(409, "The target changed since this diff was shown, so the "
                                          "change was not applied. A new proposal and a new diff "
                                          "are needed.") from None
-            self.publish_status(rec)
             self._purge_secret(rec)
             return rec
 
@@ -542,6 +559,18 @@ class ReviewService:
             self.store.gc()
 
     # --- history and restore ------------------------------------------------
+
+    def displayed(self, rec_id: str) -> tuple:
+        """``(record, old bytes, new bytes)`` to show, all of one moment. The
+        content of a decided secret-bearing change is never among them."""
+        with self.store.lock():
+            rec = self.store.load(rec_id)
+            if rec is None:
+                raise DecisionError(404, "No such record.")
+            if rec.get("secret") and rec["state"] != PENDING:
+                return rec, None, None
+            return rec, self.store.get_blob(rec["base_sha256"]), \
+                self.store.get_blob(rec["new_sha256"])
 
     def history(self) -> list:
         return [r for r in self.store.records() if r["state"] != PENDING]
@@ -596,6 +625,7 @@ class ReviewService:
         if not confirmed:
             raise DecisionError(400, "Restore needs explicit confirmation. Nothing was changed.")
         with self.store.lock():
+            self.recover()
             view = self.restore_view(rec_id)
             if not view["available"]:
                 raise DecisionError(409, view["reason"] + " Nothing was changed.")
@@ -645,11 +675,13 @@ class ReviewService:
                     self.store.save(rec)
                 return
             rec = self.store.load(journal.get("record_id", ""))
-            if rec is not None and rec["state"] != APPLIED:
+            if rec is None:
+                return
+            if rec["state"] != APPLIED:
                 rec.update(state=APPLIED, decided_at=self.clock(),
                            outcome="applied (completed after an interruption)")
                 self.store.save(rec)
-                self.publish_status(rec)
+            self.publish_status(rec)
 
         def not_applied(journal: dict) -> None:
             if journal.get("op") in ("restore", "operation"):

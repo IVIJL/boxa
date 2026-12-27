@@ -62,6 +62,14 @@ assert_contains "keep-awake help documents refresh" \
 assert_contains "keep-awake help documents global Host connection" \
     "creates a global Host connection on port" "$keep_awake_help"
 
+review_help="$(run_boxa help review)"
+assert_contains "review help names the terminal way" "in this terminal alone" \
+    "$(printf '%s' "$review_help" | tr -s ' \n' ' ')"
+for command in show approve reject history restore; do
+    assert_contains "boxa help names review $command" "$command" \
+        "$(run_boxa help | grep -A 4 'boxa review <cmd>')"
+done
+
 agent_help="$(run_boxa help agent-browser)"
 assert_contains "agent-browser lists blocked" \
     "blocked [--project|-p NAME]" "$agent_help"

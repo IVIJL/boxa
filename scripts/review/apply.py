@@ -16,8 +16,9 @@ Steps of :func:`activate` (each followed by a named checkpoint)::
 
 The rename is the single activation point. A crash before it leaves the old
 version active, a crash after it leaves the new version active; there is no
-partial content in between. :func:`recover` runs at service start: it deletes
-a leftover temp file, then decides by the target's current digest whether the
+partial content in between. :func:`recover` runs at service start, before each
+decision and in each ``boxa review`` command that lists or shows: it deletes a
+leftover temp file, then decides by the target's current digest whether the
 rename happened (finish the record) or not (the decision did not take effect;
 the proposal returns to pending and needs a new approval).
 """
@@ -101,10 +102,12 @@ def activate(store: Store, journal: dict, finish: Callable[[], None]) -> None:
             if (None if current is None else sha256(current)) != journal["expected_sha256"]:
                 raise Conflict("the target changed while the change was being applied")
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        except BaseException:
+        except Exception:
             fsops.unlink_at(dfd, tmp)
             store.remove_journal(journal["op_id"])
             raise
+        # An interrupt may come before or after the rename. The journal stays,
+        # so :func:`recover` finds out which.
         os.fsync(dfd)
         _checkpoint("renamed")
     finally:

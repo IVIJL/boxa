@@ -9,14 +9,21 @@ Commands (all host-only; nothing here runs inside a Container):
                                    runs any more (issue 14).
   status                           Whether the server runs, how many
                                    protected Containers run, pending count.
-  list                             List pending proposals and waiting Git
-                                   commands.
+  list                             List pending proposals, waiting Git
+                                   commands and rebase states.
   open [ID]                        Authorize a fresh browser session and open
                                    the pending list, one proposal, one waiting
                                    Git command or one rebase state.
-  show ID                          Print a waiting Git command (issue 18) or a
-                                   rebase state that would run a program
-                                   (issue 20) in full.
+  show [ID]                        Print a proposal or a decision (issue 19), a
+                                   waiting Git command (issue 18) or a rebase
+                                   state that would run a program (issue 20) in
+                                   full.
+  approve|reject ID                Decide a proposal, after a confirmation on
+                                   the terminal. No browser and no server
+                                   needed (issue 19).
+  history                          The decisions of the last 30 days.
+  restore ID                       Show what restoring the version before a
+                                   change would do, ask, and restore it.
   agree|reject|abort ID            Decide a waiting Git command, after a
                                    confirmation on the terminal. No browser and
                                    no server needed.
@@ -46,15 +53,16 @@ import signal
 import sys
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
-from . import approval, danger, gitlayout, guard, guardhost, lifecycle, watch
+from . import approval, danger, gitlayout, guard, guardhost, lifecycle, render, watch
 from .paths import LocationError, default_paths
 from .platform import Platform, RealPlatform
 from .policy import PolicyError, channel_id
 from .server import ReviewServer
-from .service import ReviewService
-from .store import StoreError
+from .service import DecisionError, ReviewService, not_pending
+from .store import PENDING, StoreError
+from .terminal import View
 
 __all__ = ["main", "SWEEP_INTERVAL", "GC_INTERVAL"]
 
@@ -66,8 +74,22 @@ _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _err(msg: str) -> int:
-    print(f"boxa review: {msg}", file=sys.stderr)
+    """The text can name what a Container wrote, such as a path."""
+    print("boxa review: " + "\n".join(map(gitlayout._printable, msg.split("\n"))),
+          file=sys.stderr)
     return 1
+
+
+def _confirm(question: str, text: str = "") -> Optional[bool]:
+    """A typed `yes` on the controlling terminal. None: there is none. Ctrl-C
+    and a terminal that goes away are answers like any other that is not `yes`."""
+    try:
+        return guard.ask(text, question)
+    except KeyboardInterrupt:
+        print()
+        return False
+    except OSError:
+        return False
 
 
 def _default_platform() -> Platform:
@@ -227,8 +249,9 @@ def cmd_serve(svc: ReviewService, args, platform: Platform,
 
 
 def cmd_list(svc: ReviewService) -> int:
-    svc.load_policy()
-    svc.store.ensure()
+    if lifecycle.running_server(svc.store) is None:
+        print("The review server does not run, so no new proposal arrives. Start it: "
+              f"{lifecycle.MANUAL_START}\n")
     commands = approval.waiting(svc.guard_dir)
     if commands:
         print("Git commands that wait for your decision:")
@@ -253,9 +276,25 @@ def cmd_list(svc: ReviewService) -> int:
     now = time.time()
     for rec in pending:
         age = int((now - rec.get("created_at", now)) // 60)
-        print(f"{rec['id']}  {age:>4} min  {os.path.basename(rec['project_key'])}  "
+        print(f"{rec['id']}  {age:>4} min  "
+              f"{gitlayout._printable(os.path.basename(rec['project_key']))}  "
               f"{rec['target_id']}  {rec['effect']}")
-    print("\nOpen one with: boxa review open <id>   (or all: boxa review open)")
+    print("\nShow one with: boxa review show <id>   (in a browser: boxa review open)")
+    return 0
+
+
+def cmd_history(svc: ReviewService) -> int:
+    records = sorted(svc.history(), key=lambda r: r.get("decided_at") or 0, reverse=True)
+    if not records:
+        print("No decisions in the last 30 days.")
+        return 0
+    for rec in records:
+        print(f"{approval.short(rec['id'])}  {render._ts(rec.get('decided_at'))}  "
+              f"{rec['state']:<10}  {gitlayout._printable(os.path.basename(rec['project_key']))}  "
+              f"{rec['target_id']}  {gitlayout._printable(rec['effect'])}"
+              f"{'  (secret-bearing, not stored)' if rec.get('secret') else ''}")
+    print("\nShow one with: boxa review show <id>\n"
+          "Go back to the version before it: boxa review restore <id>")
     return 0
 
 
@@ -290,13 +329,12 @@ def cmd_open(svc: ReviewService, proposal_id: Optional[str], platform: Platform)
         return _err("the review server is not running; start it with: boxa review serve")
     nxt = "/"
     if proposal_id:
-        rec = svc.store.load(proposal_id)
-        if rec is not None and rec.get("kind") == "proposal":
-            nxt = f"/p/{rec['id']}"
-        else:
-            state = _state_named(svc, proposal_id)
-            nxt = f"/s/{state.id}" if state else \
-                f"/g/{approval.find(svc.guard_dir, proposal_id)['id']}"
+        kind, found = _named(svc, proposal_id)
+        if kind == "record" and found["kind"] != "proposal":
+            return _err("this one has no page of its own; see: boxa review show "
+                        f"{approval.short(found['id'])}")
+        nxt = f"/s/{found.id}" if kind == "state" else \
+            f"/{'p' if kind == 'record' else 'g'}/{found['id']}"
     secret = svc.store.create_ticket(info["instance"], nxt)
     url = f"http://127.0.0.1:{info['port']}{info['root']}/auth/{secret}"
     if not platform.open_url(url):
@@ -305,15 +343,51 @@ def cmd_open(svc: ReviewService, proposal_id: Optional[str], platform: Platform)
     return 0
 
 
-def _state_named(svc: ReviewService, start: str) -> Optional[danger.State]:
-    """The rebase or cherry-pick state whose id begins with ``start``, unless
-    a waiting Git command has such an id too."""
+class _NotNamed(Exception):
+    """An id that names nothing here, or more than one thing."""
+
+
+def _named(svc: ReviewService, start: str) -> tuple:
+    """``(kind, what the id begins with start)``: a proposal or decision
+    (``record``), a Git command (``request``) or a rebase or cherry-pick state
+    (``state``)."""
     if not re.fullmatch(r"[0-9a-f]{4,32}", start or ""):
-        return None
-    state = svc.states.find(start)
-    if state and any(d["id"].startswith(start) for d in approval.records(svc.guard_dir)):
-        return None
-    return state
+        raise _NotNamed("everything is named by its id, at least 4 characters of it; see: boxa "
+                        "review list")
+    found = [("record", r, r["id"], f"{r['state']} {r['kind']} for {r['target_id']}")
+             for r in svc.store.records()]
+    found += [("request", d, d["id"], "Git command") for d in approval.records(svc.guard_dir)]
+    found += [("state", s, s.id, f"{s.op} state") for s in svc.states.found()[0]]
+    found = [f for f in found if f[2].startswith(start)]
+    if not found:
+        raise _NotNamed("there is no such rebase state, Git command, proposal or decision (any "
+                        "more); see: boxa review list, boxa review history")
+    if len(found) > 1:
+        raise _NotNamed("\n".join([f"{start} names {len(found)} things, so nothing was done. Give "
+                                   "more of the id:"] + [f"  {f[2]}  {f[3]}" for f in found]))
+    return found[0][:2]
+
+
+_COMMANDS = {"record": ("show", "approve", "reject", "restore"),
+             "request": ("show", *approval.ACTIONS), "state": ("show", *danger.ACTIONS)}
+_WHAT = {"record": "a proposal or a decision about one", "request": "a Git command",
+         "state": "a rebase or cherry-pick state"}
+_RIGHT_ONE = {("agree", "record"): "approve", ("approve", "request"): "agree"}
+
+
+def cmd_named(svc: ReviewService, action: str, start: str) -> int:
+    """Everything that is done with one thing, named by its id."""
+    kind, found = _named(svc, start)
+    if action not in _COMMANDS[kind]:
+        short = approval.short(found.id if kind == "state" else found["id"])
+        return _err(f"{start} is {_WHAT[kind]}, and `{action}` is not for that. Nothing was done. "
+                    f"Use: boxa review {_RIGHT_ONE.get((action, kind), 'show')} {short}")
+    if kind == "state":
+        return cmd_state(svc, action, found)
+    if kind == "request":
+        return cmd_request(svc, action, found["id"])
+    return cmd_restore(svc, found["id"]) if action == "restore" else \
+        cmd_record(svc, action, found["id"])
 
 
 def _print_commits(doc: dict) -> None:
@@ -359,28 +433,157 @@ def cmd_show(svc: ReviewService) -> int:
     it is one thing, or the list. A kept state is not announced, so it does
     not count. Nor does one whose programs a waiting command shows: that
     command decides about it."""
-    svc.load_policy()
-    svc.store.ensure()
     states, unread = svc.states.found()
-    commands = approval.waiting(svc.guard_dir)
+    commands, proposals = approval.waiting(svc.guard_dir), svc.store.pending()
     states = [s for s in states if not svc.states.is_kept(s) and not any(
         s.key in d["projects"] and {f["message"] for f in s.findings} <= set(d["findings"])
         for d in commands)]
     for key in unread:
         print(f"boxa review: the rebase state of {gitlayout._printable(key)} cannot be read",
               file=sys.stderr)
-    if len(states) + len(commands) != 1:
-        if not states and not commands:
-            print("No Git command and no new rebase or cherry-pick state waits for you.")
+    if len(states) + len(commands) + len(proposals) != 1:
+        if not states and not commands and not proposals:
+            print("No proposal, no Git command and no new rebase or cherry-pick state waits for "
+                  "you.")
         return cmd_list(svc)
     if states:
         return cmd_state(svc, "show", states[0])
+    if proposals:
+        return cmd_record(svc, "show", proposals[0]["id"])
     return cmd_request(svc, "show", commands[0]["id"])
+
+
+# --- proposals (issue 19) ---------------------------------------------------------------
+
+_PROPOSAL_QUESTIONS = {
+    "approve": "Approve: apply exactly this version? Type yes, anything else decides nothing: ",
+    "reject": "Reject: apply nothing and end this proposal? Type yes, anything else decides "
+              "nothing: "}
+_RESTORE_QUESTION = "Restore it? Type yes, anything else changes nothing: "
+
+
+def _can_ask() -> bool:
+    """Who answers has to see the text, and the text goes to standard output."""
+    return guard.has_terminal() and sys.stdout.isatty()
+
+
+def _no_terminal(short: str) -> int:
+    return _err("there is no terminal to show this and to confirm on, so nothing was decided. To "
+                f"read it: boxa review show {short}")
+
+
+def _asked(view: View, rec: dict, question: str, effect: str) -> bool:
+    """The question, with what counts right above it: a long diff has moved
+    the rest out of sight."""
+    sys.stdout.flush()
+    rows = dict(render.meta_rows(rec), Effect=effect)
+    return bool(_confirm(question, "\n" + view.meta(
+        [(name, rows[name]) for name in ("Effect", "Destination", "Scope")])))
+
+
+def _missing(rec: dict, old: Optional[bytes], new: Optional[bytes]) -> bool:
+    """A snapshot is gone. Its diff would look like one against nothing."""
+    return new is None or (old is None and bool(rec["base_sha256"]))
+
+
+def _print_change(view: View, rec: dict, old: Optional[bytes], new: Optional[bytes]) -> None:
+    print(view.meta(render.meta_rows(rec)))
+    withheld = rec.get("secret") and rec["state"] != PENDING
+    if withheld:
+        print("\n" + view.warning(render.secret_withheld(rec)))
+    elif rec.get("secret"):
+        print("\n" + view.warning(render.secret_pending(rec) + " Its text follows and stays in the "
+                                  "scrollback of this terminal."))
+    if rec.get("note"):
+        print("\n" + view.note(rec))
+    if withheld:
+        return
+    if _missing(rec, old, new):
+        print("\nThe content of this change is not stored any more.")
+    else:
+        print("\nChange:\n" + view.diff(old, new, rec["target_id"]))
+
+
+def _decided(svc: ReviewService, rec: dict, decide: Callable[[], dict]) -> Optional[dict]:
+    """The record after ``decide``, or None when it was refused."""
+    short = approval.short(rec["id"])
+    try:
+        return decide()
+    except DecisionError as exc:
+        _err(str(exc))
+        newer = (svc.store.load(rec["id"]) or {}).get("superseded_by")
+        if newer:
+            print(f"The newer proposal: boxa review show {approval.short(newer)}")
+    except OSError as exc:  # the reason only: no path, no content
+        _err(f"this failed ({exc.strerror or exc.__class__.__name__}). What became of it: boxa "
+             f"review show {short}")
+    except KeyboardInterrupt:
+        _err(f"interrupted. What became of it: boxa review show {short}")
+    return None
+
+
+def cmd_record(svc: ReviewService, action: str, rec_id: str) -> int:
+    """``show``, ``approve`` and ``reject`` of a proposal, and ``show`` of
+    everything in the history."""
+    rec, old, new = svc.displayed(rec_id)
+    view, short = View(sys.stdout), approval.short(rec["id"])
+    waits = rec["kind"] == "proposal" and rec["state"] == PENDING
+    if action != "show":
+        if not waits:
+            return _err(not_pending(rec))
+        if not _can_ask():
+            return _no_terminal(short)
+        if _missing(rec, old, new):
+            return _err("the content of this proposal is not stored any more, so it cannot be "
+                        "shown. Nothing was decided.")
+    _print_change(view, rec, old, new)
+    if action == "show":
+        if waits:
+            print(f"\nIt waits until you decide.\n"
+                  f"  boxa review approve {short}  apply exactly this version\n"
+                  f"  boxa review reject {short}   apply nothing")
+            return 0
+        restore = svc.restore_view(rec["id"])
+        print(f"\nBack to the version before this change: boxa review restore {short}"
+              if restore["available"] else
+              "\n" + view.visible(restore["reason"], "Restore unavailable: "))
+        return 0
+    if not _asked(view, rec, _PROPOSAL_QUESTIONS[action], rec["effect"]):
+        print("Nothing was decided. The proposal still waits.")
+        return 1
+    done = _decided(svc, rec, lambda: svc.decide(rec["id"], action, rec["digest"], rec["scope"]))
+    if done is None:
+        return 1
+    print(view.visible(f"{'Applied' if action == 'approve' else 'Rejected'}: {rec['effect']} "
+                       f"({rec['target_id']})."))
+    return 0
+
+
+def cmd_restore(svc: ReviewService, rec_id: str) -> int:
+    shown = svc.restore_view(rec_id)
+    rec, view = shown["record"], View(sys.stdout)
+    if not shown["available"]:
+        return _err("Restore unavailable: " + shown["reason"])
+    if not _can_ask():
+        return _no_terminal(approval.short(rec["id"]))
+    print(view.meta(render.meta_rows(rec)))
+    print("\nWhat restore would change now:\n"
+          + view.diff(shown["current"], shown["restore"], rec["target_id"]))
+    if not _asked(view, rec, _RESTORE_QUESTION,
+                  f"Restore the version before this change: {rec['effect']}"):
+        print("Nothing was restored.")
+        return 1
+    if _decided(svc, rec, lambda: svc.restore(rec["id"], shown["digest"], True)) is None:
+        return 1
+    print(f"Restored the previous version of {rec['target_id']}.")
+    return 0
+
+
+# --- Git commands and rebase states -----------------------------------------------------
 
 
 def cmd_request(svc: ReviewService, action: str, req_id: str) -> int:
     """``show``, ``agree``, ``reject`` and ``abort`` of a waiting Git command."""
-    svc.load_policy()
     doc = approval.find(svc.guard_dir, req_id)
     good, text = approval.describe(doc)
     if action != "show" and not approval.is_waiting(doc):
@@ -398,7 +601,7 @@ def cmd_request(svc: ReviewService, action: str, req_id: str) -> int:
                 print(f"  boxa review abort {short}    git {doc['op']} --abort, runs none of them")
         return 0
     sys.stdout.flush()
-    answer = guard.ask("", _QUESTIONS[action].format(op=doc["op"] or "operation"))
+    answer = _confirm(_QUESTIONS[action].format(op=doc["op"] or "operation"))
     if answer is None:
         return _err("there is no terminal to confirm on, so nothing was decided")
     if not answer:
@@ -459,7 +662,7 @@ def cmd_state(svc: ReviewService, action: str, state: danger.State) -> int:
                     + (gitlayout._printable(doc["no_abort"]) + ". " if action == "abort" else "")
                     + "Nothing was changed.")
     sys.stdout.flush()
-    answer = guard.ask("", _STATE_QUESTIONS[action].format(op=state.op))
+    answer = _confirm(_STATE_QUESTIONS[action].format(op=state.op))
     if answer is None:
         return _err("there is no terminal to confirm on, so nothing was decided")
     if not answer:
@@ -467,7 +670,7 @@ def cmd_state(svc: ReviewService, action: str, state: danger.State) -> int:
         return 1
     result = svc.states.decide(state, action, doc["digest"])
     if result["phase"] == "down":
-        if not guard.ask(gitlayout._printable(result["text"]), _NO_PAUSE_QUESTION):
+        if not _confirm(_NO_PAUSE_QUESTION, gitlayout._printable(result["text"])):
             print("Nothing was changed.")
             return 1
         result = svc.states.decide(state, action, doc["digest"], no_pause=True)
@@ -603,7 +806,10 @@ def cmd_git_layout(svc: ReviewService, action: str, project_path: str) -> int:
 def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
          env: Optional[dict] = None) -> int:
     parser = argparse.ArgumentParser(prog="boxa review",
-                                     description="Review Protected changes proposed by Containers.")
+                                     description="Review Protected changes proposed by "
+                                                 "Containers, in a browser (open) or in this "
+                                                 "terminal alone (list, show, approve, reject, "
+                                                 "history, restore).")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_serve = sub.add_parser("serve", help="run the review service in the foreground")
     p_serve.add_argument("--port", type=int, default=0)
@@ -612,16 +818,23 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
                          help="end when no protected Container runs any more")
     p_serve.add_argument("--idle-interval", type=float, default=None, help=argparse.SUPPRESS)
     sub.add_parser("status", help="show whether the review server runs")
-    sub.add_parser("list", help="list pending proposals and waiting Git commands")
-    for name, text in (("show", "print a waiting Git command or a dangerous rebase state in full; "
-                                "without an id the one that waits, or the list"),
+    sub.add_parser("list", help="list pending proposals, waiting Git commands and dangerous rebase "
+                                "states")
+    for name, text in (("show", "print a proposal, a decision, a waiting Git command or a "
+                                "dangerous rebase state in full; without an id the one that waits, "
+                                "or the list"),
+                       ("approve", "show a proposal, ask, and apply exactly that version"),
                        ("remove", "take the program lines out of a rebase or cherry-pick state"),
                        ("keep", "do not announce a rebase or cherry-pick state until it changes"),
-                       ("agree", "let it run the programs shown and go on"),
-                       ("reject", "end it; nothing runs and the rebase stays in progress"),
+                       ("agree", "let a waiting Git command run the programs shown and go on"),
+                       ("reject", "end a proposal, nothing is applied; or a waiting Git command, "
+                                  "nothing runs and the rebase stays in progress"),
                        ("abort", "run git rebase --abort or cherry-pick --abort")):
         sub.add_parser(name, help=text).add_argument(
-            "request", nargs="?" if name == "show" else None)
+            "id", nargs="?" if name == "show" else None)
+    sub.add_parser("history", help="list the decisions of the last 30 days")
+    sub.add_parser("restore", help="show what going back to the version before a change would do, "
+                                   "ask, and restore it").add_argument("id")
     p_open = sub.add_parser("open", help="open a fresh authorized browser session")
     p_open.add_argument("proposal", nargs="?")
     p_channel = sub.add_parser("channel", help="create and print a Project's outbox directory")
@@ -649,30 +862,26 @@ def main(argv: Optional[list] = None, platform: Optional[Platform] = None,
             return cmd_serve(svc, args, platform)
         if args.cmd == "status":
             return cmd_status(svc)
-        if args.cmd == "list":
-            return cmd_list(svc)
         if args.cmd == "open":
             return cmd_open(svc, args.proposal, platform)
-        if args.cmd == "show" and args.request is None:
-            return cmd_show(svc)
-        if args.cmd in ("show", *danger.ACTIONS):
-            svc.load_policy()
-            svc.store.ensure()
-            state = _state_named(svc, args.request)
-            if state is not None:
-                return cmd_state(svc, args.cmd, state)
-        if args.cmd in ("remove", "keep"):
-            return _err("there is no such rebase or cherry-pick state (any more); see: boxa review "
-                        "list")
-        if args.cmd in ("show", *approval.ACTIONS):
-            return cmd_request(svc, args.cmd, args.request)
+        if args.cmd in ("list", "history", "show", "approve", "restore", *approval.ACTIONS,
+                        *danger.ACTIONS):
+            svc.start()  # an interrupted decision is settled before anything is shown
+            if args.cmd == "list":
+                return cmd_list(svc)
+            if args.cmd == "history":
+                return cmd_history(svc)
+            return cmd_show(svc) if args.id is None else cmd_named(svc, args.cmd, args.id)
         if args.cmd == "channel":
             return cmd_channel(svc, args.project_path)
         if args.cmd == "git-layout":
             return cmd_git_layout(svc, args.action, args.project_path)
         return cmd_check(svc)
-    except (PolicyError, LocationError, StoreError, approval.RequestError) as exc:
+    except (PolicyError, LocationError, StoreError, DecisionError, _NotNamed,
+            approval.RequestError) as exc:
         return _err(str(exc))
+    except KeyboardInterrupt:
+        return _err("interrupted")
 
 
 if __name__ == "__main__":

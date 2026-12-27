@@ -243,6 +243,25 @@ class Store:
         finally:
             os.close(dfd)
 
+    def drop_temps(self, outboxes: list) -> None:
+        """Remove what a killed process left while it wrote a record, a
+        snapshot, a journal or a status file. Everybody writes those under
+        :meth:`lock`, and whoever calls this holds it."""
+        for path in [self._p(sub) for sub in ("proposals", "blobs", "journal")] + outboxes:
+            try:
+                dfd = fsops.open_dir_nofollow(path)
+            except (OSError, fsops.FsError):
+                continue
+            try:
+                for name in os.listdir(dfd):
+                    if name.startswith(".boxa-review-") and name.endswith(".tmp"):
+                        try:
+                            fsops.unlink_at(dfd, name)
+                        except OSError:
+                            pass  # a Container can put a directory into its outbox
+            finally:
+                os.close(dfd)
+
     # --- server info and launch tickets ------------------------------------
 
     def write_server_info(self, doc: dict) -> None:

@@ -6,8 +6,9 @@ set -euo pipefail
 # =============================================================================
 # Host-only front-end for the unit-tested Python core in scripts/review/.
 # `boxa review serve` runs the loopback review service; `open` authorizes a
-# fresh browser session; `list` shows pending proposals. Nothing is created
-# until one of these commands runs. See docs/review.md.
+# fresh browser session; `list`, `show`, `approve`, `reject`, `history` and
+# `restore` do the same in a terminal alone. Nothing is created until one of
+# these commands runs. See docs/review.md.
 #
 # Python runs isolated (-I): neither the current directory nor PYTHONPATH can
 # put a module in front of the review package, so running this from inside a

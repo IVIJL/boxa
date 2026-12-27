@@ -3,6 +3,11 @@
 Every dynamic value passes through :func:`html.escape`. There is no script
 at all; the single ``<style>`` element carries the per-response CSP nonce.
 Nothing loads from outside the page.
+
+What a reader sees of a proposal is decided here once, for the page and for the
+terminal (:mod:`review.terminal`): :func:`spelled` says which characters are
+spelled out, :func:`diff_rows` which rows a diff has and :func:`meta_rows` what
+is said about a record.
 """
 
 from __future__ import annotations
@@ -19,7 +24,11 @@ from .policy import SCOPE_TEXT
 
 __all__ = ["page", "unauthorized", "message", "index", "proposal", "history", "record",
            "restore_page", "git_command", "git_command_result", "state", "state_result",
-           "spent_link"]
+           "spent_link", "spelled", "diff_rows", "no_rows", "meta_rows", "secret_pending",
+           "secret_withheld", "NO_NEWLINE", "NOTE_TITLE"]
+
+NO_NEWLINE = "no newline at end of file"
+NOTE_TITLE = "Agent's note (untrusted, written by the agent)"
 
 _CSS = """
 body{font:14px/1.45 system-ui,sans-serif;margin:0 auto;max-width:72rem;padding:1rem 1.5rem;color:#1b1f24}
@@ -60,6 +69,8 @@ def unauthorized(nonce: str) -> bytes:
         "<h1>Boxa review</h1><p class=\"warn\">This browser has no review session.</p>"
         "<p>Opening a link never approves anything. To review pending changes, run this in a "
         "host terminal (not inside a Container):</p><pre>boxa review open</pre>"
+        "<p>Everything also works in that terminal alone, without a browser. This shows what waits "
+        "and names the commands that decide it:</p><pre>boxa review show</pre>"
         "<p>While a Git command waits for your decision, a new notification with a working link "
         "comes within a minute. The notification of a rebase that would run a program gets a "
         "working link again as well.</p>"), nonce)
@@ -90,68 +101,86 @@ def _lines(data: Optional[bytes]) -> list:
         ([text.rsplit("\n", 1)[-1]] if not text.endswith("\n") and text else [])
 
 
-def _visible(text: str) -> str:
-    """Escape for HTML and make every character of ``text`` unambiguous.
+def spelled(text: str) -> list:
+    """``text`` as ``(is a mark, text)`` pieces that make every character of it
+    unambiguous.
 
-    The user approves what the page shows, so two different strings must
-    never look alike. Printable ASCII and the tab are shown as they are.
-    Any other letter, digit, punctuation mark or symbol is shown and also
-    listed by code point after the text, which exposes look-alike letters
-    and invisible fillers. Everything else (controls, format characters,
-    combining marks, separators, invalid bytes) is spelled out in place.
+    The user approves what is shown, so two different strings must never look
+    alike. Printable ASCII and the tab are shown as they are. Any other letter,
+    digit, punctuation mark or symbol is shown and also listed by code point
+    after the text, which exposes look-alike letters and invisible fillers.
+    Everything else (controls, format characters, combining marks, separators,
+    invalid bytes) is spelled out in place. A mark holds only printable ASCII;
+    the output has to set it apart from the text.
     """
     out = []
     listed = []
     for ch in text:
         code = ord(ch)
         if ch == "\t" or 0x20 <= code <= 0x7E:
-            out.append(escape(ch))
+            out.append((False, ch))
         elif unicodedata.category(ch)[0] in "LNPS":
-            out.append(escape(ch))
+            out.append((False, ch))
             listed.append(f"U+{code:04X}")
+        elif 0xDC80 <= code <= 0xDCFF:
+            out.append((True, f"invalid byte 0x{code - 0xDC00:02x}"))
         else:
-            if 0xDC80 <= code <= 0xDCFF:
-                name = f"invalid byte 0x{code - 0xDC00:02x}"
-            else:
-                name = {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
-                    f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}")
-            out.append(f"<span class=\"ctl\">{escape(name)}</span>")
+            out.append((True, {13: "\\r", 11: "\\v", 12: "\\f"}.get(code) or (
+                f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}")))
     if listed:
-        out.append(f"<span class=\"ctl\">non-ASCII: {escape(' '.join(listed))}</span>")
-    return "".join(out)
+        out.append((True, f"non-ASCII: {' '.join(listed)}"))
+    return out
+
+
+def _visible(text: str) -> str:
+    """:func:`spelled` as HTML: a mark has its own style."""
+    return "".join(f"<span class=\"ctl\">{escape(piece)}</span>" if mark else escape(piece)
+                   for mark, piece in spelled(text))
+
+
+def diff_rows(old: Optional[bytes], new: Optional[bytes], label: str) -> list:
+    """The whole diff as ``(kind, sign, text, whether a newline ends it)``;
+    ``kind`` is ``file``, ``hunk``, ``add``, ``del`` or ``ctx``."""
+    lines = difflib.unified_diff(_lines(old), _lines(new),
+                                 f"active: {label}" if old is not None else "(no file)",
+                                 f"proposed: {label}", lineterm="", n=3)
+    rows = []
+    for number, line in enumerate(lines):
+        # Only the first two lines are file headers. A content line may itself
+        # start with "++" or "--" and must still count as content.
+        if number < 2:
+            rows.append(("file", "", line, True))
+        elif line.startswith("@@"):
+            rows.append(("hunk", "", line, True))
+        else:
+            body = line[1:]
+            ends = body.endswith("\n")
+            rows.append(({"+": "add", "-": "del"}.get(line[:1], "ctx"), line[:1],
+                         body[:-1] if ends else body, ends))
+    return rows
+
+
+def no_rows(old: Optional[bytes], new: Optional[bytes]) -> tuple:
+    """``(whether that is a warning, sentence)`` for a diff without a row."""
+    if (old or b"") != (new or b""):
+        return True, "The versions differ in bytes that cannot be displayed."
+    return False, "No textual difference."
 
 
 def _diff(old: Optional[bytes], new: Optional[bytes], label: str) -> str:
-    a = _lines(old)
-    b = _lines(new)
-    lines = list(difflib.unified_diff(a, b, f"active: {label}" if old is not None else "(no file)",
-                                      f"proposed: {label}", lineterm="", n=3))
-    if not lines:
-        if (old or b"") != (new or b""):
-            return ("<p class=\"warn\">The versions differ in bytes that this page cannot "
-                    "display.</p>")
-        return "<p>No textual difference.</p>"
+    rows = diff_rows(old, new, label)
+    if not rows:
+        warn, text = no_rows(old, new)
+        return f"<p class=\"warn\">{text}</p>" if warn else f"<p>{text}</p>"
     out = []
-    for number, line in enumerate(lines):
-        # Only the first two lines are file headers. A content line may itself
-        # start with "++" or "--" and must still go through _visible().
-        if number < 2:
-            out.append(f"<span class=\"file\">{_visible(line)}</span>")
-            continue
-        if line.startswith("@@"):
-            out.append(f"<span class=\"hunk\">{_visible(line)}</span>")
-            continue
-        cls = {"+": "add", "-": "del"}.get(line[:1], "ctx")
-        body = line[1:]
-        if body.endswith("\n"):
-            shown = _visible(body[:-1])
-        else:
-            shown = _visible(body) + "<span class=\"ctl\">(no newline at end of file)</span>"
-        out.append(f"<span class=\"{cls}\">{escape(line[:1])}{shown or ' '}</span>")
+    for kind, sign, text, ends in rows:
+        shown = _visible(text) + ("" if ends else f"<span class=\"ctl\">({NO_NEWLINE})</span>")
+        out.append(f"<span class=\"{kind}\">{escape(sign)}{shown or ' '}</span>")
     return "<pre class=\"diff\">" + "".join(out) + "</pre>"
 
 
-def _meta(rec: dict) -> str:
+def meta_rows(rec: dict) -> list:
+    """What is said about a record, as ``(name, value)``."""
     rows = [
         ("Effect", rec["effect"]),
         ("Target", f"{rec['target_id']} ({rec['target_kind']})"
@@ -170,14 +199,29 @@ def _meta(rec: dict) -> str:
         rows.append(("Decided", _ts(rec["decided_at"])))
     if rec.get("outcome"):
         rows.append(("Outcome", rec["outcome"]))
+    return rows
+
+
+def _meta(rec: dict) -> str:
     return "<table class=\"meta\">" + "".join(
-        f"<tr><td>{escape(k)}</td><td>{escape(str(v))}</td></tr>" for k, v in rows) + "</table>"
+        f"<tr><td>{escape(k)}</td><td>{escape(str(v))}</td></tr>"
+        for k, v in meta_rows(rec)) + "</table>"
+
+
+def secret_pending(rec: dict) -> str:
+    return (f"Secret-bearing change: {rec.get('secret_reason') or ''}. It will not be kept in "
+            "history, was not shown in any notification and cannot be restored later.")
+
+
+def secret_withheld(rec: dict) -> str:
+    return ("Content withheld: this change was classified as secret-bearing "
+            f"({rec.get('secret_reason') or 'policy'}). History keeps only its digests.")
 
 
 def _note(rec: dict) -> str:
     if not rec.get("note"):
         return ""
-    return ("<h2>Agent's note (untrusted, written by the agent)</h2>"
+    return (f"<h2>{NOTE_TITLE}</h2>"
             f"<div class=\"note\">{escape(rec['note'])}</div>")
 
 
@@ -212,9 +256,7 @@ def proposal(rec: dict, old: Optional[bytes], new: Optional[bytes], csrf: str,
              nonce: str) -> bytes:
     parts = [f"<h1>{escape(rec['effect'])}</h1>", _meta(rec)]
     if rec.get("secret"):
-        parts.append("<p class=\"warn\">Secret-bearing change: "
-                     f"{escape(rec.get('secret_reason') or '')}. It will not be kept in history, "
-                     "was not shown in any notification and cannot be restored later.</p>")
+        parts.append(f"<p class=\"warn\">{escape(secret_pending(rec))}</p>")
     parts.append(_note(rec))
     parts.append("<h2>Change</h2>")
     parts.append(_diff(old, new, rec["target_id"]))
@@ -255,9 +297,7 @@ def record(rec: dict, old: Optional[bytes], new: Optional[bytes], restore: dict,
            nonce: str) -> bytes:
     parts = [f"<h1>{escape(rec['effect'])}</h1>", _meta(rec), _note(rec)]
     if rec.get("secret"):
-        parts.append("<p class=\"warn\">Content withheld: this change was classified as "
-                     f"secret-bearing ({escape(rec.get('secret_reason') or 'policy')}). History "
-                     "keeps only its digests.</p>")
+        parts.append(f"<p class=\"warn\">{escape(secret_withheld(rec))}</p>")
     elif old is not None or new is not None:
         parts.append("<h2>Change</h2>" + _diff(old, new, rec["target_id"]))
     if restore["available"]:

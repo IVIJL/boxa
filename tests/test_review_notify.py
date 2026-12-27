@@ -418,7 +418,7 @@ class BackendMissing(unittest.TestCase):
         self.addCleanup(f.cleanup)
 
         class Dead(rs.Recorder):
-            def notify(self, title, body, url, proposal_id):
+            def notify(self, title, body, url, proposal_id, hint=""):
                 super().notify(title, body, url, proposal_id)
                 return False
 

@@ -93,7 +93,10 @@ MCP:
   boxa mcp <cmd> [args]          Manage MCP servers for boxa Containers
 
 Review (proposed, ADR 0040):
-  boxa review <cmd> [args]       Review changes proposed by Containers
+  boxa review <cmd> [args]       Review changes proposed by Containers, in a
+                                   browser (open) or in the terminal alone
+                                   (list, show, approve, reject, history,
+                                   restore)
 
 DNS:
   boxa dns-install [--local|--external]

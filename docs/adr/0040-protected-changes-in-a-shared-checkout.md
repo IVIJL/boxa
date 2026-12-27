@@ -122,9 +122,12 @@ and `CLAUDE.md` edits remain possible with notice. Preserve existing
 per-path hook source consent and explicit MCP selection.
 
 Notify on Windows and Linux. A click opens a local diff in an independently
-authorized host browser. The agent browser, a T3 session and loopback
-access confer no approval rights. Bind each decision to its target, scope,
-base and proposed content. Invalidate stale decisions. Allow recovery from
+authorized host browser. A decision is authorized by a review session in
+that browser, or by a typed `yes` on a terminal of the same host user
+(amended 2026-12-27, see the owner decisions of 2026-12-25 and 2026-12-26). The agent
+browser, a T3 session and loopback access confer no approval rights. A
+Container has no access to the review state and cannot decide. Bind each
+decision to its target, scope, base and proposed content. Invalidate stale decisions. Allow recovery from
 30 days of secret-free decision history.
 
 ## Consequences and limits
@@ -197,6 +200,19 @@ Owner decisions, 2026-12-22:
   not a boundary against an agent that runs on the host. Without a terminal
   the command waits, and the user decides in the browser or with `boxa review`
   in a terminal; both are complete ways (issue 18).
+
+Owner decisions, 2026-12-25 and 2026-12-26, amended here with issue 19:
+
+- Everything the browser does also works in a terminal alone, for people
+  without a browser, for example on a VPS: read, approve, reject, history and
+  restore. Both ways use the same checks.
+- In a terminal the authorization is a `yes` typed on the controlling terminal
+  after the whole diff. Input from a pipe does not count, and no option or
+  environment variable answers.
+- **The limit.** An agent that runs on the host as that user can open a
+  terminal and type the answer, as it can change the protected files directly.
+  That is outside the Container boundary. A password or a PIN would not
+  reliably stop it, so there is none.
 
 Recommended, not decided:
 

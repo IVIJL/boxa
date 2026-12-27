@@ -11,7 +11,7 @@ Click behavior:
 
 * **WSL2** — the toast's protocol launch opens the credential-free diff URL
   in the Windows default browser. It shows the diff when that browser holds
-  a live review session; otherwise it says to run ``boxa review open``. The
+  a live review session; otherwise it names the commands that lead on. The
   notifications of a waiting Git command (issue 18) and of a dangerous rebase
   state (issue 20) carry a single-use launch link instead, so their click
   always opens the page.
@@ -19,7 +19,7 @@ Click behavior:
   which authorizes a fresh session and opens the page. When it cannot, a
   second notification says why.
 * **macOS** — ``terminal-notifier -open`` behaves like WSL2; ``osascript``
-  cannot be clicked, the body names ``boxa review open``.
+  cannot be clicked, the body names the terminal command.
 
 ``danger`` adds a warning icon (WSL2 toast, ``notify-send -u critical``).
 :meth:`Platform.warn` is such a notification without a click, for when no
@@ -35,9 +35,9 @@ has to be removed: a click asks for the server that runs then.
 
 **What Windows shows.** A popup has the title and four lines of the body, the
 notification centre less, and nothing can be expanded (issue
-host-test-findings 07). So a DANGER notification and that of a waiting Git
-command start the body with the terminal command, on a line of its own, and
-names are cut (:func:`cut`). ``tests/test_review_danger.py`` holds the limit.
+host-test-findings 07). So every notification of the review starts the body
+with the terminal command, on a line of its own, and names are cut
+(:func:`cut`). ``tests/test_review_danger.py`` holds the limit.
 
 Values reach PowerShell through environment variables, never through string
 interpolation. Not verified in this repository: see
