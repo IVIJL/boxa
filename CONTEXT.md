@@ -17,6 +17,14 @@ an agent to that Project Container. **HOST WSL** labels a native provider
 that runs under the host user. ADR 0039 defines their permissions and the
 trust boundary for host Git.
 
+In [proposed ADR 0042](docs/adr/0042-t3-boxa-collaboration.md), a
+**Delegated child** is a T3 thread created for a parent assignment.
+An **Attached thread** is an existing conversation the owner explicitly
+selects for cooperation. A **Collaboration link** records the relationship
+without changing T3 parentage or granting permission. A **Boxa grant**
+is the owner's scoped permission for a Boxa source to request work in
+selected Boxa Projects. T3 still has to authorize the operation.
+
 ### Protected changes (proposed in ADR 0040)
 
 **Shared checkout**:
