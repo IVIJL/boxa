@@ -22,7 +22,7 @@ async function trial(args) {
     refreshed.push(params.instanceId);
   };
   const request=JSON.stringify({environment:"env",project:"one",model:"test",instance,pair,...args});
-  const mocks={"./probe.cjs":{cli:()=>"{}",connect:async()=>({rpc,ws:{close(){}}})},
+  const mocks={"./probe.cjs":{cli:()=>"{}",check(){},connect:async()=>({rpc,ws:{close(){}}})},
     "node:fs":{readFileSync:()=>request}};
   const context={process:{env:{HOME:"/example"}},require:x=>mocks[x]??require(x),
     fetch:async()=>({json:async()=>({environmentId:"env"})}),AbortSignal,

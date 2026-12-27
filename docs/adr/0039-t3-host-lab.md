@@ -19,9 +19,12 @@ Use a private, version-pinned client with a checked import map. Verify the
 upstream HTML and ChatView digests and each replacement point. Abort the
 installation on a mismatch. Review the upstream send path on every upgrade.
 
-In T3 0.1.16, omit T3's reserved `t3-code` and `t3-code-direct` MCP
+In T3 0.1.18, omit T3's reserved `t3-code` and `t3-code-direct` MCP
 registrations before starting a Boxa provider or passing it thread settings.
-The endpoint is on host loopback. Leave HOST WSL, other MCP servers and
+The endpoint is on host loopback. T3 relays the owner's signed-in HTTP
+servers and, since 0.1.18, command servers through the same endpoint with
+the thread's bearer, under the names the owner chose. Omit every server
+that points there. Leave HOST WSL, other MCP servers and
 the Container profile from ADR 0028 alone. Do not bridge the host API into
 the Container. Recheck Codex thread configuration and Claude SDK startup
 and server updates on each upgrade. This addresses an unavailable service.

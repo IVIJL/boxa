@@ -1,21 +1,41 @@
 """Keep T3's host-only MCP registrations out of Boxa provider launches.
 
-Pinned to T3 0.1.16. Both names are reserved by T3. The Container's own
+Pinned to T3 0.1.18. Both names are reserved by T3. The Container's own
 launch wrappers add its MCP profile later (ADR 0028).
+
+T3 also relays servers from its own settings under the names their owner
+chose: HTTP servers it signs in to and, since 0.1.18, command servers. Such
+an entry points at the same host endpoint and carries the thread's T3 bearer,
+so it goes too. Command servers set to start with every session stay.
 """
 import json
 import os
 import select
+from urllib.parse import urlsplit
 
 RESERVED = ("t3-code", "t3-code-direct")
+PORT = 39830
+CLAUDE_SERVERS = {"mcp_set_servers": "servers", "initialize": "mcpServers"}
+
+
+def host_endpoint(server):
+    url = server.get("url") if isinstance(server, dict) else None
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        return parts.hostname in ("127.0.0.1", "localhost", "::1") and parts.port == PORT
+    except ValueError:
+        return False
 
 
 def strip_servers(servers, prefix=""):
     if not isinstance(servers, dict):
         return False
     before = len(servers)
-    for name in RESERVED:
-        servers.pop(prefix + name, None)
+    for name in [n for n, server in servers.items() if n.startswith(prefix)
+                 and (n.removeprefix(prefix) in RESERVED or host_endpoint(server))]:
+        del servers[name]
     return len(servers) != before
 
 
@@ -37,7 +57,7 @@ def claude_args(args):
         else:
             result.append(arg)
             continue
-        if raw.lstrip().startswith("{") and "t3-code" in raw:
+        if raw.lstrip().startswith("{"):
             config = json.loads(raw)
             if strip_servers(config.get("mcpServers")):
                 if config == {"mcpServers": {}}:
@@ -52,7 +72,7 @@ def claude_args(args):
 
 def filter_frame(kind, line):
     """Only T3 -> agent configuration, never tool results, prompts or output."""
-    if b"t3-code" not in line:
+    if b"t3-code" not in line and str(PORT).encode() not in line:
         return line
     msg = json.loads(line)
     if not isinstance(msg, dict):
@@ -63,8 +83,8 @@ def filter_frame(kind, line):
             return json.dumps(msg, separators=(",", ":")).encode() + b"\n"
     if kind == "claude" and msg.get("type") == "control_request":
         request = msg.get("request")
-        if (isinstance(request, dict) and request.get("subtype") == "mcp_set_servers"
-                and strip_servers(request.get("servers"))):
+        if (isinstance(request, dict) and request.get("subtype") in CLAUDE_SERVERS
+                and strip_servers(request.get(CLAUDE_SERVERS[request["subtype"]]))):
             return json.dumps(msg, separators=(",", ":")).encode() + b"\n"
     return line
 

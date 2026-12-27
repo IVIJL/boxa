@@ -74,7 +74,7 @@ def install(folder):
 
 
 def reveal_target(payload):
-    # T3 0.1.16 externalLauncher.ts, buildFileManagerRevealPowerShellSource.
+    # T3 0.1.18 externalLauncher.ts, buildFileManagerRevealPowerShellSource.
     # Only read the literal path. Never run the encoded command, even when it matches.
     if len(payload) > 32768:
         raise ValueError

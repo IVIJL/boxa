@@ -1,5 +1,5 @@
 "use strict";
-// T3 v0.1.16 scans globally enabled provider homes, deduplicating by home.
+// T3 v0.1.18 scans globally enabled provider homes, deduplicating by home.
 // Each Lab project shares these homes. Its own pair must be the only scan
 // sources, and the other projects must keep their effective settings.
 const drivers = ["codex","claudeAgent"];

@@ -2,9 +2,18 @@
 // Shared loopback RPC transport. No test turns, thread operations or uploads.
 const {execFileSync}=require("node:child_process");
 const {randomUUID}=require("node:crypto");
+const {readFileSync}=require("node:fs");
+const path=require("node:path");
 const origin="http://127.0.0.1:39830";
 const home=process.env.HOME, lab=home+"/.local/state/boxa/t3-host-lab";
-const binary=(process.env.XDG_CACHE_HOME||home+"/.cache")+"/boxa/t3/0.1.16/t3";
+// The one pin lives in t3.py. Another CLI would migrate or misread the live database.
+const version=/^VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/m.exec(readFileSync(path.join(__dirname,"../t3.py"),"utf8"))[1];
+const binary=(process.env.XDG_CACHE_HOME||home+"/.cache")+"/boxa/t3/"+version+"/t3";
+// Call before cli(). After an update the previous server can still be running.
+function check(descriptor,environment) {
+  if(descriptor.environmentId!==environment)throw Error("unexpected environment");
+  if(descriptor.serverVersion!==version)throw Error("Restart Lab to finish the T3 update");
+}
 function cli(args) {
   return execFileSync(binary,[...args,"--base-dir",lab+"/data"],{cwd:lab,encoding:"utf8",timeout:18000,stdio:["ignore","pipe","ignore"]});
 }
@@ -42,4 +51,4 @@ function connect(session){
     return {ws,rpc,events}
   })();
 }
-module.exports={connect,cli};
+module.exports={connect,cli,check};

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Serve the verified release archives without a network.
+for a; do last=$a; case "$p" in -o) out=$a;; esac; p=$a; done
+v=$(basename "$last"); v=${v#t3-}; v=${v%-linux-x64.tar.gz}
+echo "$last" >> /home/tester/fake/curl.log
+exec cp "/w/dl/t3-$v.tar.gz" "$out"

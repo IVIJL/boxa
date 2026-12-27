@@ -1,4 +1,4 @@
-"""The one WSL PowerShell invocation used by T3 0.1.16, never a general shell."""
+"""The one WSL PowerShell invocation used by T3 0.1.18, never a general shell."""
 import os
 import sys
 

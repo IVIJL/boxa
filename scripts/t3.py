@@ -23,8 +23,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.16"
-SHA256 = "f1ba7ef3a640126cfdffd328e2ddbc3d634aa251189889f10b2242a481d413ca"
+VERSION = "0.1.18"
+SHA256 = "f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2"
 RELEASES = "https://github.com/pingdotgg/t3code/releases/download"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "boxa/t3"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "boxa/t3"
@@ -223,7 +223,11 @@ def ensure_server(cid, name, path):
         if result.returncode:
             return None
         desc = json.loads(result.stdout)
-        if desc.get("serverVersion") != active_release()[0] or not desc.get("environmentId"):
+        version = desc.get("serverVersion")
+        if version != active_release()[0] and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(version)):
+            raise RuntimeError(f"This Container still runs T3 {version}. Finish your work, run 'boxa stop' "
+                               "in the project (without --clean), then open it again.")
+        if version != active_release()[0] or not desc.get("environmentId"):
             raise RuntimeError("Unexpected T3 endpoint or version. Check the container's port.")
         if output(*run, "cat", f"{HOME}/userdata/environment-id") != desc["environmentId"]:
             raise RuntimeError("The listener does not match this Project's T3 identity.")
@@ -264,16 +268,22 @@ def serve(fd, cid):
         sp.run(["docker", "wait", cid], stdout=sp.DEVNULL)
 
 
-def matches(port, environment):
+def descriptor(port):
+    """The public identity of a loopback T3 server, or nothing usable."""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         connection.request("GET", DESCRIPTOR)
         response = connection.getresponse()
-        return response.status == 200 and json.loads(response.read(65536)).get("environmentId") == environment
-    except (OSError, ValueError, http.client.HTTPException, AttributeError):
-        return False
+        data = json.loads(response.read(65536)) if response.status == 200 else None
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
     finally:
         connection.close()
+
+
+def matches(port, environment):
+    return descriptor(port).get("environmentId") == environment
 
 
 def bridge(name, cid, environment):

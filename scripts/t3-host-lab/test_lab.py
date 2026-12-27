@@ -60,6 +60,7 @@ class Lab(unittest.TestCase):
                 patch.object(t3, "is_wsl", return_value=True), patch.object(launch, "setup"), \
                 patch("wsl_open.discover", return_value={}), \
                 patch.object(launch, "ready", side_effect=[False, True, True]), \
+                patch.object(t3, "descriptor", return_value={"serverVersion":t3.VERSION}), \
                 patch.object(launch.socket, "socket"), patch.object(launch.sp, "Popen") as popen:
             popen.return_value.pid = 42
             launch.start("test-t3")
@@ -77,9 +78,41 @@ class Lab(unittest.TestCase):
             self.assertEqual(result.returncode, 64)
             self.assertEqual(result.stdout, b"")
 
+    def test_previous_server_is_never_joined_by_the_new_release(self):
+        with patch.object(launch, "ready", return_value=True), patch.object(launch, "setup") as setup, \
+                patch.object(t3, "descriptor", return_value={"serverVersion":"0.1.16"}), \
+                patch.object(launch.sp, "Popen") as popen, \
+                self.assertRaisesRegex(RuntimeError, "--stop-lab"):
+            launch.start("test-t3")
+        setup.assert_not_called()
+        popen.assert_not_called()
+
+    def test_data_is_copied_once_before_another_release_opens_it(self):
+        data = self.home/"data"
+        (data/"userdata/attachments").mkdir(parents=True)
+        with patch.object(launch, "LAB", self.home), patch.object(launch, "DATA", data), \
+                contextlib.redirect_stderr(io.StringIO()):
+            launch.back_up_data()  # A fresh Lab has nothing to lose.
+            self.assertEqual(list(self.home.glob("data-before-*")), [])
+            (data/"userdata/statev2.sqlite").write_bytes(b"old")
+            (data/"userdata/statev2.sqlite-wal").write_bytes(b"uncommitted")
+            (data/"userdata/attachments/one").write_bytes(b"image")
+            launch.back_up_data()
+            copy, = self.home.glob("data-before-" + t3.VERSION + "-*")
+            self.assertEqual((copy/"userdata/statev2.sqlite").read_bytes(), b"old")
+            self.assertEqual((copy/"userdata/statev2.sqlite-wal").read_bytes(), b"uncommitted")
+            self.assertEqual((copy/"userdata/attachments/one").read_bytes(), b"image")
+            (data/"boxa-t3-version").write_text(t3.VERSION)
+            launch.back_up_data()
+            self.assertEqual(len(list(self.home.glob("data-before-*"))), 1)
+            with patch.object(launch.sp, "run", side_effect=OSError("no space")):
+                (data/"boxa-t3-version").write_text("0.1.16")
+                with self.assertRaises(OSError):
+                    launch.back_up_data()
+
     def test_sleep_command_pinned_to_t3_wsl(self):
         import wsl_keep_awake as hold
-        self.assertEqual(t3.VERSION, "0.1.16", "Review the WSL inhibitor invocation on T3 upgrade")
+        self.assertEqual(t3.VERSION, "0.1.18", "Review the WSL inhibitor invocation on T3 upgrade")
         args = ["-NoProfile", "-NonInteractive", "-Command", hold.T3_COMMAND]
         with patch.object(hold.os, "execve") as run, patch.object(hold.os, "chdir"), \
                 patch.dict(os.environ, {"WSLENV":"CUSTOM", "WSL_INTEROP":"/run/WSL/test"}):

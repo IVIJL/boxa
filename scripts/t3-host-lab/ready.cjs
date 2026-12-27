@@ -1,6 +1,6 @@
 "use strict";
 // This process cannot dispatch turns or write T3 settings.
-const {cli,connect} = require("./probe.cjs");
+const {cli,connect,check} = require("./probe.cjs");
 const {readFileSync} = require("node:fs");
 const path = require("node:path");
 const {setTimeout: wait} = require("node:timers/promises");
@@ -9,7 +9,8 @@ async function ready() {
   const {environment,project,instance,pair,started,model,catalog} = JSON.parse(readFileSync(0,"utf8"));
   const info = await fetch("http://127.0.0.1:39830/.well-known/t3/environment",
     {signal:AbortSignal.timeout(3000),redirect:"error"});
-  if ((await info.json()).environmentId !== environment || (!catalog && !pair.includes(instance))) throw Error();
+  check(await info.json(),environment);
+  if (!catalog && !pair.includes(instance)) throw Error();
   const session = JSON.parse(cli(["auth","session","issue","--scope","orchestration:read",
     "--label","Boxa wake","--ttl","90s","--json"]));
   let c;

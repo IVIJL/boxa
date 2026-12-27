@@ -26,7 +26,7 @@ ORIGIN = f"http://127.0.0.1:{PORT}"
 KEY = LAB / "picker.key"
 SESSION = LAB / "picker.session"
 T3_PORT = 39830
-# The same full local grant produced by this Lab's launcher on T3 0.1.16.
+# The same full local grant produced by this Lab's launcher on T3 0.1.18.
 # Limited grants, bearer sessions and unauthenticated localhost never qualify.
 OWNER = frozenset({
     "orchestration:read", "orchestration:operate", "settings:write", "providers:manage",

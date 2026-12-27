@@ -61,9 +61,10 @@ const defaults={boxaRuntimeMode:"full-access",showBranch:true,showUsageLimits:tr
 const script=read("wake.js").replace("/*LAB_DEFAULTS*/{}",JSON.stringify(defaults));
 vm.runInNewContext(script,host);
 const gate=read("web_hooks.py").split('GATE = r"""')[1].split('"""')[0];
-const send=vm.runInNewContext('(async input=>{'+
- 'const {Et,ft,n,r,f,c,nt,$e,pn,ln,K,A,Oe,Bt,C,boxaAuto}=input,rt={current:0},cn=()=>true;'+
- gate+'return "dispatched";})',host);
+// The fixture keeps its own names. Only this map follows the pinned client.
+const sender='(async input=>{const {Et:Lt,ft:xt,n:m,r:E,f:G,c:h,nt:k,$e:dt,pn:An,ln:K,K:ot,A:d,Oe:I,Bt:Zt,C:Ae,boxaAuto}=input;'+
+ gate+'return "dispatched";})';
+const send=vm.runInNewContext(sender,host);
 function state(instanceId=codex){
  const selection={instanceId,model:"test"};
  const input={Et:selection,C:"approval-required",ft:null,n:env,r:"thread",f:{id:project},c:{projectId:project},nt:{current:false},
@@ -230,9 +231,7 @@ async function test(){
  vm.runInNewContext(read("wake.js").replace("/*LAB_DEFAULTS*/{}",JSON.stringify(
    {...defaults,hostComposerMode:"auto"})),enabled);
  const local=enabled.boxaLab;
- const submit=vm.runInNewContext('(async input=>{'+
-   'const {Et,ft,n,r,f,c,nt,$e,pn,ln,K,A,Oe,Bt,C,boxaAuto}=input,rt={current:0},cn=()=>true;'+
-   gate+'return "dispatched";})',enabled);
+ const submit=vm.runInNewContext(sender,enabled);
  const pending=mountedComposer(local);
  assert.equal(pending("codex-host").current,"approval-required");
  let unlisten;

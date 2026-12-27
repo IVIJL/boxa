@@ -5,70 +5,86 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHAT = "assets/ChatView-CJEK4jYa.js"
-TERMINAL_MODULE = "assets/collapsible-W_gtMjcM.js"
-TERMINAL_SHA = "32ad8f899ad580816c51f36170f56b9e15e42688851e10cb34fa83eb0c115526"
-CHAT_SHA = "b1c8a85b0adf424f0bd97b51c267435889fa8730a349e4e29760538581856e77"
-HEAD = b'<script type="module" crossorigin src="/assets/index-BbFFFHUq.js"></script>'
-PROVIDERS = "Vs=q4((zs===void 0?void 0:G.get(zs))??qF,Bs)"
-BANNER = "Md=B6(_c,jd)?_c:null"
-NOTICE = "p=(0,$.jsx)(L6,{environmentId:e.environmentId,status:n,onDismiss:f,onOpenProviderSetup:i})"
-SEND = "nt.current=!0;let mn=rt.current+=1,hn=cn();"
+CHAT = "assets/ChatView-C7QGXF8Z.js"
+TERMINAL_MODULE = "assets/PierreEntryIcon-DWjsIoyw.js"
+TERMINAL_SHA = "7280dd558f3f53bfb7db113e6c8d9a465fa72607ea9eb56f34453215206a4032"
+CHAT_SHA = "18134442ae2fe7a85bb198f8ea551ef8c585855c4947f87388fe001a596a278a"
+HEAD = b'<script type="module" crossorigin src="/assets/index-DUCFexyl.js"></script>'
+PROVIDERS = "ls=Se((ss===void 0?void 0:ne.get(ss))??J$,cs)"
+BANNER = "fd=S5(ec,dd)?ec:null"
+NOTICE = "p=(0,$.jsx)(y5,{environmentId:e.environmentId,status:n,onDismiss:f,onOpenProviderSetup:i})"
+SEND = "k.current=!0;let jn=q.current,Mn=++jn;q.current=jn;let Pn=Mn,Fn=En();"
 # Delay computing the displayed and dispatched mode until T3 has resolved
 # the effective instance (including a locked provider or a model switch).
-MODE = "ra=Ot??(qr?Xr?.runtimeMode:void 0)??na,"
-SELECTED = "gc=pc?.instanceId??null,_c=pc?.snapshot??null,"
+MODE = "Fi=Ft??(qr?Xr?.runtimeMode:void 0)??Pi,"
+SELECTED = "Qs=Ys?.instanceId??null,ec=Ys?.snapshot??null,"
 
 # Only decorate the usage snapshot passed to ThreadDetailsContext. Retain
 # the native compaction tick and the provider's actual window in the tooltip.
-# El is the selected context snapshot and qe its live provider metrics.
-CONTEXT = 'contextWindow:El},taskList:I0'
-CACHE_ROW = 'j=t[38];let M;return t[39]!==_||t[40]!==j'
-TONE = 'i===null?null:i>=90?`error`:i>=80?`warning`:null'
-TOOLTIP = '{used:i}),T;t[4]===w?'
-BAR = 'i===`warning`?`bg-warning`:g?`bg-muted-foreground`'
-VALUE = 'i===`warning`?`text-warning-foreground`:r===null?`text-muted-foreground`'
+# il is the selected context snapshot and tt its live provider metrics. The
+# compiled panel is memoized by il alone, so the decorated snapshot replaces
+# it in that check too. Otherwise a changed cache lifetime would stay hidden.
+USAGE = "il=Y1(rt,tt,et),"
+CONTEXT = "contextWindow:il},taskList:D0"
+CACHE_ROW = "M=t[39];let N;return t[40]!==v||t[41]!==M"
+TONE = "i===null?null:i>=90?`error`:i>=80?`warning`:null"
+TOOLTIP = "{used:i}),E;t[4]===T?"
+BAR = "i===`warning`?`bg-warning`:_?`bg-muted-foreground`"
+VALUE = "i===`warning`?`text-warning-foreground`:r===null?`text-muted-foreground`"
 
-# Pinned ChatView right beside its native editor shortcut. ad is the background
-# flag, x is terminal:operate and S the client draft ID. The drawer launch
-# occurs only after T3 has checked permissions and found no reusable shell.
-TERMINAL_VIEW = "y2({enabled:md&&!ad,environmentId:ud,keybindings:id,availableEditors:dd,openInCwd:Bs});"
-TERMINAL_NEW = "N.launchTerminal({place:e=>O(c,e,{open:!0})})?.result,km(c)"
+# Pinned ChatView right beside its native editor shortcut. Hu is the background
+# flag, m embedded, b terminal:operate and x the client draft ID. The drawer
+# launch occurs only after T3 has checked permissions and found no reusable
+# shell. nT receives the thread ref as e.
+TERMINAL_VIEW = "Qd({enabled:Xu&&!Hu,environmentId:Ku,keybindings:Vu,availableEditors:qu,openInCwd:cs});"
+TERMINAL_NEW = "s.launchTerminal({place:t=>o(e,t,{open:!0})})?.result,y2(e)"
+# Qw builds the script runner outside the component. e() checks permissions,
+# n is the Project, t the thread ID, f the thread ref, _ reports a thread error,
+# b is the script and k.value the acknowledged terminal D.
+SCRIPT = "return async(b,x)=>{if(!e()||!t||!n||!r)return;x?.rememberAsLastInvoked"
+SCRIPT_WRITE = "let A=await m.writeToTerminal(D,"
 
-# T3 v0.1.16 useComposerSend. nt is its own send-in-flight ref. Et is the
-# chosen model, f the resolved Project, c the thread (also for drafts), n
-# the environment, r the scoped thread key. pn checks for edits/uploads
-# and $e verifies the route.
+# T3 v0.1.18 useComposerSend. The React compiler moved onSend to KT, whose
+# arguments are positional and whose result zT caches. boxaAuto is therefore
+# both a new last argument and a new cache key, in the one added slot.
+SEND_CACHE = "function zT(e){let t=(0,Q.c)(155),"
+SEND_ARGS = "ke,Ae,je,Me,Ne,Pe,Fe,Ie,Le,Re,ze,Be,He,Ue,We,Ke,qe,Je,Ye,Xe,Ze,Qe,et){return async(tt,nt,rt,at,ot)=>{"
+SEND_KEY = "t[114]!==tt?(nt=KT(k,P,"
+SEND_CALL = "Me,Ze,he,Le,be),t[27]=we,"
+
+# In KT k is its own send-in-flight ref. Lt is the chosen model, G the resolved
+# Project, h the thread (also for drafts), m the environment, E the scoped
+# thread key, Ae the mode and xt the models of a multiple send. ot is a
+# detached send. An checks for edits/uploads and dt verifies the route.
 # The gate runs before clearing a draft, declining approvals or dispatch.
 GATE = r"""
-nt.current=!0;
+k.current=!0;
 if(!globalThis.boxaLab || globalThis.boxaLab.unsafeMode(
-    Et.instanceId,C,ft,boxaAuto,r,n,f?.id,c?.projectId)){
-  nt.current=!1;
-  Oe(Bt,ft!==null ? "Pro více agentů vyber Supervised." :
+    Lt.instanceId,Ae,xt,boxaAuto,E,m,G?.id,h?.projectId)){
+  k.current=!1;
+  I(Zt,xt!==null ? "Pro více agentů vyber Supervised." :
     "Zkontroluj oprávnění. Pro HOST vyber Supervised nebo znovu ručně zvol Auto.");
   return;
 }
-const boxaDefaultHost=C==="auto" && boxaAuto?.automatic && /^(codex|claudeAgent)-host$/.test(Et.instanceId);
-if(ft===null && (boxaDefaultHost || /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Et.instanceId))){
+const boxaDefaultHost=Ae==="auto" && boxaAuto?.automatic && /^(codex|claudeAgent)-host$/.test(Lt.instanceId);
+if(xt===null && (boxaDefaultHost || /^(codex|claudeAgent)-p[a-f0-9]{20}$/.test(Lt.instanceId))){
   try {
-    if(!$e()) throw Error("Vlákno se změnilo. Zpráva nebyla odeslána.");
-    if(boxaDefaultHost) await globalThis.boxaLab.checkHostDefault(n,f.id);
-    else await globalThis.boxaLab.beforeSend(n,f.id,c.projectId,Et.instanceId,Et.model);
-    const selection=A.current?.getSendContext()?.selectedModelSelection;
-    if(!$e() || pn() || !ln(n,"orchestration:operate") ||
-       (boxaDefaultHost && globalThis.boxaLab.unsafeMode(Et.instanceId,C,ft,boxaAuto,r,n,f?.id,c?.projectId)) ||
-       (!K && (selection?.instanceId!==Et.instanceId || selection?.model!==Et.model))){
+    if(!dt()) throw Error("Vlákno se změnilo. Zpráva nebyla odeslána.");
+    if(boxaDefaultHost) await globalThis.boxaLab.checkHostDefault(m,G.id);
+    else await globalThis.boxaLab.beforeSend(m,G.id,h.projectId,Lt.instanceId,Lt.model);
+    const selection=d.current?.getSendContext()?.selectedModelSelection;
+    if(!dt() || An() || !K(m,"orchestration:operate") ||
+       (boxaDefaultHost && globalThis.boxaLab.unsafeMode(Lt.instanceId,Ae,xt,boxaAuto,E,m,G?.id,h?.projectId)) ||
+       (!ot && (selection?.instanceId!==Lt.instanceId || selection?.model!==Lt.model))){
       throw Error("Vlákno, agent nebo zpráva se změnily. Zkontroluj zprávu a odešli ji znovu.");
     }
   } catch(boxaError) {
-    nt.current=!1;
-    Oe(Bt,boxaError?.message || "Boxa není připravena. Zpráva nebyla odeslána.");
+    k.current=!1;
+    I(Zt,boxaError?.message || "Boxa není připravena. Zpráva nebyla odeslána.");
     return;
   }
 }
-let mn=rt.current+=1,hn=cn();
-"""
+""" + SEND[len("k.current=!0;"):]
 
 
 def asset(stem, data):
@@ -84,69 +100,74 @@ def build(client, html, preferences=None):
     text = data.decode()
     if (text.count(MODE) != 1 or text.count(SELECTED) != 1
             or text.index(MODE) >= text.index(SELECTED)
-            or re.search(r"\bra\b",text.split(MODE)[1].split(SELECTED)[0])):
+            or re.search(r"\bFi\b",text.split(MODE)[1].split(SELECTED)[0])):
         raise RuntimeError("Review the T3 permission selection order.")
     patches = {
-        CONTEXT: 'contextWindow:globalThis.boxaLab?.displayContext(gc,El,qe)??El},taskList:I0',
-        CACHE_ROW: 'j=t[38];if(n.boxaCache&&globalThis.boxaLab?.CacheStatus)'
-                   'j=(0,$.jsxs)($.Fragment,{children:[j,(0,$.jsx)(globalThis.boxaLab.CacheStatus,'
-                   '{React:Z,jsx:$.jsx,cache:n.boxaCache})]});let M;return t[39]!==_||t[40]!==j',
-        'let x=' + TONE + ',S=r===null?g:': 'let x=n.boxaTone??(' + TONE + '),S=r===null?g:',
-        TOOLTIP: '{used:i}),T;if(n.boxaTone&&n.boxaWindow!==r)w+=" · stupnice Boxy"'
-                 '+(n.boxaWindow?" · okno modelu "+Lw(n.boxaWindow,h):"");t[4]===w?',
+        USAGE: USAGE + "boxaUsage=Z.useMemo(()=>globalThis.boxaLab?.displayContext(Qs,il,tt)??il,[Qs,il,tt]),",
+        "n[808]!==il||": "n[808]!==boxaUsage||",
+        "n[808]=il,": "n[808]=boxaUsage,",
+        CONTEXT: "contextWindow:boxaUsage},taskList:D0",
+        CACHE_ROW: 'M=t[39];if(n.boxaCache&&globalThis.boxaLab?.CacheStatus)'
+                   'M=(0,$.jsxs)($.Fragment,{children:[M,(0,$.jsx)(globalThis.boxaLab.CacheStatus,'
+                   '{React:Z,jsx:$.jsx,cache:n.boxaCache})]});let N;return t[40]!==v||t[41]!==M',
+        'let S=' + TONE + ',C=r===null?g:': 'let S=n.boxaTone??(' + TONE + '),C=r===null?g:',
+        TOOLTIP: '{used:i}),E;if(n.boxaTone&&n.boxaWindow!==r)T+=" · stupnice Boxy"'
+                 '+(n.boxaWindow?" · okno modelu "+GP(n.boxaWindow,h):"");t[4]===T?',
         BAR: 'i===`boxaGreen`?`bg-emerald-500`:' + BAR,
         VALUE: 'i===`boxaGreen`?`text-success-foreground`:' + VALUE,
         MODE: "",
-        # Keep the HOST choice in page memory. E is the environment-scoped
-        # thread key. Both the header and the composer use the n1 callback.
+        # Keep the HOST choice in page memory. T is the environment-scoped
+        # thread key. Both the header and the composer use the D_ callback.
         SELECTED: SELECTED + "boxaChoice=globalThis.boxaLab?.useHostChoice("
-                  "Z,zs,Io?.id,E,gc,Or,_c?.supportedRuntimeModes),"
-                  "ra=globalThis.boxaLab?.mode(zs,Io?.id,gc,Or,Ot,"
-                  "qr?Xr?.runtimeMode:void 0,na,boxaChoice?.auto)??'approval-required',",
-        "handleRuntimeModeChangeStable:n1,": "handleRuntimeModeChangeStable:boxaNativeMode,",
-        "scheduleComposerFocus:Of}),s1=i1,":
-            # As in K8, cancel a held send and refocus on a permission change.
+                  "Z,ss,ro?.id,T,Qs,xr,ec?.supportedRuntimeModes),"
+                  "Fi=globalThis.boxaLab?.mode(ss,ro?.id,Qs,xr,Ft,"
+                  "qr?Xr?.runtimeMode:void 0,Pi,boxaChoice?.auto)??'approval-required',",
+        "handleRuntimeModeChangeStable:D_,": "handleRuntimeModeChangeStable:boxaNativeMode,",
+        "scheduleComposerFocus:ef}),P_=A_,":
+            # As in Q9, cancel a held send and refocus on a permission change.
             # Do not persist the host choice through T3's shared draft setter.
-            "scheduleComposerFocus:Of}),n1=Z.useCallback(next=>{"
+            "scheduleComposerFocus:ef}),D_=Z.useCallback(next=>{"
             "if(!boxaChoice?.choose)return boxaNativeMode(next);"
-            "if(next!==ra){tv(qg);boxaChoice.choose(next);Of()}"
-            "},[boxaChoice?.choose,boxaNativeMode,ra,qg,Of]),s1=i1,",
+            "if(next!==Fi){hl(sg);boxaChoice.choose(next);ef()}"
+            "},[boxaChoice?.choose,boxaNativeMode,Fi,sg,ef]),P_=A_,",
         # Bind the send check to the current HOST choice or local default.
         # This prop stays inside useComposerSend and never goes over the wire.
-        "phase:Sc,runtimeMode:ra,sendEnvMode:sh":
-            "phase:Sc,runtimeMode:ra,boxaAuto:boxaChoice?.auto,sendEnvMode:sh",
-        "phase:S,runtimeMode:C,sendEnvMode:w":
-            "phase:S,runtimeMode:C,boxaAuto,sendEnvMode:w",
+        "phase:sc,runtimeMode:Fi,sendEnvMode:pm":
+            "phase:sc,runtimeMode:Fi,boxaAuto:boxaChoice?.auto,sendEnvMode:pm",
+        SEND_CACHE: SEND_CACHE.replace("155", "156"),
+        SEND_KEY: "t[114]!==tt||t[155]!==e.boxaAuto?(t[155]=e.boxaAuto,nt=KT(k,P,",
+        SEND_CALL: "Me,Ze,he,Le,be,e.boxaAuto),t[27]=we,",
+        SEND_ARGS: SEND_ARGS.replace(",et){", ",et,boxaAuto){"),
         # T3 normally offers the union of provider modes for multi-model sends.
-        "a_(Ur?.snapshot.supportedRuntimeModes,m,H)":
-            'm?.length?["approval-required"]:a_(Ur?.snapshot.supportedRuntimeModes,m,H)',
-        "a_(_c?.supportedRuntimeModes,Or,Vs)":
-            'Or?.length?["approval-required"]:a_(_c?.supportedRuntimeModes,Or,Vs)',
-        PROVIDERS: "Vs=globalThis.boxaLab?.useProviders(Z,zs,Io?.id," + PROVIDERS[3:] + ")??" + PROVIDERS[3:],
-        BANNER: "Md=_c?.boxaSleeping||B6(_c,jd)?_c:null",
+        "y3(pi?.snapshot.supportedRuntimeModes,h,U)":
+            'h?.length?["approval-required"]:y3(pi?.snapshot.supportedRuntimeModes,h,U)',
+        "y3(ec?.supportedRuntimeModes,xr,ls)":
+            'xr?.length?["approval-required"]:y3(ec?.supportedRuntimeModes,xr,ls)',
+        PROVIDERS: "ls=globalThis.boxaLab?.useProviders(Z,ss,ro?.id," + PROVIDERS[3:] + ")??" + PROVIDERS[3:],
+        BANNER: "fd=ec?.boxaSleeping||S5(ec,dd)?ec:null",
         NOTICE: 'p=n?.boxaSleeping?(0,$.jsx)("div",{role:"status",style:{margin:"6px auto",'
                 'padding:"5px 12px",fontSize:"12px",borderRadius:"8px",background:"#193e36",'
                 'color:"#c8f4e3"},children:n.message}):' + NOTICE[2:],
-        TERMINAL_VIEW: TERMINAL_VIEW + 'let boxaRefresh=Zr(H.refreshProviders,{reportFailure:!1});'
-                       'globalThis.boxaLab?.useTerminal(Z,!g&&!ad&&x&&pd.mode==="local-exec"&&i===ud,'
-                       'ud,Io?.id,Xr,S,boxaRefresh);',
-        # The pinned rc export is T3's terminal environment.
-        'zy as xg}from"./collapsible-W_gtMjcM.js";':
-            'zy as xg,rc as boxaTerminal}from"./collapsible-W_gtMjcM.js";',
-        # Hx uses the same script runner for Project scripts and chat arrows.
+        TERMINAL_VIEW: TERMINAL_VIEW + 'let boxaRefresh=Jo(Xl.refreshProviders,{reportFailure:!1});'
+                       'globalThis.boxaLab?.useTerminal(Z,!m&&!Hu&&b&&Yu.mode==="local-exec"&&a===Ku,'
+                       'Ku,ro?.id,Xr,x,boxaRefresh);',
+        # The pinned As export is T3's terminal environment.
+        'zx as D4}from"./PierreEntryIcon-DWjsIoyw.js";':
+            'zx as D4,As as boxaTerminal}from"./PierreEntryIcon-DWjsIoyw.js";',
+        # Zw uses the same script runner for Project scripts and chat arrows.
         # Keep T3's writer and its permissions. Only delay the chat action.
-        'if(!C()||!s||!l||!o)return;t?.rememberAsLastInvoked':
-            'if(!C()||!s||!l||!o)return;'
-            'let boxaView=e.id==="chat-code-block"&&globalThis.boxaLab?.commandView(c,l.id);'
-            'if(boxaView&&(!await globalThis.boxaLab.prepareCommand(boxaView)||!C()'
-            '||globalThis.boxaLab.commandView(c,l.id)!==boxaView))return;'
-            't?.rememberAsLastInvoked',
-        'let w=await N.writeToTerminal(b,':
-            'if(boxaView&&(!await globalThis.boxaLab.waitForPrompt(boxaView,S.value,Ei,boxaTerminal.observe)'
-            '||!C()||globalThis.boxaLab.commandView(c,l.id)!==boxaView)){'
-            'y(s,"Terminál není připravený nebo se změnil. Příkaz se neodeslal.");return}'
-            'let w=await N.writeToTerminal(b,',
-        TERMINAL_NEW: 'if(!globalThis.boxaLab?.embeddedTerminal(c,()=>{' + TERMINAL_NEW
+        SCRIPT:
+            'return async(b,x)=>{if(!e()||!t||!n||!r)return;'
+            'let boxaView=b.id==="chat-code-block"&&globalThis.boxaLab?.commandView(f,n.id);'
+            'if(boxaView&&(!await globalThis.boxaLab.prepareCommand(boxaView)||!e()'
+            '||globalThis.boxaLab.commandView(f,n.id)!==boxaView))return;'
+            'x?.rememberAsLastInvoked',
+        SCRIPT_WRITE:
+            'if(boxaView&&(!await globalThis.boxaLab.waitForPrompt(boxaView,k.value,_l,boxaTerminal.observe)'
+            '||!e()||globalThis.boxaLab.commandView(f,n.id)!==boxaView)){'
+            '_(t,"Terminál není připravený nebo se změnil. Příkaz se neodeslal.");return}'
+            + SCRIPT_WRITE,
+        TERMINAL_NEW: 'if(!globalThis.boxaLab?.embeddedTerminal(e,()=>{' + TERMINAL_NEW
                       + '})){' + TERMINAL_NEW + '}',
         SEND: GATE,
     }

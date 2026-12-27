@@ -15,6 +15,9 @@ import launch
 ENDPOINT = "http://127.0.0.1:39830/mcp"
 T3 = {"url": ENDPOINT, "http_headers": {"Authorization": "Bearer fixture"}}
 EXTRA = {"command": "boxa-mcp-run", "args": ["boxa-docs"]}
+# T3's own relay keeps the owner's server name but not the server.
+RELAY = {"type": "http", "url": ENDPOINT + "/up/~0f3c", "headers": {"Authorization": "Bearer fixture"}}
+OTHER = {"type": "http", "url": "http://127.0.0.1:8080/mcp"}
 CLAUDE = {"mcpServers": {"t3-code": {"type": "http", "url": ENDPOINT},
                          "boxa-docs": EXTRA}}
 
@@ -94,6 +97,24 @@ class LabMcp(unittest.TestCase):
         update["request"]["servers"] = {"boxa-docs":EXTRA}
         self.assertEqual(json.loads(changed),update)
         self.assertEqual(rest,user)
+
+    def test_relayed_owner_servers_never_carry_the_t3_bearer_into_boxa(self):
+        keep = {"boxa-docs": EXTRA, "local": OTHER}
+        for request, key in [({"subtype":"mcp_set_servers"},"servers"), ({"subtype":"initialize"},"mcpServers")]:
+            sent = {"type":"control_request","request_id":"r","request":{**request,key:{"my-tool":RELAY,**keep}}}
+            args = ["--input-format=stream-json"]
+            _, output = self.run_agent("claude",args,frame(sent))
+            self.assertNotIn(b"Bearer",output)
+            self.assertEqual(json.loads(output)["request"],{**request,key:keep})
+        relay = {"url":RELAY["url"],"http_headers":RELAY["headers"]}
+        config = {"mcp_servers.my-tool":relay,"mcp_servers.boxa-docs":EXTRA,"model_reasoning_effort":"high"}
+        _, output = self.run_agent("codex",["app-server"],
+                                   frame({"id":1,"method":"thread/start","params":{"config":config}}))
+        self.assertNotIn(b"Bearer",output)
+        del config["mcp_servers.my-tool"]
+        self.assertEqual(json.loads(output)["params"]["config"],config)
+        text = frame({"type":"user","message":{"content":RELAY["url"]}})
+        self.assertEqual(self.run_agent("claude",["--input-format=stream-json"],text)[1],text)
 
     def test_malformed_registration_stops_the_input_stream(self):
         for kind, args in [("codex", ["app-server"]), ("claude", ["--input-format=stream-json"])]:

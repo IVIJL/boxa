@@ -117,7 +117,7 @@ The first selection may take longer. A metadata fingerprint skips unchanged
 scans for up to 30 minutes. Reopening from the picker checks again. Switching
 threads in T3 does not initiate a scan.
 
-T3 v0.1.16 scans recent session files (30 days) with a limit of 200 messages
+T3 v0.1.18 scans recent session files (30 days) with a limit of 200 messages
 per transcript and additional size and scan limits. Native session IDs let
 the corresponding Boxa provider resume the conversation. Existing active,
 settled and snoozed threads retain their state. Newly imported conversations
@@ -188,10 +188,14 @@ An offline Boxa never falls back to running the agent on WSL.
 - `launch.py --json` starts the lab without opening the browser. `--pair`
   prints a private one-time link valid for two minutes. `--stop` stops the
   lab server and its helpers. Use it when idle. Containers keep running.
-- The lab uses a private copy of pinned T3 v0.1.16 under
+- The lab uses a private copy of pinned T3 v0.1.18 under
   `~/.local/state/boxa/t3-host-lab`. A hash-checked import map substitutes
   the private ChatView module. The original release stays unchanged.
   Node.js 22+ is required. Initial startup needs no demo Projects or database.
+- A new T3 release migrates the Lab database in place. Before the first start
+  on another release, Lab copies the stopped data to
+  `data-before-<version>-<time>` next to `data`. See
+  [Moving the Lab to a new T3](../../docs/t3.md#moving-the-lab-to-a-new-t3).
 - The loopback picker on port 39831 has a separate browser origin, local
   session and single-use launch tickets. Only opaque IDs from the existing
   Boxa catalog are accepted. It uses T3 project add and authenticated
@@ -237,6 +241,9 @@ From this directory use `python3 -IB test_lab.py`, `python3 -IB test_scratch.py`
 `python3 -IB test_worktrees.py`,
 `python3 -IB test_lab_mcp.py`, `python3 -IB test_routing.py`, `node test_history.cjs`, `node test_register.cjs`
 and `node test_picker.cjs` for local checks without a browser.
+`python3 -IB test_client.py` patches and runs the real pinned client. It reads
+the cached release, or the unpacked one in `T3_RELEASE`, and skips without it.
+Run it on every T3 upgrade.
 On Windows run `powershell.exe -NoProfile -File .\test_chrome.ps1` to check
 private launch files and command arguments with a stand-in for Chrome.
 `node check-routing.cjs` checks registered providers in local settings

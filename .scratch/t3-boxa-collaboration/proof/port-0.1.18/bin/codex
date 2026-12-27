@@ -1,0 +1,4 @@
+#!/bin/sh
+printf '%s\t%s\t%s\n' "codex ${BOX:-HOST}" "$PWD" "$(printf '%s ' "$@" | tr '\n' ' ')" >> /home/tester/fake/calls.log
+export FAKE_KEY=x
+exec /opt/codex/bin/codex -c model_provider=fake -c "model_providers.fake={name=\"fake\",base_url=\"http://127.0.0.1:9911/${BOX:-HOST}/v1\",wire_api=\"responses\",env_key=\"FAKE_KEY\"}" -c analytics.enabled=false "$@"

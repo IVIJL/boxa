@@ -64,6 +64,10 @@ class TestInstall(unittest.TestCase):
             (root/"client/index.html").touch()
             (root/"t3").touch()
             (root.parent/("1.2.3-"+"a"*64)).symlink_to(lab)
+            previous=root.parent/"0.1.16"
+            (previous/"client").mkdir(parents=True)
+            (previous/"client/index.html").touch()
+            (previous/"t3").touch()
             installer.linux("/bin/boxa")
             installer.linux("/bin/boxa",lab=True)
             self.assertTrue(installer.uninstall())
@@ -71,6 +75,7 @@ class TestInstall(unittest.TestCase):
             self.assertTrue(root.exists(), "A Container may still mount the release until removed")
             installer.clean_cache()
             self.assertFalse(root.exists())
+            self.assertFalse(previous.exists(), "The release pinned before an update")
             self.assertFalse((state/"boxa-test.json").exists())
             self.assertFalse((state/"web-installed").exists())
             self.assertTrue((state/"boxa-user.json").exists())

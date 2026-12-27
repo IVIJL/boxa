@@ -303,7 +303,8 @@ def clean_cache():
         raise RuntimeError("Refusing redirected T3 cache")
     if t3.CACHE.is_dir():
         for root in t3.CACHE.iterdir():
-            if not (root.name==t3.VERSION or re.fullmatch(r"\d+\.\d+\.\d+-[a-f0-9]{64}",root.name)):
+            # An earlier pinned release has no digest suffix either.
+            if not re.fullmatch(r"\d+\.\d+\.\d+(-[a-f0-9]{64})?",root.name):
                 continue
             if root.is_symlink() or not root.is_dir() or root.stat().st_uid!=os.getuid():
                 continue

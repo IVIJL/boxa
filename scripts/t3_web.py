@@ -27,19 +27,21 @@ ORIGIN = f"http://{IP}:{PANEL}"
 T3_ORIGIN = f"http://{IP}:{CLIENT}"
 WEB = Path(__file__).resolve().parent / "t3-web"
 KEY = t3.STATE / "web.key"
-# T3 v0.1.16 embeds its hosted-app origin in the browser release. Substitute
+# T3 v0.1.18 embeds its hosted-app origin in the browser release. Substitute
 # just that setting in memory, never edit the shared T3 runtime or its servers.
-BUNDLE = "assets/diffRendering-C4CKImKg.js"
-BUNDLE_SHA = "d7adb6748fba0bd9d850421e6564b17470b4449939d1f49253cf6b164185bd0e"
-ORIGINAL = b"function kU(){return wB}"
+BUNDLE = "assets/ownerWindow-yERPV0Qm.js"
+BUNDLE_SHA = "2dc565745bb7a56081108171026219d25a3dc8f2b698c6c0de3675c5f287744a"
+ORIGINAL = b"function Hon(){return nH}"
+# The chunk that holds the origin, by release: ownerWindow since 0.1.18.
+CHUNKS = ("ownerWindow", "diffRendering")
 
 
 def hosted_bundle(root):
     data = (root / BUNDLE).read_bytes()
-    if (t3.VERSION != "0.1.16" or hashlib.sha256(data).hexdigest() != BUNDLE_SHA
+    if (t3.VERSION != "0.1.18" or hashlib.sha256(data).hexdigest() != BUNDLE_SHA
             or data.count(ORIGINAL) != 1):
         raise RuntimeError("Unexpected T3 client. Check the release before enabling shared web.")
-    return data.replace(ORIGINAL, b"function kU(){return window.location.origin}")
+    return data.replace(ORIGINAL, b"function Hon(){return window.location.origin}")
 
 
 def prepare_client(root, release):
@@ -48,7 +50,7 @@ def prepare_client(root, release):
     # Only a verified upstream tarball reaches here. Minifier symbols change
     # across releases. Require the exact hosted-origin getter and RPC protocol.
     matches = []
-    for path in (root / "assets").glob("diffRendering-*.js"):
+    for path in (p for name in CHUNKS for p in (root / "assets").glob(name + "-*.js")):
         data = path.read_bytes()
         names = re.findall(rb"([\w$]+)=`https://app\.t3\.codes`", data)
         protocol = re.findall(rb"([\w$]+)=`orchestrationProtocol`", data)

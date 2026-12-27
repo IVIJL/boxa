@@ -22,7 +22,7 @@ const context={URL,URLSearchParams,document,localStorage:{getItem:key=>store.get
   callLog.push({url,body})
   if(url==="/versions")return {ok:true,status:200,json:async()=>({
     count:2, codex:{current:"0.162.1",latest:"0.178.0"},claude:{current:"2.1.346"},
-    t3:{current:"0.1.16",latest:"0.1.17"}
+    t3:{current:"0.1.18",latest:"0.1.19"}
   })}
   if(url==="/maintain")return {ok:true,status:200,json:async()=>({
     current:body.action==="update"?"0.178.0":null,

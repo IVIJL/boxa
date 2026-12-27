@@ -1,0 +1,4 @@
+#!/bin/sh
+printf '%s\t%s\t%s\n' "claude ${BOX:-HOST}" "$PWD" "$(printf '%s ' "$@" | tr '\n' ' ')" >> /home/tester/fake/calls.log
+export ANTHROPIC_BASE_URL=http://127.0.0.1:9911/"${BOX:-HOST}" ANTHROPIC_API_KEY=sk-ant-fake-local-000 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec /opt/claude "$@"

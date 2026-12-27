@@ -1,7 +1,7 @@
 "use strict";
 // Private helper called only by projects.py. The browser never supplies a
 // provider path, a settings patch, an RPC method or a T3 session.
-const {connect, cli} = require("./probe.cjs");
+const {connect, cli, check} = require("./probe.cjs");
 const {readFileSync} = require("node:fs");
 const {randomUUID} = require("node:crypto");
 const {setTimeout: wait} = require("node:timers/promises");
@@ -15,7 +15,7 @@ async function main(){
   const url="http://127.0.0.1:39830/.well-known/t3/environment";
   const desc=await (await fetch(url,{redirect:"error",signal:AbortSignal.timeout(4000)})).json();
   const id=readFileSync(process.env.HOME+"/.local/state/boxa/t3-host-lab/data/userdata/environment-id","utf8");
-  if(desc.environmentId!==id.trim())throw Error("unexpected environment");
+  check(desc,id.trim());
   step="auth";
   const session=JSON.parse(cli(["auth","session","issue","--scope","orchestration:read",
     "--scope","orchestration:operate","--scope","settings:write","--scope","providers:manage",

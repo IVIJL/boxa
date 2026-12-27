@@ -25,6 +25,7 @@ import routing
 from routing import ATTACH, DATA, LAB, PID, ROOTS
 
 PORT = 39830
+HTML_SHA = "c047243ae467487f317f0ece29a68db653b15a971bddfbff4054fcdeacb694e1"
 WEB = f"http://127.0.0.1:{PORT}"
 
 
@@ -109,11 +110,28 @@ def wrappers():
         tmp.replace(file)
 
 
+def back_up_data():
+    """Copy the stopped Lab before a different T3 opens its database.
+
+    T3 migrates it in place and the previous release cannot read the result.
+    The marker lives with the data, so a restored copy counts as old again."""
+    marker = DATA / "boxa-t3-version"
+    if not (DATA / "userdata/statev2.sqlite").exists() or (
+            marker.is_file() and marker.read_text().strip() == t3.VERSION):
+        return
+    dest = LAB / time.strftime(f"data-before-{t3.VERSION}-%Y%m%d-%H%M%S")
+    print(f"Backing up Lab data to {dest}", file=sys.stderr)
+    with tempfile.TemporaryDirectory(dir=LAB) as tmp:
+        sp.run(["cp", "-a", "--reflink=auto", DATA, Path(tmp) / "data"], check=True)
+        (Path(tmp) / "data").rename(dest)
+
+
 def setup(*, running):
     if any(p.resolve() != p for p in (DATA, ATTACH, LAB)):
         raise RuntimeError("Refusing redirected lab paths")
     if running:
         return
+    back_up_data()
     routing.reload_routes()
     ATTACH.mkdir(parents=True, exist_ok=True)
     wrappers()
@@ -134,19 +152,22 @@ def setup(*, running):
     tmp = config.with_suffix(".lab.tmp")
     tmp.write_text(json.dumps(routing.configure_startup(settings), indent=2) + "\n")
     tmp.replace(config)
+    (DATA / "boxa-t3-version").write_text(t3.VERSION + "\n")
 
 
 def private_runtime():
     source = t3.runtime((t3.VERSION, t3.SHA256))
     html = (source / "client/index.html").read_bytes()
-    if hashlib.sha256(html).hexdigest() != "3a391f2ed19a3661b8813a950f12fe1d08369dd0c2876099ef37c080f7a25f75":
+    if hashlib.sha256(html).hexdigest() != HTML_SHA:
         raise RuntimeError("Check the sidebar hook for this T3 version")
+    # Build everything first. An unknown client must not leave a new or half-patched runtime.
+    import web_hooks
+    files = web_hooks.build(source / "client", html, preferences.desktop(install=True))
     dest = LAB / ("runtime-" + t3.VERSION)
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=LAB) as tmp:
             shutil.copytree(source, Path(tmp) / "dist", symlinks=True).rename(dest)
-    import web_hooks
-    for rel, content in web_hooks.build(source / "client", html, preferences.desktop(install=True)):
+    for rel, content in files:
         path = dest / "client" / rel
         if not path.exists() or path.read_bytes() != content:
             tmp = path.with_suffix(".lab.tmp")
@@ -209,6 +230,9 @@ def server_environment():
 
 def start(binary):
     running = ready()
+    if running and t3.descriptor(PORT).get("serverVersion") != t3.VERSION:
+        raise RuntimeError("The previous T3 is still running. Finish your work, run "
+                           "'boxa t3 --stop-lab', then open the Lab again.")
     if not running:
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

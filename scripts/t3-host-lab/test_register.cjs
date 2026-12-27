@@ -47,7 +47,7 @@ async function open(threads, {hostEnabled=true, fresh=false, legacy=false, model
     created.push(command);
   };
   const modules = {
-    "./probe.cjs": {cli, connect: async () => ({rpc, ws: {close(){}}})},
+    "./probe.cjs": {cli, check(){}, connect: async () => ({rpc, ws: {close(){}}})},
     "./history.cjs": {recover: async () => {}},
     "node:fs": {readFileSync: f => f === 0 ? JSON.stringify(input) : "env"},
     "node:crypto": require("node:crypto"),

@@ -1,4 +1,4 @@
-"""Replay a detached T3 0.1.16 turn without network, a real Lab or Windows."""
+"""Replay a detached T3 0.1.18 turn without network, a real Lab or Windows."""
 import contextlib
 import io
 from pathlib import Path

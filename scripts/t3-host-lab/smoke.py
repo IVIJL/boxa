@@ -36,7 +36,7 @@ def main(names):
     assert 'id="picker"' in get(39831,"/")
     assert 'selectProject' in get(39831,"/picker.js")
     assert '.row' in get(39831,"/panel.css")
-    link=sp.check_output([launch,"--pair"],text=True).strip()
+    link=sp.check_output([sys.executable,"-IB",launch,"--pair"],text=True).strip()
     body={"ticket":urllib.parse.parse_qs(urllib.parse.urlsplit(link).fragment)["launch"][0]}
     result=post("/launch",body)
     assert result["url"].startswith(web+"/pair#token=")

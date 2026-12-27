@@ -129,7 +129,7 @@ class TestUpdates(unittest.TestCase):
             (root / "assets").mkdir()
             (root / "index.html").touch()
             asset = root / "assets/diffRendering-new.js"
-            release = ("0.1.17", "c" * 64)
+            release = ("0.1.19", "c" * 64)
             asset.write_text("var x=`https://app.t3.codes`;function newName(){return x}"
                              "var a=`orchestrationProtocol`;t.searchParams.set(a,`3`)")
             with self.assertRaises(RuntimeError):
@@ -137,30 +137,41 @@ class TestUpdates(unittest.TestCase):
             asset.write_text(asset.read_text().replace("`3`", "`2`"))
             self.assertIn(b"return window.location.origin", web.prepare_client(root, release)[2])
 
+    def test_earlier_and_pinned_clients_stay_separately_selectable(self):
+        """A release.json keeps standard Boxa T3 on its own version. The Lab uses only the pin."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(updates.t3, "CACHE", Path(tmp)), \
+                patch.object(updates.t3, "ACTIVE", Path(tmp)/"release.json") as active:
+            self.assertEqual(updates.t3.active_release(), (updates.t3.VERSION, updates.t3.SHA256))
+            self.assertEqual(updates.t3.release_path(updates.t3.active_release()), Path(tmp)/updates.t3.VERSION)
+            old = ("0.1.16", "f"*64)
+            active.write_text(json.dumps(dict(zip(("version","sha256"), old))))
+            self.assertEqual(updates.t3.active_release(), old)
+            self.assertEqual(updates.t3.release_path(old).name, "0.1.16-" + "f"*64)
+
     def test_unreviewed_feed_does_not_authorize_download(self):
-        with patch.object(updates, "upstream", return_value=("0.1.17", "d"*64)), \
+        with patch.object(updates, "upstream", return_value=("0.1.19", "d"*64)), \
                 patch.object(updates.t3, "runtime") as runtime:
             with self.assertRaises(updates.MaintenanceError):
-                updates.install_t3("0.1.17", None)
+                updates.install_t3("0.1.19", None)
             runtime.assert_not_called()
 
-    @patch.dict(updates.REVIEWED_RELEASES, {"0.1.17":"a"*64})
+    @patch.dict(updates.REVIEWED_RELEASES, {"0.1.19":"a"*64})
     def test_t3_swap_only_after_verification_without_containers(self):
         client = SimpleNamespace(assets="old", prepare=lambda *_: "new")
         with tempfile.TemporaryDirectory() as tmp, patch.object(updates.t3, "STATE", Path(tmp)), \
                 patch.object(updates.t3, "ACTIVE", Path(tmp) / "release.json") as active, \
-                patch.object(updates, "upstream", return_value=("0.1.17", "a"*64)), \
+                patch.object(updates, "upstream", return_value=("0.1.19", "a"*64)), \
                 patch.object(updates.t3, "runtime", return_value=Path(tmp)) as runtime, \
                 patch.object(updates, "containers", side_effect=[[1], [], [1], [], []]):
             with self.assertRaises(updates.MaintenanceError):
-                updates.install_t3("0.1.17", client)
+                updates.install_t3("0.1.19", client)
             runtime.assert_not_called()
             with self.assertRaises(updates.MaintenanceError):
-                updates.install_t3("0.1.17", client)
+                updates.install_t3("0.1.19", client)
             self.assertEqual(client.assets, "old")
             self.assertFalse(active.exists())
-            updates.install_t3("0.1.17", client)
-            self.assertEqual(json.loads(active.read_text())["version"], "0.1.17")
+            updates.install_t3("0.1.19", client)
+            self.assertEqual(json.loads(active.read_text())["version"], "0.1.19")
             self.assertEqual(client.assets, "new")
 
 
