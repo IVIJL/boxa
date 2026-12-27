@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -523,6 +524,7 @@ def check_destinations(project: str, home: str = "", repo: str = "",
             if section == "remote" and sub:
                 remotes.setdefault(sub, set()).add(name)
         targets = []  # (what, args)
+        urls = []  # each as a remote of its own: arguments are visible to every process
         for remote, names in sorted(remotes.items()):
             targets.append((f"the push URL of remote {remote!r}",
                             ["remote", "get-url", "--push", "--all", "--", remote]))
@@ -540,7 +542,18 @@ def check_destinations(project: str, home: str = "", repo: str = "",
                 continue
             if picks or (section == "submodule" and sub and name == "url"):
                 # A push remote that is no remote is a URL or path to Git.
-                targets.append((f"{key} = {value!r}", ["ls-remote", "--get-url", "--", value]))
+                if value == ".":
+                    continue  # the repository itself
+                if not value:
+                    check.refuse("project-remote", f"{where}: Git cannot resolve {key} = ''")
+                    continue
+                name = value
+                if value not in remotes and value not in legacy:
+                    name = f"boxa-review-{secrets.token_hex(8)}"
+                    urls.append((f"remote.{name}.url", value))
+                targets.append((f"{key} = {value!r}", ["remote", "get-url", "--all", "--", name]))
+        with open(os.path.join(scratch, "config"), "ab") as fh:
+            fh.write(_cfg_text(urls).encode("utf-8", "surrogateescape"))
         for what, args in targets:
             if args[-1] == ".":
                 continue  # the repository itself

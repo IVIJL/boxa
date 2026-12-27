@@ -205,6 +205,9 @@ class Store:
         # only while the user decides, so history never keeps it.
         if rec.get("state") != PENDING and rec.get("note"):
             rec["note"] = ""
+        # A host check may name a key of the configuration, with a URL in it.
+        if rec.get("state") != PENDING and rec.get("secret") and rec.get("host_notes"):
+            rec["host_notes"] = []
         rec["updated_at"] = self.clock()
         self._write_json(self._p("proposals", rec["id"] + ".json"), rec)
 

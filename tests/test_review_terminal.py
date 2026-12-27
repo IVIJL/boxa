@@ -49,9 +49,9 @@ import git_support as gs  # noqa: E402
 import review_support as rs  # noqa: E402
 from boxa_pty_support import CANCELS  # noqa: E402
 from guard_support import Terminal, wait_for  # noqa: E402
-from review import approval, cli, gitlayout, lifecycle, render  # noqa: E402
+from review import approval, cli, gitcheck, gitlayout, lifecycle, render  # noqa: E402
 from review.apply import CHECKPOINTS  # noqa: E402
-from review.service import ReviewService  # noqa: E402
+from review.service import DecisionError, ReviewService  # noqa: E402
 from review.terminal import View  # noqa: E402
 
 REVIEW = os.path.join(gs.SCRIPTS, "review.sh")
@@ -749,6 +749,48 @@ class Secrets(Base):
                 fh.write(rs.BASE_TEXT)
         with open(server.log) as fh:
             self.assertNotIn("sk-live", fh.read())
+
+    def git_config(self, key, value):
+        fx = gs.GitFixture(submodule=False)
+        gitlayout.convert(fx.project)
+        fx.svc = fx.start_review()
+        self.use(fx)
+        proc = fx.agent("git", "config", key, value)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return fx.svc.sweep()[0]
+
+    def test_a_host_check_that_names_it_is_not_kept(self):
+        for action in ("approve", "reject"):
+            with self.subTest(action):
+                rec = self.git_config("credential.https://me:sk-live@example.invalid.helper",
+                                      "/usr/bin/true")
+                self.assertTrue(rec["secret"])
+                self.assertIn("sk-live", rec["host_notes"][0])
+                self.assertIn("sk-live", self.ok("show", rec["id"]))
+                self.assertEqual(self.answer(action, rec)[0], 0)
+                self.assertNotIn("sk-live", self.everything(rec))
+                self.assertNotIn("sk-live", str(self.record(rec)))
+
+    def test_no_process_gets_it_as_an_argument(self):
+        for key in ("submodule.lib.url", "branch.topic.remote", "branch.topic.pushRemote",
+                    "remote.pushDefault"):
+            with self.subTest(key), mock.patch("subprocess.run", wraps=subprocess.run) as run:
+                rec = self.git_config(key, "https://me:sk-live@example.invalid/x.git")
+                run.reset_mock()  # up to here it was also the agent's own command
+                self.f.svc.decide(rec["id"], "approve", rec["digest"], rec["scope"])
+                calls = [str(call.args[0]) for call in run.call_args_list]
+                self.assertTrue(any("get-url" in call for call in calls))
+                self.assertFalse([call for call in calls if "sk-live" in call])
+
+    def test_a_check_that_fails_does_not_quote_it(self):
+        rec = self.git_config("remote.up.url", "https://me:sk-live@example.invalid/x.git")
+        bad = gitcheck.Check()
+        bad.refuse("project-remote", "resolves to https://me:sk-live@example.invalid/x.git")
+        with mock.patch("review.service.check_member", return_value=bad):
+            with self.assertRaises(DecisionError) as caught:
+                self.f.svc.decide(rec["id"], "approve", rec["digest"], rec["scope"])
+        self.assertIn("host checks: project-remote.", str(caught.exception))
+        self.assertNotIn("sk-live", str(caught.exception))
 
     def test_a_replaced_one_is_decided_too(self):
         """Its snapshot is still there until the server cleans up."""

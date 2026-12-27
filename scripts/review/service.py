@@ -504,8 +504,10 @@ class ReviewService:
                            self.paths.home,
                            gitlayout.submodule_worktree(rec["project_key"], rec["member"]))
         if not chk.ok:
-            raise DecisionError(409, "This version no longer passes the host checks: "
-                                     f"{chk.findings[0].message}. Nothing was changed.")
+            # A finding quotes the version.
+            why = chk.findings[0].code if rec.get("secret") else chk.findings[0].message
+            raise DecisionError(409, f"This version no longer passes the host checks: {why}. "
+                                     "Nothing was changed.")
         store = rec["destination"][:-len(rec["member"]) - 1]
         missing = []
         for helper in sorted(chk.helpers):
