@@ -106,7 +106,8 @@ def spelled(text: str) -> list:
     unambiguous.
 
     The user approves what is shown, so two different strings must never look
-    alike. Printable ASCII and the tab are shown as they are. Any other letter,
+    alike. Printable ASCII and the tab are shown as they are, except spaces and
+    tabs at the end, which nobody would see: they are marks. Any other letter,
     digit, punctuation mark or symbol is shown and also listed by code point
     after the text, which exposes look-alike letters and invisible fillers.
     Everything else (controls, format characters, combining marks, separators,
@@ -115,9 +116,12 @@ def spelled(text: str) -> list:
     """
     out = []
     listed = []
-    for ch in text:
+    end = len(text.rstrip(" \t"))
+    for at, ch in enumerate(text):
         code = ord(ch)
-        if ch == "\t" or 0x20 <= code <= 0x7E:
+        if at >= end:
+            out.append((True, "\\t" if ch == "\t" else "\\x20"))
+        elif ch == "\t" or 0x20 <= code <= 0x7E:
             out.append((False, ch))
         elif unicodedata.category(ch)[0] in "LNPS":
             out.append((False, ch))

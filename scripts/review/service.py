@@ -29,10 +29,12 @@ from .store import (APPLIED, PENDING, REJECTED, RETENTION_SECONDS, STALE, SUPERS
                     Store, new_id, proposal_digest)
 
 __all__ = ["ReviewService", "DecisionError", "not_pending", "STATUS_SCHEMA",
-           "MAX_PENDING_PER_PROJECT", "MAX_REQUESTS_PER_SWEEP", "SUMMARY_THRESHOLD"]
+           "MAX_PENDING_PER_PROJECT", "MAX_COALESCED", "MAX_REQUESTS_PER_SWEEP",
+           "SUMMARY_THRESHOLD"]
 
 STATUS_SCHEMA = "boxa.review.status/1"
 MAX_PENDING_PER_PROJECT = 32
+MAX_COALESCED = 100  # further requests for a change that already waits
 MAX_REQUESTS_PER_SWEEP = 16
 SUMMARY_THRESHOLD = 3
 _REQUEST_NAME = re.compile(r"^([0-9a-f]{32})\.json$")
@@ -116,7 +118,7 @@ class ReviewService:
                     except FileNotFoundError:
                         continue
                     handled += 1
-                    rid, rec = name[:-5], None
+                    rid = name[:-5]
                     try:
                         raw = fsops.read_regular_at(dfd, name, MAX_REQUEST_BYTES)
                     except fsops.NotRegular:
@@ -133,8 +135,9 @@ class ReviewService:
                         if rec is not None:
                             created.append(rec)
                     with self.store.lock():  # see start(): no temporary file without it
-                        if rec is not None:  # it may be decided by now
-                            status = self._record_status(self.store.load(rec["id"]) or rec)
+                        rec = self.store.load(status["proposal"] or "")
+                        if status["state"] == PENDING and rec and rec["state"] != PENDING:
+                            status = self._record_status(rec, rid)  # decided by now
                         self._write_status_at(dfd, rid, status)
             finally:
                 os.close(dfd)
@@ -267,6 +270,12 @@ class ReviewService:
             for rec in same_target:
                 if rec["base_sha256"] == cur_sha and rec["scope"] == scope \
                         and self.store.get_blob(rec["new_sha256"]) == req.content:
+                    others = rec.setdefault("also_requested", [])
+                    if rid != rec["request_id"] and rid not in others:
+                        if len(others) >= MAX_COALESCED:
+                            return self._status(rid, "rejected", "too-many-pending"), None
+                        others.append(rid)
+                        self.store.save(rec)
                     return self._status(rid, "pending", "coalesced", rec["id"]), None
             pending_here = [r for r in self.store.pending() if r["project_key"] == project.key]
             if len(pending_here) - len(same_target) >= MAX_PENDING_PER_PROJECT:
@@ -307,11 +316,11 @@ class ReviewService:
         except OSError as exc:
             self.log(f"could not write a status file ({exc.__class__.__name__})")
 
-    def _record_status(self, rec: dict) -> dict:
+    def _record_status(self, rec: dict, rid: str) -> dict:
         reason = {APPLIED: "approved-and-applied", REJECTED: "rejected-by-user",
                   STALE: "target-changed", SUPERSEDED: "superseded",
                   PENDING: "awaiting-review"}.get(rec["state"], rec["state"])
-        return self._status(rec["request_id"], rec["state"], reason, rec["id"])
+        return self._status(rid, rec["state"], reason, rec["id"])
 
     def _settle(self, rec: dict) -> None:
         """Save a decision without a journal and tell the agent. The mark is for
@@ -321,13 +330,15 @@ class ReviewService:
         self.store.save(rec)
 
     def publish_status(self, rec: dict) -> None:
-        """Tell the agent about a decision through its own channel."""
+        """Tell the agent about a decision through its own channel, for each
+        request that asked for this change."""
         try:
             dfd = fsops.open_dir_nofollow(self.paths.channel_dir(rec["channel"]))
         except (OSError, fsops.FsError):
             return  # the decision stands, also when the agent cannot be told
         try:
-            self._write_status_at(dfd, rec["request_id"], self._record_status(rec))
+            for rid in [rec["request_id"], *rec.get("also_requested", [])]:
+                self._write_status_at(dfd, rid, self._record_status(rec, rid))
         finally:
             os.close(dfd)
 

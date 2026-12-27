@@ -369,7 +369,8 @@ class WholeDiff(Base):
                  "a<no newline at end of file>", "a<invalid byte 0xff>", "a\udcff", "a<wrapped>",
                  "a" * 40 + "+b", "a" * 31 + "<wrapped>" + "a" * 9 + "+b", "a" * 32, "a\n", "\n",
                  "<\\x3c", "<\\x3c>", "<<\\r>", "\ta", " " * 7 + "a", " " * 8 + "a", "<\\t>a",
-                 "<\t>a", " \ta"]
+                 "<\t>a", " \ta", "a ", "a  ", "a\t", "a \t", " ", "a<\\x20>", "a\\x20", "a\\",
+                 "a\\ ", "é "]
         versions = [line.encode("utf-8", "surrogateescape") for line in lines]
         versions = dict.fromkeys(versions + [v + b"\n" for v in versions])
         for encoding, width in itertools.product(("utf-8", "latin-1"), (0, 32)):
@@ -377,7 +378,8 @@ class WholeDiff(Base):
             for new in versions:
                 text = view(width, encoding).diff(b"base\n", new, "t")
                 text.encode(encoding)
-                text = text.expandtabs()  # as a terminal shows it
+                # As a terminal shows it: the end of a row is not to be seen.
+                text = "\n".join(row.rstrip() for row in text.expandtabs().split("\n"))
                 self.assertNotIn(text, seen, (encoding, width, new, seen.get(text)))
                 seen[text] = new
             seen = {}
@@ -387,7 +389,7 @@ class WholeDiff(Base):
 
     def test_the_marks_are_those_of_the_page(self):
         for new in (b"a\r\n", "a\u202eb\n".encode(), b"a\xffb\n", b"a", "s\u0430fe\n".encode(),
-                    "a\u034f\n".encode(), b"a\x00\x1b\n", "\u0085\n".encode()):
+                    "a\u034f\n".encode(), b"a\x00\x1b\n", "\u0085\n".encode(), b"a\\ \n", b"a\t\n"):
             page = re.findall(r'class="ctl">\(?(.*?)\)?</span>', render._diff(b"x\n", new, "t"))
             self.assertTrue(page)
             for mark in page:
@@ -403,7 +405,7 @@ class WholeDiff(Base):
         self.assertLessEqual(max(map(len, rows[:rows.index("<wrapped>+run_checks = yes")])), 60)
 
     def test_a_long_diff_is_whole_and_what_counts_is_repeated(self):
-        lines = [f"line {i} = {'x' * (i % 90)}" for i in range(900)]
+        lines = [f"line {i} = >{'x' * (i % 90)}" for i in range(900)]
         rec = self.proposed(new="\n".join(lines).encode() + b"\n", scope="all-containers")
         for action in ("approve", "restore"):
             term = self.asked(action, rec, size="80")
@@ -879,18 +881,48 @@ class Interrupted(Base):
         self.assertEqual(self.record(rec)["state"], "applied")
         self.assertEqual(self.f.status(rec["request_id"])["state"], "applied")
 
+    def test_everybody_who_asked_for_the_change_is_told(self):
+        """The same content twice is one proposal with two requests."""
+        for action, state in (("approve", "applied"), ("reject", "rejected")):
+            with self.subTest(action=action):
+                self.use(rs.Fixture())
+                rec = self.proposed()
+                again = self.f.submit()
+                self.assertEqual(self.f.svc.sweep(), [])
+                self.assertEqual(self.f.status(again)["reason"], "coalesced")
+                self.assertEqual(self.answer(action, rec)[0], 0)
+                for rid in (rec["request_id"], again):
+                    status = self.f.status(rid)
+                    self.assertEqual((status["request_id"], status["state"], status["proposal"]),
+                                     (rid, state, rec["id"]))
+
+    def test_the_same_change_is_not_asked_for_without_end(self):
+        rec = self.proposed()
+        with mock.patch("review.service.MAX_COALESCED", 1):
+            first, second = self.f.submit(), self.f.submit()
+            self.f.svc.sweep()
+        states = {self.f.status(rid)["reason"] for rid in (first, second)}
+        self.assertEqual(states, {"coalesced", "too-many-pending"})
+        self.assertEqual(len(self.record(rec)["also_requested"]), 1)
+
     def test_a_decision_right_after_the_arrival_is_not_overwritten(self):
         """Between the record and the server's first status for the agent."""
         svc, real = self.f.svc, self.f.svc._ingest_one
 
         def decided_at_once(*args):
-            status, rec = real(*args)
+            status, created = real(*args)
+            rec = svc.store.load(status["proposal"])
             ReviewService(self.f.paths, log=lambda m: None).decide(
                 rec["id"], "reject", rec["digest"], rec["scope"])
-            return status, rec
+            return status, created
         with mock.patch.object(svc, "_ingest_one", decided_at_once):
             rec = self.proposed()
         self.assertEqual(self.f.status(rec["request_id"])["state"], "rejected")
+        rec = self.proposed()
+        with mock.patch.object(svc, "_ingest_one", decided_at_once):
+            again = self.f.submit()
+            self.assertEqual(svc.sweep(), [])
+        self.assertEqual(self.f.status(again)["state"], "rejected")
 
     def test_a_secret_does_not_outlive_a_killed_decision(self):
         rec = self.proposed(new=SECRET)

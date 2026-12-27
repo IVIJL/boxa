@@ -385,7 +385,8 @@ and for `wslpath`.
 - `Referrer-Policy` is `same-origin`. With `no-referrer` a browser sends
   `Origin: null` with every form, and the server refuses that Origin, so
   no decision could be made.
-- The diff shows only printable ASCII and the tab unmarked. It lists any
+- The diff shows only printable ASCII and the tab unmarked, but spells out
+  spaces and tabs at the end of a line. It lists any
   other letter, digit or symbol by code point after the line, for example
   `non-ASCII: U+00E9`. It spells out carriage returns, control and format
   characters, combining marks, invalid bytes and a missing final newline
