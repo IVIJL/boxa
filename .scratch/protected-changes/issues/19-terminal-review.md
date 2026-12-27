@@ -1,6 +1,6 @@
 # 19 — Review proposals with a terminal alone
 
-Status: ready-for-human
+Status: done
 
 ## Parent
 
@@ -44,7 +44,7 @@ restore, with the same checks as the page.
 - [x] **Notifications and texts.** A proposal's notification names `boxa review show`, as the others do, and goes away after a decision in the terminal. The page for a browser without a session, `boxa review list`, `--help` and `boxa help` name the terminal way. `open` stays.
 - [x] **ADR 0040 is amended** in the same change: a decision is authorized by a review session in the host browser, or by a typed `yes` on a terminal of the same host user. It states the limit: an agent that runs on the host as that user can open a terminal and type the answer, as it can change the files directly. That is outside the Container boundary, and a password or PIN would not reliably stop it. A Container has no access to the review state and cannot decide. `docs/review.md` and `docs/protected-git.md` describe both ways.
 - [x] **Proof.** Terminal decisions are tested through a real pty, the races of a browser and a terminal with real processes. Each new test fails without its fix. The existing review suite passes.
-- [ ] **Host run** on WSL2 with a disposable Project: a real proposal from a Container is read, rejected, approved and restored in a terminal with no browser involved, one of them over SSH or with no `DISPLAY` and no Windows programs on `PATH`; then one decided in the browser while a terminal question waits.
+- [x] **Host run** on WSL2 with a disposable Project: a real proposal from a Container is read, rejected, approved and restored in a terminal with no browser involved, one of them over SSH or with no `DISPLAY` and no Windows programs on `PATH`; then one decided in the browser while a terminal question waits.
 
 ## Not in this issue
 
@@ -81,3 +81,13 @@ Not proven: the host run. Chosen where the criteria are silent: with standard ou
 **2026-12-27, review round 5** (`4a7f9e3..7187a26`): the fixes of round 4 hold, two new P2, both fixed. The snapshot of a secret-bearing proposal stayed for up to an hour when a newer one replaced it; now its content goes with every end, also when an interrupted decision is settled or an automatic operation is refused. An automatic `set-upstream` kept the whole configuration in history, with a credential elsewhere in the file; its record is classified like a proposal now. 585 review tests pass.
 
 **2026-12-27, review round 6** (`4a7f9e3..21c600b`): clean, "No discrete correctness issues were identified". Open: the host run, written down as `host-test-19.md` in `.scratch/tmp/handoffs/`.
+
+**2026-12-27, host run** (WSL2, Docker 29.10.1, code of `21c600b`, image `ivijl/boxa:latest`, a disposable Project; the typed answers went through tmux with the owner's consent, the owner clicked in the browser): passed.
+
+- Real proposals from a Container were read, rejected, approved and restored in a terminal. `no` decided nothing and exited 1. `yes | setsid -w boxa review approve` decided nothing. The Container saw `rejected` and `applied`. Up to the end of the approval the server had no request for a page.
+- The approval ran without `DISPLAY`, `WAYLAND_DISPLAY` and `powershell.exe` on `PATH`. A real SSH login was not tried.
+- Reject on the page while a terminal question waited: the `yes` was refused with "no longer pending (rejected)", exit 1, nothing was written.
+- Without a server `list` says so and names `boxa review serve`; `history` works. `temp` and `journal` were empty at the end.
+- The notifications came and went away after the decisions. The owner did not confirm their exact text.
+
+Two findings, neither against these criteria: a click on a proposal's notification needs `boxa review open` first, now issue [23](23-proposal-notification-link.md), and `boxa remove` fails on a stopped Container, now [remove-stopped-container 01](../../remove-stopped-container/issues/01-remove-with-a-stopped-container.md).

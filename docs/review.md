@@ -344,17 +344,17 @@ click, the default-browser launch, and Approve, Restore and Reject in a
 Firefox-based browser and in Edge. Since 2026-12-25 also the page of a rebase
 state from the notification, a server the launcher starts (from a terminal and
 from T3, racing launchers, a crash, the end with the last Container), and replacing and removing toasts, also after
-`kill -9` of the server.
+`kill -9` of the server. Since 2026-12-27 also proposals from a real boxa Container
+through its mounted outbox, decided and restored in a terminal alone.
 
 The launcher sends the same DANGER notification when a protected Container
 starts without a terminal (T3), unless the server did, and it opens the same
 page; on a terminal it prints the `DANGER` block.
 
-**Not verified:** the review in a terminal alone on a host, the replacement
+**Not verified:** a review over a real SSH login, the replacement
 after a kill with real Windows notifications,
 WSL mirrored mode, native Linux with `notify-send`, macOS,
-a proposal from a real boxa Container through its mounted outbox, and
-`wslpath` with a changed automount root on a real WSL. These are tested in
+and `wslpath` with a changed automount root on a real WSL. These are tested in
 a Container only, with real processes and a stand-in for the host engine
 and for `wslpath`.
 

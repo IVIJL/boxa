@@ -96,3 +96,5 @@ Design decisions and deviations:
 **2026-12-25, Codex review of issue 18, round 4 (43770e7..3eca8b5):** clean. Open: host tests 17 and 18.
 
 **2026-12-25, closed on host evidence:** host test 18 passed (`.scratch/tmp/handoffs/host-test-18-result.md`, code of `f55bd12`). One test of `Server` fails while a protected Container runs on the engine and passed without one. Exception: Docker Desktop switched off was skipped with the owner's consent; that case is proven in tests only. Follow-ups: issues [20](20-danger-notification-page.md) and [22](22-guard-output-in-editors.md).
+
+**2026-12-27, owner decision:** "The link of a proposal still needs a session" no longer holds. The notification of a proposal gets a one-time link too, see issue [23](23-proposal-notification-link.md).
