@@ -7,16 +7,18 @@ local PRDs, issues and handoffs; GitHub Issues is not used for Boxa work.
 
 ### Active
 
-None.
+| Feature | Artifact | Next action | Last reviewed |
+| ------- | -------- | ----------- | ------------- |
+| T3 Lab web client and delegation between Projects | [ADR 0043](../docs/adr/0043-t3-lab-web-client.md) · [ADR 0042](../docs/adr/0042-t3-boxa-collaboration.md) · [Issue 01](t3-boxa-collaboration/issues/01-restrict-thread-cooperation.md) · [Proof](t3-boxa-collaboration/proof/README.md) | [02](t3-boxa-collaboration/issues/02-port-lab-0-1-18.md) done. [WSL rehearsal](t3-boxa-collaboration/proof/port-0.1.18/HOST-result.md) passed. Live 0.1.18 on `77fd544` passed migration, history, picker reopen, provider readiness and terminal checks. Owner to try [interactive checks](t3-boxa-collaboration/proof/port-0.1.18/HOST.md) when convenient. [10](t3-boxa-collaboration/issues/10-fork-context-prototype.md) done, [results](t3-boxa-collaboration/proof/fork-context/README.md): the source patch moved from 0.1.16 to 0.1.18 with small repairs. [11](t3-boxa-collaboration/issues/11-fork-send-prototype.md) done, [results](t3-boxa-collaboration/proof/fork-send/README.md): the send and wake patch moved with one import conflict and runs together with 10. [12](t3-boxa-collaboration/issues/12-build-and-deliver-web-client.md) done, [results](t3-boxa-collaboration/proof/client-delivery/README.md): repeatable build, install without a compiler and rollback proved in isolation. No trial yet, a lower Boxa permission choice is lost on the switch. Next: owner to decide on fixing that in the send module and on the changes proposed to ADR 0043. [03](t3-boxa-collaboration/issues/03-upstream-authorization.md)–09 remain on hold. No outreach, publication or live delegation. | 2026-12-27 |
 
 ### Planned
 
 | Feature | Artifact | Next action | Last reviewed |
 | ------- | -------- | ----------- | ------------- |
-| T3 collaboration between Boxa Projects | [Issue 01](t3-boxa-collaboration/issues/01-restrict-thread-cooperation.md) · [T3 0.1.18 port](t3-boxa-collaboration/issues/02-port-lab-0-1-18.md) · [WSL rehearsal](t3-boxa-collaboration/proof/port-0.1.18/HOST-result.md) | Decide how to restrict delegated work to approved Boxa providers and Projects before restoring T3 MCP in Containers. | 2026-12-22 |
+| T3 Lab permissions during a pending send | [Issue 01](t3-lab-permissions/issues/01-honor-lower-mode-on-send.md) · [Evidence](t3-boxa-collaboration/proof/fork-send/README.md) | Priority follow-up, ready for a separate session. Confirmed for Codex on HOST in the isolated [issue 12 run](t3-boxa-collaboration/proof/client-delivery/e2e-notes.md#defects). | 2026-12-27 |
 | Boxa dashboard in the browser | [Issue 01](boxa-dashboard/issues/01-live-dashboard-design.md) · [Notes](boxa-dashboard/NOTES.md) | Grill live Project controls, network logs, CLI updates and the rebase approval flow with Claude. Draft a PRD and proposed ADR for independent review before implementation. | 2026-12-22 |
 | Forge access broker | `forge-access-broker/NOTES.md` | Grill the `glab`, `gh` and Git transport threat model, then decide whether to create a PRD. | 2026-08-28 |
-| Memory-pressure livelock | `memory-pressure-livelock/PRD.md` | Grill the PRD and validate nested-cgroup feasibility before splitting it into issues. | 2026-08-28 |
+| Memory-pressure livelock | [PRD](memory-pressure-livelock/PRD.md) · [Issue 01](memory-pressure-livelock/issues/01-bound-inner-workloads.md) | Triage the August Docker daemon incident and December parallel workloads together. Discuss the design and check nested cgroup feasibility before implementation. | 2026-12-27 |
 
 ### Waiting for human
 
