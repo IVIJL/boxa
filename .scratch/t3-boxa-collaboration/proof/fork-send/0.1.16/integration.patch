@@ -1,0 +1,128 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 43b91ff6..4fd3d36d 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -581,6 +581,8 @@ function createPromptHistoryReader(input: {
+   };
+ }
+ 
++import { useBoxaProviders, useBoxaSend } from "../boxa/send";
++
+ export default function ChatView(props: ChatViewProps) {
+   const gt = useGT();
+   const messages = useMessages();
+@@ -1233,7 +1235,7 @@ export default function ChatView(props: ChatViewProps) {
+     localServerError === null && visibleThreadError === serverRuntime?.lastError;
+   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
+     .settings.defaultRuntimeMode;
+-  const runtimeMode =
++  const nativeRuntimeMode =
+     composerRuntimeMode ??
+     (isServerThread ? activeThread?.runtimeMode : undefined) ??
+     defaultRuntimeMode;
+@@ -1559,12 +1561,18 @@ export default function ChatView(props: ChatViewProps) {
+         worktreePath: activeThread?.worktreePath ?? null,
+       })
+     : null;
+-  const providerStatuses = resolveProvidersForCwd(
++  const nativeProviderStatuses = resolveProvidersForCwd(
+     (providerEnvironmentId === undefined
+       ? undefined
+       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
+     gitCwd,
+   );
++  const providerStatuses = useBoxaProviders(
++    nativeProviderStatuses,
++    environmentId,
++    activeProject?.id ?? null,
++    multipleModelSelections !== null,
++  );
+   const composerModelSelectionApplies = draftModelSelectionApplies(
+     { modelSelectionExplicit: composerModelSelectionExplicit },
+     threadHasStarted(activeThread),
+@@ -1681,6 +1689,19 @@ export default function ChatView(props: ChatViewProps) {
+     setLocalServerErrorsByThreadKey,
+     setLocalDraftErrorsByDraftId,
+   });
++  const boxa = useBoxaSend({
++    environmentId,
++    threadKey: routeThreadKey,
++    draftTarget: composerDraftTarget,
++    thread: activeThread,
++    projectId: activeProject?.id ?? null,
++    provider: activeProviderStatus,
++    multipleModels: multipleModelSelections !== null,
++    runtimeMode: nativeRuntimeMode,
++    composerRef,
++    reportError: (message) => setThreadError(threadId, message),
++  });
++  const { runtimeMode } = boxa;
+   const {
+     pendingApprovals,
+     pendingUserInputs,
+@@ -3437,7 +3458,7 @@ export default function ChatView(props: ChatViewProps) {
+ 
+   const {
+     getModelDisabledReason,
+-    handleRuntimeModeChangeStable,
++    handleRuntimeModeChangeStable: nativeRuntimeModeChange,
+     onEnvModeChangeStable,
+     onProviderModelSelectStable,
+     onStartFromOriginChange,
+@@ -3461,6 +3482,7 @@ export default function ChatView(props: ChatViewProps) {
+     setPendingServerThreadStartFromOriginByThreadId,
+     scheduleComposerFocus: scheduleComposerFocusStable,
+   });
++  const handleRuntimeModeChangeStable = boxa.modeChange(nativeRuntimeModeChange);
+   const { onResume, isResuming } = useComposerResume({
+     environmentId,
+     routeThreadKey,
+@@ -3482,6 +3504,7 @@ export default function ChatView(props: ChatViewProps) {
+     setThreadError,
+   });
+   const { onSend, captureDetachedSend } = useComposerSend({
++    boxa,
+     environmentId,
+     workspaceMissing: missingWorkspace !== null,
+     routeThreadKey,
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 6fde79ab..fb5b88d9 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -224,7 +224,10 @@ type DraftEnvironmentRouting = ReturnType<typeof useDraftEnvironmentRouting>;
+ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
+ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
+ 
++import type { BoxaSend } from "../../boxa/send";
++
+ interface ComposerSendInput {
++  readonly boxa: BoxaSend;
+   readonly workspaceMissing?: boolean;
+   readonly environmentId: EnvironmentId;
+   readonly routeThreadKey: string;
+@@ -1202,10 +1205,17 @@ export function useComposerSend(input: ComposerSendInput) {
+       multipleTargets.push(resolved);
+     }
+ 
++    const boxaCheck = input.boxa.beforeSend({
++      selection: ctxSelectedModelSelection,
++      detached: detachedOverride !== undefined,
++    });
++    if (boxaCheck !== null && !(await boxaCheck)) return;
++
+     const draftBeforePreparation = useComposerDraftStore
+       .getState()
+       .getComposerDraft(composerDraftTarget);
+     const draftChangedDuringPreparation = () => {
++      if (input.boxa.modeChanged()) return true;
+       if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
+         return true;
+       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+@@ -1332,6 +1342,7 @@ export function useComposerSend(input: ComposerSendInput) {
+       const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
+         left.length === right.length && left.every((id, index) => id === right[index]);
+       const draftChangedSinceSend = () => {
++        if (input.boxa.modeChanged()) return true;
+         const liveDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+         const onCurrentThread = isCurrentRouteThread();
+         if (onCurrentThread && composerRef.current?.hasPendingAttachments() === true) return true;

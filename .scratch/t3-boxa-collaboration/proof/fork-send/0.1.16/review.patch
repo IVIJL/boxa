@@ -1,0 +1,265 @@
+diff -ruN frozen/integration.patch final/integration.patch
+--- frozen/integration.patch
++++ final/integration.patch
+@@ -86,7 +86,7 @@
+      workspaceMissing: missingWorkspace !== null,
+      routeThreadKey,
+ diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+-index 6fde79ab..7929a671 100644
++index 6fde79ab..fb5b88d9 100644
+ --- a/apps/web/src/components/chat/useComposerSend.ts
+ +++ b/apps/web/src/components/chat/useComposerSend.ts
+ @@ -224,7 +224,10 @@ type DraftEnvironmentRouting = ReturnType<typeof useDraftEnvironmentRouting>;
+@@ -100,7 +100,7 @@
+    readonly workspaceMissing?: boolean;
+    readonly environmentId: EnvironmentId;
+    readonly routeThreadKey: string;
+-@@ -1202,6 +1205,12 @@ export function useComposerSend(input: ComposerSendInput) {
++@@ -1202,10 +1205,17 @@ export function useComposerSend(input: ComposerSendInput) {
+        multipleTargets.push(resolved);
+      }
+  
+@@ -113,3 +113,16 @@
+      const draftBeforePreparation = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
++     const draftChangedDuringPreparation = () => {
+++      if (input.boxa.modeChanged()) return true;
++       if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
++         return true;
++       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
++@@ -1332,6 +1342,7 @@ export function useComposerSend(input: ComposerSendInput) {
++       const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
++         left.length === right.length && left.every((id, index) => id === right[index]);
++       const draftChangedSinceSend = () => {
+++        if (input.boxa.modeChanged()) return true;
++         const liveDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
++         const onCurrentThread = isCurrentRouteThread();
++         if (onCurrentThread && composerRef.current?.hasPendingAttachments() === true) return true;
+diff -ruN frozen/module/send/index.ts final/module/send/index.ts
+--- frozen/module/send/index.ts
++++ final/module/send/index.ts
+@@ -103,6 +103,11 @@
+     /** Sent for a thread that is no longer on screen, as after dictation. */
+     readonly detached: boolean;
+   }) => Promise<boolean> | null;
++  /**
++   * Whether another mode is on screen than the one being sent. T3 asks wherever it asks whether
++   * its draft changed, because the user's choice is not part of that draft.
++   */
++  readonly modeChanged: () => boolean;
+ }
+ 
+ export function useBoxaSend(input: {
+@@ -240,5 +245,7 @@
+       };
+       return check();
+     },
++    modeChanged: () =>
++      config !== null && live.current?.threadKey === threadKey && live.current.mode !== runtimeMode,
+   };
+ }
+diff -ruN frozen/module/send/picker.browser.test.ts final/module/send/picker.browser.test.ts
+--- frozen/module/send/picker.browser.test.ts
++++ final/module/send/picker.browser.test.ts
+@@ -73,6 +73,21 @@
+   expect(double.wakes()).toHaveLength(2);
+ });
+ 
++it("finishes a wake although an older status poll ran out of time", async () => {
++  using lab = open();
++  const { double, picker } = lab;
++  double.holdStatus();
++  const unsubscribe = picker.subscribe(() => {});
++  await drainMessages();
++  const held = double.holdWakes();
++  const wake = picker.wake(TARGET);
++  expect(await state(wake)).toBe("waiting");
++  vi.advanceTimersByTime(15_000);
++  held.finish();
++  expect(await state(wake)).toBe("done");
++  unsubscribe();
++});
++
+ it("passes on the picker's own reason", async () => {
+   using lab = open();
+   const { double, picker } = lab;
+diff -ruN frozen/module/send/picker.ts final/module/send/picker.ts
+--- frozen/module/send/picker.ts
++++ final/module/send/picker.ts
+@@ -50,6 +50,7 @@
+   let bridge: Promise<HTMLIFrameElement> | null = null;
+   let current = EMPTY;
+   let checks = 0;
++  let waiting = 0;
+   // Raised by every check, so a poll that started before it cannot overwrite its result.
+   let epoch = 0;
+   let polling = false;
+@@ -97,16 +98,22 @@
+     const frame = await connect();
+     return new Promise((resolve, reject) => {
+       const { port1, port2 } = new MessageChannel();
++      waiting += 1;
+       const timeout = setTimeout(() => {
+         // Closing the port drops a late reply.
+         port1.close();
+-        frame.remove();
+-        bridge = null;
++        waiting -= 1;
++        // A status that got no answer must not take the frame from a wake still running in it.
++        if (waiting === 0) {
++          frame.remove();
++          bridge = null;
++        }
+         reject(new Error("Boxa did not answer in time. Check it in Projects, then send again."));
+       }, timeoutMs);
+       port1.onmessage = ({ data }: MessageEvent<Reply | null>) => {
+         clearTimeout(timeout);
+         port1.close();
++        waiting -= 1;
+         if (data && !data.error) resolve(data);
+         else reject(new Error(typeof data?.error === "string" ? data.error : OFFLINE));
+       };
+diff -ruN frozen/module/send/send.browser.test.tsx final/module/send/send.browser.test.tsx
+--- frozen/module/send/send.browser.test.tsx
++++ final/module/send/send.browser.test.tsx
+@@ -1,10 +1,12 @@
+ // oxlint-disable t3code/no-mock-soup-in-tests -- The socket and the picker's frame are the only fake layers, as in T3's own ChatView tests.
+ // Whole sends through T3's real composer. The picker double runs the Lab's own bridge.js.
++import { ORCHESTRATION_V2_WS_METHODS, type OrchestrationV2Command } from "@t3tools/contracts";
+ import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
+ import { describe, expect, it, vi } from "vite-plus/test";
+ import { page } from "vite-plus/test/browser";
+ 
+-import { type FakeDriver, rejectPendingCommand } from "../../../test/fakeEnvironment";
++import { answerRpc, type FakeDriver, rejectPendingCommand } from "../../../test/fakeEnvironment";
+ import {
+   CLAUDE_BOXA,
+   CLAUDE_HOST,
+@@ -300,6 +302,41 @@
+     });
+   });
+ 
++  it.each([false, true])(
++    "while T3 declines an approval, a lower mode stops the send (%s)",
++    async (lowered) => {
++      using picker = openLab();
++      const name = `approval-${lowered}-${instanceId}`;
++      await using app = await openSendApp({ threads: [{ name, instanceId, approval: true }] });
++      const declined = Promise.withResolvers<void>();
++      const types: string[] = [];
++      using _server = answerRpc(
++        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
++        (command: OrchestrationV2Command) => {
++          types.push(command.type);
++          const accepted = Effect.succeed({ sequence: 1_000 + types.length });
++          return command.type === "runtime-request.respond"
++            ? Effect.promise(() => declined.promise).pipe(Effect.andThen(accepted))
++            : accepted;
++        },
++      );
++      await app.type("do this instead");
++      await app.pressEnter();
++      await vi.waitFor(() => expect(types).toEqual(["runtime-request.respond"]));
++      if (lowered) await pickPermission("Supervised");
++      declined.resolve();
++      if (lowered) {
++        await expect.element(shows("Send again when it's ready.")).toBeVisible();
++      } else {
++        await vi.waitFor(() => expect(types).toContain("message.dispatch"));
++      }
++      await quiet();
++      expect(types.filter((type) => type === "message.dispatch")).toHaveLength(lowered ? 0 : 1);
++      expect(app.editor.element().textContent.includes("do this instead")).toBe(lowered);
++      expect(picker.wakes()).toHaveLength(1);
++    },
++  );
++
+   it("leaves a failure of T3's own send to T3", async () => {
+     using picker = openLab();
+     await using app = await openSendApp({
+diff -ruN frozen/module/send/testing/app.tsx final/module/send/testing/app.tsx
+--- frozen/module/send/testing/app.tsx
++++ final/module/send/testing/app.tsx
+@@ -3,12 +3,16 @@
+ import { createMemoryHistory } from "@tanstack/react-router";
+ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+ import {
++  NodeId,
+   ORCHESTRATION_V2_WS_METHODS,
+   ProviderInstanceId,
++  ProviderSessionId,
++  RuntimeRequestId,
+   ThreadId,
+   WS_METHODS,
+ } from "@t3tools/contracts";
+ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
++import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+ import { expect, vi } from "vite-plus/test";
+ import { cdp, page, userEvent } from "vite-plus/test/browser";
+@@ -125,8 +129,25 @@
+ export interface AppThread {
+   readonly name: string;
+   readonly instanceId: string;
++  /** The agent waits for the user to approve a command. */
++  readonly approval?: true;
+ }
+ 
++const pendingApproval = (name: string) => ({
++  id: RuntimeRequestId.make(`approval-${name}`),
++  nodeId: NodeId.make(`approval-${name}`),
++  providerTurnId: null,
++  nativeRequestRef: null,
++  kind: "command" as const,
++  status: "pending" as const,
++  responseCapability: {
++    type: "live" as const,
++    providerSessionId: ProviderSessionId.make(`session-${name}`),
++  },
++  createdAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
++  resolvedAt: null,
++});
++
+ export async function openSendApp(input: {
+   readonly threads: ReadonlyArray<AppThread>;
+   /** Opens an unsent thread of this name first, on this instance. */
+@@ -138,12 +159,13 @@
+   await using stack = new AsyncDisposableStack();
+   await page.viewport(1500, 950);
+   sessionStorage.clear();
+-  const fixtures = input.threads.map(({ name, instanceId }) =>
+-    threadWithHistory(name, 1, {
++  const fixtures = input.threads.map(({ name, instanceId, approval }) => ({
++    ...threadWithHistory(name, 1, {
+       instanceId: ProviderInstanceId.make(instanceId),
+       model: modelOf(instanceId),
+     }),
+-  );
++    ...(approval ? { runtimeRequests: [pendingApproval(name)] } : {}),
++  }));
+   stack.use(
+     installFakeEnvironment(fixtures, {
+       acceptCommands: true,
+diff -ruN frozen/module/send/testing/picker.ts final/module/send/testing/picker.ts
+--- frozen/module/send/testing/picker.ts
++++ final/module/send/testing/picker.ts
+@@ -83,7 +83,16 @@
+       };
+       child.postMessage = ((data: unknown, target: string, ports: MessagePort[]) => {
+         if (target !== origin) throw new Error(`App posted to ${target}`);
+-        receive({ source: parent, origin: APP_ORIGIN, data: structuredClone(data), ports });
++        receive({
++          source: parent,
++          origin: APP_ORIGIN,
++          data: structuredClone(data),
++          // Nothing answers from a frame that is gone.
++          ports: ports.map((port) => ({
++            postMessage: (answered: unknown) => frame.isConnected && port.postMessage(answered),
++            close: () => port.close(),
++          })),
++        });
+       }) as typeof child.postMessage;
+       const self = {
+         addEventListener: (_type: string, listener: typeof receive) => {

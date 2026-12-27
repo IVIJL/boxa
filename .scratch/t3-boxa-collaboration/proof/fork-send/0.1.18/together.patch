@@ -1,0 +1,25 @@
+diff -ruN a/together.browser.test.tsx b/together.browser.test.tsx
+--- a/together.browser.test.tsx
++++ b/together.browser.test.tsx
+@@ -1,6 +1,9 @@
+ // oxlint-disable t3code/no-mock-soup-in-tests -- The socket and the picker's frame are the only fake layers.
+ // Runs with the context module of issue 10 and the send module installed side by side.
+-import { ORCHESTRATION_V2_WS_METHODS, type OrchestrationV2Command } from "@t3tools/contracts";
++import {
++  ORCHESTRATION_V2_WS_METHODS,
++  type OrchestrationV2Command,
++} from "@t3tools/contracts/orchestrationV2";
+ import type * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
+ import { expect, it, vi } from "vite-plus/test";
+@@ -18,10 +21,6 @@
+   ]);
+   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+ });
+-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+-  ...(await original()),
+-  trackRpcRequestSent: () => {},
+-}));
+ vi.mock("./send/frame", () => import("./send/testing/picker"));
+ 
+ it("wakes a Boxa and sends while Claude's context row stays on the 400k scale", async () => {

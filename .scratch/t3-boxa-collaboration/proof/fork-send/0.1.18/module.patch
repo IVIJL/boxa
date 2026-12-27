@@ -1,0 +1,74 @@
+diff -ruN a/send/send.browser.test.tsx b/send/send.browser.test.tsx
+--- a/send/send.browser.test.tsx
++++ b/send/send.browser.test.tsx
+@@ -1,6 +1,9 @@
+ // oxlint-disable t3code/no-mock-soup-in-tests -- The socket and the picker's frame are the only fake layers, as in T3's own ChatView tests.
+ // Whole sends through T3's real composer. The picker double runs the Lab's own bridge.js.
+-import { ORCHESTRATION_V2_WS_METHODS, type OrchestrationV2Command } from "@t3tools/contracts";
++import {
++  ORCHESTRATION_V2_WS_METHODS,
++  type OrchestrationV2Command,
++} from "@t3tools/contracts/orchestrationV2";
+ import type * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
+ import { describe, expect, it, vi } from "vite-plus/test";
+@@ -33,10 +36,6 @@
+     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+   },
+ );
+-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+-  ...(await original()),
+-  trackRpcRequestSent: () => {},
+-}));
+ vi.mock("./frame", () => import("./testing/picker"));
+ 
+ const ASLEEP = "This Project's Boxa is asleep. It starts when you send a message.";
+diff -ruN a/send/t3.ts b/send/t3.ts
+--- a/send/t3.ts
++++ b/send/t3.ts
+@@ -7,7 +7,9 @@
+ import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+ import { composerTargetKey, type ComposerThreadTarget } from "../../composerDraftStore";
+ 
+-export type { ModelSelection, RuntimeMode, ServerProvider } from "@t3tools/contracts";
++export type { ModelSelection } from "@t3tools/contracts/modelSelection";
++export type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++export type { ServerProvider } from "@t3tools/contracts/server";
+ export type { ComposerThreadTarget };
+ export type { ComposerHandleRef } from "../../composerHandleContext";
+ 
+diff -ruN a/send/testing/app.tsx b/send/testing/app.tsx
+--- a/send/testing/app.tsx
++++ b/send/testing/app.tsx
+@@ -4,13 +4,13 @@
+ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+ import {
+   NodeId,
+-  ORCHESTRATION_V2_WS_METHODS,
+-  ProviderInstanceId,
+   ProviderSessionId,
+   RuntimeRequestId,
+   ThreadId,
+-  WS_METHODS,
+-} from "@t3tools/contracts";
++} from "@t3tools/contracts/baseSchemas";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
+ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+ import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+diff -ruN a/send/testing/native.browser.test.tsx b/send/testing/native.browser.test.tsx
+--- a/send/testing/native.browser.test.tsx
++++ b/send/testing/native.browser.test.tsx
+@@ -24,10 +24,6 @@
+     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+   },
+ );
+-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+-  ...(await original()),
+-  trackRpcRequestSent: () => {},
+-}));
+ 
+ it.each([CLAUDE_BOXA, CLAUDE_HOST, CODEX_BOXA, CODEX_HOST])(
+   "without the Lab's tag T3 sends to %s as it always does",
