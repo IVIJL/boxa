@@ -373,10 +373,11 @@ class ReviewService:
 
         Its link starts a session once, for the page of the proposal or for the
         list. When it was used, no browser session is left and the proposal
-        still waits, a notification with a new link takes its place without a
-        new alert. One that could not be delivered is tried again after a
-        minute. The store's lock is not held: a desktop can take 30 seconds,
-        and a decision must not wait for it.
+        still waits, a notification with a new link takes its place. It alerts:
+        a quiet one is not noticed, and only a click can make it due. One that
+        could not be delivered is tried again after a minute. The store's lock
+        is not held: a desktop can take 30 seconds, and a decision must not
+        wait for it.
         Returns how many were due.
         """
         pending = self.store.pending()
@@ -399,13 +400,13 @@ class ReviewService:
         failed = []
         batch = groups(new)
         for group in batch:
-            failed += self._announce(platform, group, instance, base_url, False)
+            failed += self._announce(platform, group, instance, base_url)
         used = {tag for tag, ticket in self._links.items() if not self.store.has_ticket(ticket)}
         if used and not has_session():
             again = groups(due(in_summary())) if "" in used else []
             again += [[r] for r in due(pending) if self._announced.get(r["id"]) in used - {""}]
             for group in again:
-                failed += self._announce(platform, group, instance, base_url, True)
+                failed += self._announce(platform, group, instance, base_url)
             batch += again
         if failed:
             # Never silent: without a notification the user learns about
@@ -414,7 +415,7 @@ class ReviewService:
                      "desktop notification backend. See them with: boxa review list")
         return len(batch)
 
-    def _announce(self, platform, group: list, instance: str, base_url: str, quiet: bool) -> list:
+    def _announce(self, platform, group: list, instance: str, base_url: str) -> list:
         """Send one notification for ``group``; the proposals whose
         notification failed now and not already the last time.
 
@@ -435,8 +436,8 @@ class ReviewService:
         secret, done = self.store.create_ticket(instance, page, None), False
         ticket = hashlib.sha256(secret.encode()).hexdigest()
         try:
-            done = platform.notify(title, body, f"{base_url}/auth/{secret}", tag or None, hint="",
-                                   quiet=quiet) is not False
+            done = platform.notify(title, body, f"{base_url}/auth/{secret}", tag or None,
+                                   hint="") is not False
         finally:
             if not done:
                 self.store.drop_ticket(ticket)

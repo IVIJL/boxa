@@ -17,7 +17,7 @@ What is load-bearing here:
     no content, no attribution note and no credential;
   * the link starts a session once, for the page of the proposal or for the
     list, and ends with what it announced, whoever decided it (issue 23);
-  * a used link of a proposal that still waits is replaced without an alert
+  * a used link of a proposal that still waits is replaced, with an alert,
     when no session is left; an undelivered one is void and tried again;
   * opening a page or a link never approves anything;
   * ``boxa review list`` and ``boxa review open`` are the host-only way to
@@ -364,7 +364,7 @@ class Links(unittest.TestCase):
         self.notify()
         self.assertEqual(self.leads_to(new), "/")
 
-    def test_a_used_link_without_a_session_gets_a_new_one_without_an_alert(self):
+    def test_a_used_link_without_a_session_gets_a_new_one_that_alerts(self):
         rec, = self.propose()
         old = self.announced()
         self.later += 3 * 24 * 3600
@@ -374,7 +374,7 @@ class Links(unittest.TestCase):
         self.sessions_end()
         new = self.announced()
         self.assertEqual((new["proposal"], new["quiet"], new["body"]),
-                         (rec["id"], True, old["body"]))
+                         (rec["id"], False, old["body"]))
         self.assertEqual(self.notify(), 0)
         self.assertEqual(self.desktop.cleared, [])
         self.assert_void(old, "used already")
@@ -405,7 +405,7 @@ class Links(unittest.TestCase):
         self.assertEqual(self.notify(), 0)
         self.sessions_end()
         note = self.announced()
-        self.assertEqual((note["proposal"], note["quiet"]), (None, True))
+        self.assertEqual((note["proposal"], note["quiet"]), (None, False))
         self.assertIn("3 proposed changes", note["body"])
         self.assertEqual(self.leads_to(note), "/")
         # Two are no summary any more: each gets its own, and the summary goes.
@@ -415,7 +415,7 @@ class Links(unittest.TestCase):
         self.notify()
         notes = self.sent()
         self.assertEqual({(n["proposal"], n["quiet"]) for n in notes},
-                         {(r["id"], True) for r in recs[2:]})
+                         {(r["id"], False) for r in recs[2:]})
         self.assertEqual(self.notify(), 0)
         self.assertEqual(self.desktop.cleared, [[""]])
         self.assertEqual([self.leads_to(n) for n in notes],
@@ -453,7 +453,7 @@ class Links(unittest.TestCase):
         self.assertEqual(self.notify(dead), 1)
         self.assertEqual(self.valid(), 0)
         self.a_minute_passes()
-        self.assertTrue(self.announced()["quiet"], "it was announced before")
+        self.assertFalse(self.announced()["quiet"], "it was not seen yet")
 
     def test_a_slow_desktop_holds_up_no_decision(self):
         test = self
@@ -774,7 +774,7 @@ class HostCommands(unittest.TestCase):
                 if len(recorder.notifications) > 1:
                     break
                 threading.Event().wait(0.05)
-        self.assertTrue(recorder.notifications[1]["quiet"])
+        self.assertFalse(recorder.notifications[1]["quiet"])
         stop.set()
         thread.join(10)
         self.assertIsNone(self.f.svc.store.read_server_info())

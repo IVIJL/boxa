@@ -529,9 +529,9 @@ Continuing is not one of them: that is a Git command, and the guard asks then.
 **One state, one notification.** The server and the launcher use one record,
 whoever finds the state first. A notification that could not be sent is tried
 again after a minute. Three or more states at once give one summary. When the
-server restarts, or the link was used and no browser session is left, the
-notification is replaced without a new alert, so its click works again. What
-happens to old notifications is in
+server restarts, the notification is replaced without a new alert, so its click
+works again. When the link was used and no browser session is left, the new
+notification pops up. What happens to old notifications is in
 [review.md](review.md#old-notifications).
 
 Still unverified: `git bisect visualize` with `gitk` (not installed where

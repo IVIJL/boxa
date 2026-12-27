@@ -1057,7 +1057,7 @@ class Announce(Base):
         path = second["url"][len(other.base_url):]
         self.assertEqual(rs.Browser(other).get(path)[0], 303)
 
-    def test_a_used_link_without_a_session_gets_a_new_one(self):
+    def test_a_used_link_without_a_session_gets_a_new_one_that_alerts(self):
         now = [time.time()]
         self.svc.store.clock = self.fx.server.clock = lambda: now[0]
         self.fx.plant()
@@ -1067,9 +1067,35 @@ class Announce(Base):
         self.notify()
         self.assertEqual(len(self.desktop.notifications), 1, "the session still works")
         now[0] += 31 * 60
+        self.assertEqual(self.notify(), 1)
+        self.assertEqual(self.notify(), 0)
+        self.assertEqual([n["quiet"] for n in self.desktop.notifications], [False, False])
+        self.assertEqual(len([m for m in self.fx.log if "DANGER: rebase state" in m]), 1)
+        # The next server only puts its own link there.
+        path = self.desktop.notifications[1]["url"][len(self.fx.server.base_url):]
+        self.assertEqual(rs.Browser(self.fx.server).get(path)[0], 303)
+        now[0] += 31 * 60
+        other = rs.start_server(self.svc)
+        self.addCleanup(other.shutdown)
+        self.svc = ReviewService(self.fx.paths, log=self.fx.log.append)
+        self.assertEqual(self.notify(server=other), 0)
+        self.assertTrue(self.desktop.notifications[2]["quiet"])
+
+    def test_the_used_link_of_a_summary_gets_a_new_one_that_alerts(self):
+        now = [time.time()]
+        self.svc.store.clock = self.fx.server.clock = lambda: now[0]
+        for name in ("a", "b", "c"):
+            self.fx.git("worktree", "add", "-q", "--detach",
+                        os.path.join(self.fx.project, ".worktrees", name))
+            self.fx.plant(os.path.join(self.fx.gitdir, "worktrees", name))
+        self.notify()
+        path = self.desktop.notifications[0]["url"][len(self.fx.server.base_url):]
+        self.assertEqual(rs.Browser(self.fx.server).get(path)[0], 303)
+        now[0] += 31 * 60
         self.notify()
         self.notify()
-        self.assertEqual([n["quiet"] for n in self.desktop.notifications], [False, True])
+        self.assertEqual([(n["proposal"], n["quiet"]) for n in self.desktop.notifications],
+                         [(danger.SUMMARY_TAG, False)] * 2)
 
     def test_a_notification_that_failed_is_due_again(self):
         class Dead(rs.Recorder):

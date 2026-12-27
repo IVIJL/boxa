@@ -550,7 +550,9 @@ class States:
     def _due(self, doc: dict, states: list, instance: str,
              has_session: Callable[[], bool]) -> tuple:
         """``(loud, quiet)``: states to announce, and those whose notification
-        needs a link that works. A kept state is compared as a whole."""
+        only gets the link of this server. A state whose link was used is
+        announced again: a quiet notification is not noticed. A kept state is
+        compared as a whole."""
         loud, quiet, now = [], [], time.monotonic()
         for state in states:
             rec = doc.get(state.id, {})
@@ -567,9 +569,11 @@ class States:
                 continue
             if rec.get("announced") != state.lines:
                 loud.append(state)
-            elif instance and (rec.get("instance") != instance or (
-                    not self.store.has_ticket(rec.get("ticket", "")) and not has_session())):
+            elif instance and rec.get("instance") != instance:
                 quiet.append(state)
+            elif instance and not self.store.has_ticket(rec.get("ticket", "")) \
+                    and not has_session():
+                loud.append(state)
         return loud, quiet
 
     def _withdraw(self, doc: dict, rec: dict, platform) -> None:
@@ -591,8 +595,8 @@ class States:
         notification has no click and names the terminal command.
 
         A state is announced once, whoever is first. After a restart of the
-        server, or when the link was used and no browser session is left, the
-        notification is replaced without a new alert."""
+        server the notification is replaced without a new alert. When the link
+        was used and no browser session is left, the new one alerts."""
         with self._lock(wait) as held:
             if not held:
                 return []  # another process looks at the same states now

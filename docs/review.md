@@ -265,8 +265,8 @@ anti-forgery token and the digest of what was shown ([below](#the-browser-sessio
   last thing that summary announced. There is no time limit, but every link ends
   with the server.
 - **A new link.** When the link was used, no browser session is left and the thing
-  still waits, a new notification with a new link takes the place of the old one,
-  without a new alert.
+  still waits, a new notification with a new link takes the place of the old one
+  and pops up. That needs a click first, so it does not repeat by itself.
 - **The exposure.** The link is a credential as long as it is valid, and a proposal
   can wait for days. Windows keeps it in the notification of your user, and any
   Windows process of that user can read it there. On macOS it is also in the
