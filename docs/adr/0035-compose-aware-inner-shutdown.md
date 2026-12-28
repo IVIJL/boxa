@@ -84,3 +84,57 @@ inner cleanup gets the configured stop grace of the Inner containers plus a
 margin, so no configured grace is cut short, also not for a caller that waits
 for less. The limits, outcomes and signals are described in
 [docker-in-docker.md](../docker-in-docker.md#graceful-shutdown).
+
+## Second amendment (2026-12-28): nothing without a verified target
+
+The first amendment kept the old behavior for every call that Docker answered,
+also with an error. An error in place of the identity then led to a stop and a
+removal by name, a refused removal led to the deletion of data, and a Container
+that took over a name right after the first listing was stopped instead of the
+listed one. The rule for exceptional states is now:
+
+- Nothing is done to a target whose identity is not verified.
+- Nothing is removed without a verified end.
+- Nothing is deleted without a confirmed removal.
+- No success is reported for an action that is not confirmed.
+
+The ordinary successful path keeps its actions, their order, its output and its
+exit status. It only asks more often.
+
+A target is the full ID, the exact name and the start time, read right after the
+first listing and before any wait for a person. The same ID, name and start time
+must be confirmed again before the Allow-for teardown, the Agent-browser
+closeout, the inner cleanup, the outer stop and the removal. An error, an empty
+answer or a malformed one is **unverified**. Like an unknown result it ends the
+work on that target. Only a successful empty list proves that a Container does
+not exist. A batch works on the targets of its one listing.
+
+"Boxa still stops and removes every requested outer Container" now holds for one
+case only: a confirmed failure of the inner cleanup itself on a verified target.
+A result of the cleanup that got lost is not a confirmed failure. An error of
+`docker stop` is not a proof of anything, so the removal needs a state of
+`exited`, `created` or `dead`. In a batch a target that failed does not enter its
+next phase, and the others finish.
+
+If the configured stop grace of the Inner containers cannot be read in full,
+their cleanup does not start and the Container is not stopped. A shorter limit in
+its place could cut a configured grace.
+
+With `--clean` the data is deleted only after a proof that the ID is gone and the
+name is free. The first missing answer or error ends the deletion, and the
+command says what was deleted, what is not confirmed and what was not touched.
+
+This replaces these sentences of the first amendment:
+
+- "The rule 'Boxa still stops and removes every requested outer Container' stays
+  for a cleanup that **failed with an answer**", which is now the narrower case
+  above.
+- "Behavior for answered calls is unchanged, except for two more messages".
+- "It reads them again before the inner cleanup, the outer stop, the removal and
+  the deletion of data", which left out the closeouts and did not say that an
+  error is not a confirmation.
+
+Docker cannot make an action depend on a name or a start time, and `boxa` holds no
+lock while it creates a Container. A short time between each check and its
+action therefore stays. It is described in
+[docker-in-docker.md](../docker-in-docker.md#checks-of-the-target).

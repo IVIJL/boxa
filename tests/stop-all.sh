@@ -23,9 +23,25 @@ cp "$SCRIPT_DIR/../scripts/shutdown-inner-containers.sh" "$TEST_BOXA_DIR/scripts
 printf '#!/bin/sh\nexit 0\n' > "$_TMPROOT/bin/ss"
 chmod +x "$_TMPROOT/bin/ss"
 
+# The two Containers have full IDs. A file state/<name> holds `running` or
+# `exited` and is gone after the removal.
+ID_ALPHA="$(printf 'a%063d' 1)"
+ID_BETA="$(printf 'b%063d' 2)"
+export ID_ALPHA ID_BETA
+
 cat > "$_TMPROOT/bin/docker" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$BOXA_STOP_TEST_DOCKER_LOG"
+
+# Set name, id and state of the Container with this name or full ID.
+load() {
+    case "$1" in
+        "$ID_ALPHA"|boxa-alpha) name=boxa-alpha id="$ID_ALPHA" ;;
+        "$ID_BETA"|boxa-beta) name=boxa-beta id="$ID_BETA" ;;
+        *) name='' id='' ;;
+    esac
+    state="$(cat "$BOXA_STOP_TEST_STATE/${name:-none}" 2>/dev/null)"
+}
 
 case "${1:-}" in
     ps)
@@ -46,9 +62,18 @@ case "${1:-}" in
             if [ "${BOXA_STOP_TEST_FAIL_LIST:-}" = true ]; then
                 exit 1
             fi
-            if [ "${BOXA_STOP_TEST_EMPTY:-}" != true ]; then
-                printf '%s\n' boxa-alpha boxa-beta boxa_traefik boxa_dns
-            fi
+            [ "${BOXA_STOP_TEST_EMPTY:-}" != true ] || exit 0
+            filter=.
+            for arg in "$@"; do
+                case "$arg" in name=*|id=*) filter="${arg#*=}" ;; esac
+            done
+            for container in boxa-alpha boxa-beta boxa_traefik boxa_dns; do
+                load "$container"
+                [ -n "$state" ] || [[ "$container" == boxa_* ]] || continue
+                [ -n "$id" ] || id="$(printf 'c%063d' 3)"
+                [[ "$container" =~ $filter || "$id" = "$filter" ]] || continue
+                printf '%s\t%s\n' "$container" "$id"
+            done
         elif [[ " $* " == *" name=^boxa- "* ]]; then
             if [ ! -f "$BOXA_STOP_TEST_STOPPED" ]; then
                 printf '%s\n' boxa-alpha boxa-beta
@@ -83,24 +108,36 @@ case "${1:-}" in
             fi
             case "${BOXA_STOP_TEST_INNER_FAIL_PROJECT:-}" in
                 all) exit 1 ;;
-                alpha|beta)
-                    [[ " $* " == *" boxa-${BOXA_STOP_TEST_INNER_FAIL_PROJECT} "* ]] && exit 1
-                    ;;
+                alpha) [[ " $* " == *" $ID_ALPHA "* ]] && exit 1 ;;
+                beta) [[ " $* " == *" $ID_BETA "* ]] && exit 1 ;;
             esac
         fi
+        [[ "$*" != *"docker info"* ]] || echo "boxa-stop-grace 0"
         ;;
     inspect)
         if [ "${BOXA_STOP_TEST_UP:-}" = true ] && [[ "$*" == *".State.Status"* ]]; then
             printf '%s\n' running
             exit 0
         fi
+        load "${*: -1}"
+        if [ -n "$state" ] && [[ "$*" == *".State.StartedAt"* ]]; then
+            printf '%s /%s 2026-12-28T10:00:00.123456789Z %s 45\n' "$id" "$name" "$state"
+            exit 0
+        fi
         exit 1
         ;;
+    volume)
+        if [ "${2:-}" = ls ]; then
+            printf 'boxa-alpha-%s\n' history docker gh glab jobs t3 other-gh
+        fi
+        ;;
     stop)
-        if [[ " $* " == *" boxa-alpha "* ]]; then
-            if [ "${BOXA_STOP_TEST_FAIL_BATCH:-}" = true ]; then
-                exit 1
-            fi
+        load "$2"
+        if [ "$name" = boxa-alpha ] && [ "${BOXA_STOP_TEST_FAIL_BATCH:-}" = true ]; then
+            exit 1
+        fi
+        [ -z "$name" ] || echo exited > "$BOXA_STOP_TEST_STATE/$name"
+        if [ "$name" = boxa-alpha ]; then
             : > "$BOXA_STOP_TEST_STOPPED"
             # Partial failure: the batch stopped, but one Container vanished
             # mid-run, so docker itself still exits non-zero.
@@ -110,10 +147,12 @@ case "${1:-}" in
         fi
         ;;
     rm)
+        load "$2"
         if [ -n "${BOXA_STOP_TEST_FAIL_RM_PROJECT:-}" ] \
-            && [ "${2:-}" = "boxa-${BOXA_STOP_TEST_FAIL_RM_PROJECT}" ]; then
+            && [ "$name" = "boxa-${BOXA_STOP_TEST_FAIL_RM_PROJECT}" ]; then
             exit 1
         fi
+        [ -z "$name" ] || rm -f "$BOXA_STOP_TEST_STATE/$name"
         ;;
 esac
 STUB
@@ -155,6 +194,7 @@ chmod +x "$TEST_BOXA_DIR/docker-run.sh" "$_TMPROOT/bin/docker" "$_TMPROOT/bin/cu
 
 export BOXA_STOP_TEST_DOCKER_LOG="$_TMPROOT/docker.log"
 export BOXA_STOP_TEST_STOPPED="$_TMPROOT/stopped"
+export BOXA_STOP_TEST_STATE="$_TMPROOT/state"
 export BOXA_STOP_TEST_CLOSEOUT_LOG="$_TMPROOT/closeout.log"
 export BOXA_STOP_TEST_NOTIFICATION_LOG="$_TMPROOT/notification.log"
 export BOXA_STOP_TEST_PREP_DIR="$_TMPROOT/prep"
@@ -172,7 +212,9 @@ reset_case() {
         "$BOXA_STOP_TEST_CLOSEOUT_LOG" "$BOXA_STOP_TEST_NOTIFICATION_LOG" \
         "$BOXA_STOP_TEST_PREP_LOG"
     rm -rf "$BOXA_STOP_TEST_PREP_DIR"
-    mkdir -p "$BOXA_STOP_TEST_PREP_DIR"
+    mkdir -p "$BOXA_STOP_TEST_PREP_DIR" "$BOXA_STOP_TEST_STATE"
+    echo running > "$BOXA_STOP_TEST_STATE/boxa-alpha"
+    echo running > "$BOXA_STOP_TEST_STATE/boxa-beta"
     unset BOXA_STOP_TEST_EMPTY BOXA_STOP_TEST_FAIL_BATCH BOXA_STOP_TEST_FAIL_LIST \
         BOXA_STOP_TEST_FAIL_PARTIAL BOXA_STOP_TEST_PREP_BARRIER \
         BOXA_STOP_TEST_REMAINING BOXA_STOP_TEST_UP BOXA_STOP_TEST_DAEMON_REACHABLE \
@@ -187,7 +229,7 @@ line_count() {
 }
 
 installed_helper_count() {
-    line_count '^exec -u node boxa-[^ ]* /usr/local/bin/boxa-shutdown-inner$' \
+    line_count '^exec -u node [ab][0-9]\{63\} /usr/local/bin/boxa-shutdown-inner$' \
         "$BOXA_STOP_TEST_DOCKER_LOG"
 }
 
@@ -282,7 +324,7 @@ assert_eq "interactive Stop all completes" "0" "$interactive_parallel_rc"
 assert_eq "interactive Stop all preparations run concurrently" "2" \
     "$(sed -n '/^end:/q; /^begin:/p' "$BOXA_STOP_TEST_PREP_LOG" | wc -l)"
 assert_eq "interactive Stop all stops each Container in its own invocation" "2" \
-    "$(line_count '^stop boxa-\(alpha\|beta\)$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^stop [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "interactive Stop all invokes the inner shutdown helper" "2" \
     "$(installed_helper_count)"
 unset BOXA_PICKER_FZF BOXA_PICKER_TEST_CHOICE
@@ -300,9 +342,9 @@ plain_output="$(run_boxa stop --all 2>&1)"
 plain_rc=$?
 assert_eq "--all exits successfully" "0" "$plain_rc"
 assert_eq "each outer Container stops in its own docker invocation" "2" \
-    "$(line_count '^stop boxa-\(alpha\|beta\)$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^stop [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "outer stops do not override the configured timeout" "0" \
-    "$(line_count '^stop -t 15 boxa-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^stop -t ' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "each Container runs its pre-stop closeout" "2" \
     "$(line_count '^boxa-' "$BOXA_STOP_TEST_CLOSEOUT_LOG")"
 assert_contains "--all reports the first stopped Container" \
@@ -332,7 +374,7 @@ assert_eq "single stop with a remaining Container succeeds" "0" "$remaining_rc"
 assert_eq "named stop invokes the inner shutdown helper" "1" \
     "$(installed_helper_count)"
 assert_eq "named outer stop uses its configured timeout" "1" \
-    "$(line_count '^stop boxa-alpha$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count "^stop $ID_ALPHA\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
 
 reset_case
 export BOXA_STOP_TEST_HELPER_MISSING=true
@@ -341,7 +383,7 @@ mixed_version_rc=$?
 assert_eq "named stop supports a pre-feature running Container" "0" \
     "$mixed_version_rc"
 assert_eq "missing installed helper falls back to the current checkout helper" "1" \
-    "$(line_count '^exec -i -u node boxa-alpha bash -s$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count "^exec -i -u node $ID_ALPHA bash -s\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
 if [ "$mixed_version_rc" -ne 0 ]; then
     printf '%s\n' "$mixed_version_output"
 fi
@@ -446,7 +488,7 @@ assert_contains "failed named clean still cleans the Container" \
 assert_contains "failed named clean reports the error" \
     "ERROR: boxa-alpha had shutdown or inner cleanup errors." "$partial_output"
 assert_eq "failed named clean still removes the swept Container" "1" \
-    "$(line_count '^rm boxa-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^rm [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "failed named clean still removes the project volumes" "6" \
     "$(line_count '^volume rm boxa-alpha-' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "failed named clean still removes route YAMLs" missing \
@@ -473,7 +515,7 @@ assert_contains "failed interactive stop still reports the first Container" \
 assert_contains "failed interactive stop still reports the second Container" \
     "Stopped:boxa-beta" "$partial_all_output"
 assert_eq "failed interactive stop still removes swept Containers" "2" \
-    "$(line_count '^rm boxa-' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^rm [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "interactive Stop all removes no volume" "0" \
     "$(line_count '^volume rm ' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "interactive Stop all keeps route YAMLs" present \
@@ -494,7 +536,7 @@ assert_eq "named stop returns non-zero after inner cleanup failure" "1" "$named_
 assert_contains "named stop reports incomplete inner cleanup" \
     "boxa-alpha had shutdown or inner cleanup errors" "$named_cleanup_output"
 assert_eq "named stop still removes its outer Container" "1" \
-    "$(line_count '^rm boxa-alpha$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count "^rm $ID_ALPHA\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
 
 reset_case
 export BOXA_STOP_TEST_INNER_FAIL_PROJECT=alpha
@@ -504,9 +546,9 @@ assert_eq "explicit stop-all aggregates one inner cleanup failure" "1" "$fleet_c
 assert_contains "explicit stop-all reports the failed cleanup batch" \
     "Containers had shutdown or inner cleanup errors" "$fleet_cleanup_output"
 assert_eq "partial inner failure still stops every outer Container" "2" \
-    "$(line_count '^stop boxa-\(alpha\|beta\)$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^stop [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 assert_eq "partial inner failure still removes every outer Container" "2" \
-    "$(line_count '^rm boxa-\(alpha\|beta\)$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^rm [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 
 reset_case
 export BOXA_STOP_TEST_INNER_FAIL_PROJECT=beta
@@ -519,7 +561,7 @@ assert_eq "interactive stop-all aggregates inner cleanup failure" "1" \
 assert_contains "interactive stop-all reports incomplete cleanup" \
     "Containers had shutdown or inner cleanup errors" "$interactive_cleanup_output"
 assert_eq "interactive cleanup failure still removes the fleet" "2" \
-    "$(line_count '^rm boxa-\(alpha\|beta\)$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count '^rm [ab][0-9]\{63\}$' "$BOXA_STOP_TEST_DOCKER_LOG")"
 unset BOXA_PICKER_FZF BOXA_PICKER_TEST_CHOICE
 
 reset_case
@@ -538,8 +580,10 @@ outer_remove_rc=$?
 assert_eq "outer removal failure returns non-zero after the fleet" "1" "$outer_remove_rc"
 assert_contains "outer removal failure identifies the Container" \
     "outer Container boxa-alpha could not be removed" "$outer_remove_output"
+assert_eq "outer removal failure is not reported as stopped" "0" \
+    "$(grep -c '^Stopped:boxa-alpha' <<< "$outer_remove_output")"
 assert_eq "outer removal failure does not skip later removals" "1" \
-    "$(line_count '^rm boxa-beta$' "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count "^rm $ID_BETA\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
 
 reset_case
 export BOXA_STOP_TEST_EMPTY=true

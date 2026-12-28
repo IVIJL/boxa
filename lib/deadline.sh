@@ -74,6 +74,7 @@ BOXA_LIST_SWEEP_SHARE_MS=7000
     # The inner cleanup gets the larger of the minimum and the largest sum of
     # configured stop grace in one group plus the margin. A group is a Compose
     # project, or all unmanaged Inner containers.
+    # A grace that cannot be read in full gets no cleanup, never the minimum.
     BOXA_STOP_CLEANUP_MIN_MS=120000
     BOXA_STOP_CLEANUP_MARGIN_MS=60000
     # The outer `docker stop` gets the stop timeout of the Container plus the
@@ -202,7 +203,7 @@ _boxa::bounded_interrupted() {
 }
 
 # Run a command for at most <limit_ms> plus the grace. Prints its output and
-# returns its status, or prints nothing and returns BOXA_BOUNDED_TIMED_OUT.
+# returns its status, or returns BOXA_BOUNDED_TIMED_OUT when it gave none.
 # The body is a subshell to keep its traps away from the caller. Command
 # output must not contain NUL.
 _boxa::bounded_exec() (
@@ -230,11 +231,12 @@ _boxa::bounded_exec() (
         # The supervisor is done, its PID must not be signaled any more.
         trap - HUP INT TERM
         printf '%s' "$out"
-        [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+        [[ "$rc" =~ ^[0-9]+$ ]] || rc="$BOXA_BOUNDED_TIMED_OUT"
         exit "$rc"
     fi
-    # End of file without a status: the supervisor itself was killed.
-    [ "$status" -gt 128 ] || exit 1
+    # End of file without a status: the supervisor itself was killed. How the
+    # command ended is not known, so this is a missing answer and not an error.
+    [ "$status" -gt 128 ] || exit "$BOXA_BOUNDED_TIMED_OUT"
 
     kill -TERM "$supervisor" 2>/dev/null || true
     # End of file means that every process holding the pipe is gone.
@@ -294,7 +296,9 @@ _boxa::bound_docker_calls() {
         case "${1:-}" in
             exec) limit_ms="$BOXA_DOCKER_PROBE_LIMIT_MS" ;;
             update) limit_ms="$BOXA_DOCKER_UPDATE_LIMIT_MS" ;;
-            rm|volume) limit_ms="$BOXA_DOCKER_REMOVE_LIMIT_MS" ;;
+            rm) limit_ms="$BOXA_DOCKER_REMOVE_LIMIT_MS" ;;
+            # A list of the volumes is a query like `ps`.
+            volume) [ "${2:-}" = ls ] || limit_ms="$BOXA_DOCKER_REMOVE_LIMIT_MS" ;;
         esac
         _boxa::bounded_call "$limit_ms" docker "$@"
     }

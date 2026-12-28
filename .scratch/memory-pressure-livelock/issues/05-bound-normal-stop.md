@@ -1,6 +1,6 @@
 # 05 — Bound ordinary shutdown and report uncertain outcomes
 
-Status: done
+Status: in-progress
 
 ## Parent
 
@@ -17,11 +17,11 @@ browser, network and Allow-for closeout, OOM sweep and final verification.
 
 ## Acceptance criteria
 
-- [x] Use finite, documented budgets for probes, teardown and final checks. Respect legitimate service grace periods. Bound concurrent and sequential work, including child processes. If configured grace conflicts with an outer caller deadline, expose the mismatch without shortening it silently.
-- [x] Match the exact Project, immutable outer ID and start generation. Recheck before consequential actions. A confirmed ended target, failed Inner cleanup, missing target, paused Container, replacement and unresponsive engine have distinct tested outcomes. Known exception: when Docker answers the first inspect with an error, there is no identity to compare and the stop goes on by name, as at `d01cc75`.
-- [x] Preserve ADR 0035 for ordinary cleanup failures on a verified target. No force fallback, indiscriminate removal, volume cleanup or successful completion on an unknown result. A timeout does not imply server cancellation. Report unfinished work with a safe verification step.
-- [x] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop.
-- [x] Document any necessary ADR change before altering established behavior. Add a separate disposable host check to the [host plan](../host-checks.md) if a branch cannot be proven with command doubles.
+- [ ] Use finite, documented budgets for probes, teardown and final checks. Respect legitimate service grace periods. Bound concurrent and sequential work, including child processes. If configured grace conflicts with an outer caller deadline, expose the mismatch without shortening it silently.
+- [ ] Match the exact Project, immutable outer ID and start generation. Recheck before consequential actions. A confirmed ended target, failed Inner cleanup, missing target, paused Container, replacement and unresponsive engine have distinct tested outcomes.
+- [ ] Preserve ADR 0035 for ordinary cleanup failures on a verified target. No force fallback, indiscriminate removal, volume cleanup or successful completion on an unknown result. A timeout does not imply server cancellation. Report unfinished work with a safe verification step.
+- [ ] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop.
+- [ ] Document any necessary ADR change before altering established behavior. Add a separate disposable host check to the [host plan](../host-checks.md) if a branch cannot be proven with command doubles.
 
 ## Blocked by
 
@@ -82,3 +82,33 @@ Not verified: a real engine, real Compose grace, a real paused Container, Ctrl+C
 2026-12-28 — Fixed, uncommitted: the `sudo` password for the Agent-browser closeout is asked again. `boxa stop` runs `sudo -v` in its foreground shell before the guarded work, only with a session file of a Container to stop, a terminal and no valid ticket, never on macOS; without the password the stop goes on. This replaces the sentence above about a prompt that fails. Proof: `tests/stop-bounds.sh` 411 of 411 in 39 s in the same offline Inner, with a fake `sudo` that reads the password from a real pty. A real `sudo` ticket reused by the closeout stays in H4a.
 
 2026-12-28 — Checked by the orchestrator on the final tree. Both coding runs were native Opus 5.6 at high effort, read from their transcripts. In an offline `golang:1.22` container, the second local image, which has python3 and no `docker` binary: `tests/stop-bounds.sh` 411 of 411 with no SKIP, `tests/test_stop_name_pty.py` 25 of 25 on a real pty, `tests/project-list.sh` 225 of 225 without the `noexec` mount. `tests/stop-all.sh` gives 93 of 94 on this tree and on `d01cc75` alike: the one failure is a start case that needs `jq`, not python3 as noted above. `bash -n`, `shellcheck -x` and `git diff --check` are clean. Test time of the slice 513 s of 720 s. The pty suite is therefore no longer part of H4a. No independent review yet.
+
+2026-12-28 — Independent review of `1bd1260` found blocking problems, the issue is back to `in-progress` and the acceptance criteria are the original ones again, all open. The exception added to the second criterion during the implementation, "an error of the first inspect goes on by name", was not approved and is withdrawn. The comments above stay as history, where they say "as at `d01cc75`" for an unverified target they no longer hold. Findings, from `.scratch/tmp/handoffs/memory-p0-05-review.md`:
+
+- A, criterion 2. The first listing threw the ID away, so a replacement between the listing and the first inspect got the helper, the stop and the removal. An inspect that answered with an error led to actions by name, at the first check and at every later one. A failed `ps` was read as "no such Container". The Agent-browser closeout ran by name before any identity check. In a batch a target went on to its next phase after a failure.
+- B, criterion 3. Under `--clean` the data was deleted and "data removed" was printed after a refused stop or removal, after a replacement under the same name, and after a volume that did not answer.
+- C, criterion 1. A stop grace that could not be read in full was taken as none, so the cleanup got the 120 s limit and the note about the 480 s was missing.
+- D, criteria 1 and 4. T3 Lab drops the output of `boxa stop`, so the note about the 480 s does not reach its user, and it passes only the name. `sudo` was asked for a leftover session file before any target was identified.
+
+Decision of the owner, 2026-12-28: fix them as proposed, with the stricter behaviour for a target that is not verified. Lab itself is not changed here, see [issue 10](10-lab-stop-warning-and-identity.md).
+
+2026-12-28 — Fixes of the review findings, coded by native Opus 5.6 at high effort, read from its transcript. The issue stays `in-progress` and its criteria stay open until the independent check. The rule for exceptional states: nothing is done to a target whose identity is not verified, nothing is removed without a verified end, nothing is deleted without a confirmed removal, no success is reported for an unconfirmed action. The ordinary successful path keeps its actions, order, output and exit status, it only asks Docker more often. ADR 0035 has a second amendment.
+
+- A. The first listing keeps the full ID. A target is name, full ID, start time and stop timeout, pinned before the picker, the typed name and the `sudo` password. The same run is confirmed again at the start of the work and before the Allow-for teardown, the Agent-browser closeout, the inner cleanup, the outer stop and the removal. An error, an empty or a malformed answer is `UNVERIFIED` and ends the work on that target, never by name. Only an answered empty listing proves absence, a failed listing is no longer "no such Container" and opens no picker. The broker gets the verified ID in `BOXA_AGENT_BROWSER_CONTAINER_ID` for what it does in the Container, without the variable it behaves as before. One decision function, `_boxa::stop_settle`, serves the single path and the batch. A lost or killed worker is unknown, a failed target does not enter its next phase.
+- B. The removal needs the same run in state `exited`, `created` or `dead`. A refused `docker rm` gives no `Stopped:` line. Data is deleted only after an answered proof that the ID is gone and the name is free, volume by volume with the name checked before each one, and it ends at the first missing answer or error with a list of what was deleted, what is not confirmed and what was not touched. Routes and HTTPS files go last.
+- C. The probe checks the status of the inner `ps` and `inspect` and one line per listed ID, with one re-read inside the same 10 s. A grace that cannot be read in full means no cleanup and no outer stop.
+- D. `sudo` is asked only for a pinned, existing target with a session file. Lab is not changed, its limits are in `docs/docker-in-docker.md` and in [issue 10](10-lab-stop-warning-and-identity.md).
+
+Proof, all in offline containers without a `docker` binary, files on stdin, 441 s of the 720 s test budget (322 s by the coding agent, 119 s by the orchestrator): `tests/stop-bounds.sh` 845 of 845, `tests/test_stop_name_pty.py` 26 of 26 on a real pty, `tests/project-list.sh` 225 of 225, `tests/stop-all.sh` 94 passed and the one known failure that needs `jq`. `tests/compose-aware-shutdown.sh` 31 passed and 30 failed without `jq`, the same set on `1bd1260`, and it does not run `docker-run.sh`. The "61 of 61" in the comment above cannot be reproduced without `jq` and should be read as unverified. `bash -n`, `shellcheck -x` and `git diff --check` are clean. The reviewer's own isolation has `jq` and `ssh-agent`, this one has neither.
+
+Changed on answered paths, beyond the findings: a failed `docker volume rm` is reported with exit 1 where it was skipped silently, a failed first listing always ends with 1 and not with Docker's status, and a target that is gone after a failed `docker stop` gets the note and exit 0 without `--clean`. In `lib/deadline.sh` a client whose exit status got lost counts as "no answer" and no longer as error 1, which `boxa ls` shares.
+
+Open for the check and the owner:
+
+- A Docker client that is killed, or whose connection breaks, during the inner cleanup returns a status that reads as a failed cleanup, and ADR 0035 then goes on to the outer stop. A status above 128 could be read as "no result" instead. Not changed here.
+- The deletion of routes and HTTPS files still ignores errors of `rm`, so `data removed` does not prove that those files are gone.
+- `boxa` holds no lock while it creates a Container. A start between a check of the name and the deletion after it can lose that volume or the routes and HTTPS files. A short time also stays between every identity check and its action. Both are documented.
+- The note about the 480 s counts from the start of the command, the time of a person included.
+- Criterion 4 stays open for the Lab part: fakes prove the CLI side only.
+- Not verified: a real engine and the real shape of its answers, real Compose grace, real `sudo`, macOS, delivery through Lab. See H4a.
+

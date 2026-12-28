@@ -21,10 +21,34 @@ from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 # the `docker exec` call during which the Container ends, NAME.inner what the
 # inner Docker check prints before it fails, and NAME.warning what the helper
 # prints when it succeeds. $STOP_NAME_ONLY replaces all the Containers.
+# A `stop` or `rm` in the log of this run, by name or by full ID, counts too.
 DOCKER = r"""#!/bin/bash
-printf '%s\n' "$*" >> "$BOXA_PTY_DOCKER_LOG"
+log="$BOXA_PTY_DOCKER_LOG"
+printf '%s\n' "$*" >> "$log"
+# The full ID of a name is `d` and the name in hex, filled up with zeros.
+id_of() {
+    local hex='' i
+    for ((i = 0; i < ${#1}; i++)); do printf -v hex '%s%x' "$hex" "'${1:i:1}"; done
+    printf 'd%s%0*d' "$hex" "$((63 - ${#hex}))" 0
+}
+# Set name and id of the Container that an argument names.
+find_target() {
+    local arg known
+    name='' id=''
+    for arg in "$@"; do
+        for known in ${STOP_NAME_ONLY:-boxa-alpha boxa-beta boxa-ended}; do
+            [ "$arg" = "$known" ] \
+                || { [ "${#arg}" -eq 64 ] && [ "$arg" = "$(id_of "$known")" ]; } || continue
+            name="$known" id="$(id_of "$known")"
+            return
+        done
+    done
+}
+logged() { grep -qx -e "$1 $2" -e "$1 $(id_of "$2")" "$log"; }
 state_of() {
-    if [ -f "$STOP_NAME_STATES/$1" ]; then
+    if logged stop "$1"; then
+        echo exited
+    elif [ -f "$STOP_NAME_STATES/$1" ]; then
         cat "$STOP_NAME_STATES/$1"
     elif [ "$1" = boxa-ended ]; then
         echo exited
@@ -34,12 +58,20 @@ state_of() {
 }
 case "${1:-}" in
     inspect)
-        [[ "$*" != *.State.Status* ]] || state_of "${@: -1}"
+        find_target "${@: -1}"
+        [ -n "$name" ] && ! logged rm "$name" || exit 1
+        case "$*" in
+            *.State.StartedAt*)
+                echo "$id /$name 2026-12-28T10:00:00.123456789Z $(state_of "$name") 45" ;;
+            *.State.Status*) state_of "$name" ;;
+        esac
         exit 0 ;;
     exec)
-        for name in "$@"; do [[ "$name" != boxa-* ]] || break; done
+        find_target "$@"
         ends_at="$STOP_NAME_STATES/$name.ends-at"
-        if [ -f "$ends_at" ] && [[ "$*" == *"$(cat "$ends_at")"* ]]; then
+        command="$*"
+        command="${command//"$id"/$name}"
+        if [ -f "$ends_at" ] && [[ "$command" == *"$(cat "$ends_at")"* ]]; then
             echo exited > "$STOP_NAME_STATES/$name"
         fi
         state=$(state_of "$name")
@@ -53,26 +85,44 @@ case "${1:-}" in
             cat "$STOP_NAME_STATES/$name.inner" >&2
             exit 1
         fi
-        if [[ "$*" == *" $name /usr/local/bin/boxa-shutdown-inner" ]]; then
+        [[ "$*" != *"docker info"* ]] || echo "boxa-stop-grace 0"
+        if [[ "$command" == *" $name /usr/local/bin/boxa-shutdown-inner" ]]; then
             echo "Stopping Compose project: demo"
             cat "$STOP_NAME_STATES/$name.warning" >&2 2>/dev/null
         fi
         exit 0 ;;
     ps) ;;
+    volume)
+        if [ "$2" = ls ]; then
+            for name in boxa-alpha boxa-beta boxa-ended; do
+                printf "$name-%s\n" history docker gh glab jobs t3
+            done
+        fi
+        exit 0 ;;
     *) exit 0 ;;
 esac
 names="${STOP_NAME_ONLY:-boxa-alpha boxa-beta}"
 filter=.
+with_id=''
 for arg in "$@"; do
     case "$arg" in
         -a) [ -n "${STOP_NAME_ONLY:-}" ] || names+=' boxa-ended' ;;
-        name=*) filter="${arg#name=}" ;;
+        name=*|id=*) filter="${arg#*=}" ;;
+        '{{.Names}}\t{{.ID}}') with_id=1 ;;
     esac
 done
 for name in $names; do
-    [[ ! "$name" =~ $filter ]] || printf '%s\n' "$name"
+    id="$(id_of "$name")"
+    [[ "$name" =~ $filter || "$id" = "$filter" ]] || continue
+    ! logged rm "$name" || continue
+    printf '%s\n' "$name${with_id:+$'\t'$id}"
 done
 """
+
+
+def container_id(name: str) -> str:
+    """The full ID that the stand-in gives the Container."""
+    return f"d{name.encode().hex()}".ljust(64, "0")
 
 CHOICES = ["1) boxa-alpha", "2) boxa-beta", "3) boxa-ended", "a) * Stop all"]
 NO_CONTAINER = "There is no Container boxa-nosuch. Nothing is stopped before you choose."
@@ -333,7 +383,7 @@ class StopNamePtyTest(BoxaPtyTestCase):
     def test_known_name_still_stops_that_container(self) -> None:
         code, output = self._boxa(["stop", "alpha"])
         self.assertEqual(code, 0, output)
-        self.assertEqual(self._destructive_calls(), ["stop boxa-alpha", "rm boxa-alpha"])
+        self.assertEqual(self._destructive_calls(), ["stop #boxa-alpha", "rm #boxa-alpha"])
 
     def test_allow_for_stop_closes_only_a_chosen_window(self) -> None:
         for args, reason in (
@@ -444,6 +494,40 @@ class StopNamePtyTest(BoxaPtyTestCase):
                 self.assertNotIn("ERROR", output)
                 self.assertFalse(os.path.exists(state), output)
 
+    def test_browser_closeout_works_in_the_verified_container(self) -> None:
+        # The closeout script and the broker are the real ones. `boxa stop` has
+        # verified a full ID, the direct command knows only the name.
+        for args, target in (
+            (["stop", "alpha"], "#boxa-alpha"),
+            (["agent-browser", "stop", "alpha"], "boxa-alpha"),
+        ):
+            with self.subTest(args=args):
+                state = self._write_session(
+                    "boxa-alpha",
+                    bridge_pid_in_container=4242,
+                    host_allow_ip="192.0.2.1",
+                    cdp_port_host=9333,
+                )
+                code, output = self._boxa(args)
+                self.assertEqual(code, 0, output)
+                self.assertFalse(os.path.exists(state), output)
+                calls = self._exec_calls()
+                self.assertIn(f"exec {target} kill 4242", calls)
+                self.assertIn(
+                    f"exec -u root {target} /usr/local/bin/"
+                    "stop-agent-browser-host-allow 192.0.2.1 9333",
+                    calls,
+                )
+                other = "#boxa-alpha" if target == "boxa-alpha" else "boxa-alpha"
+                self.assertEqual([c for c in calls if f" {other} " in c], [])
+
+    def _calls(self) -> list[str]:
+        """The calls, with a full ID shown as `#<name>`."""
+        calls = super()._calls()
+        for name in ("boxa-alpha", "boxa-beta", "boxa-ended"):
+            calls = [c.replace(container_id(name), f"#{name}") for c in calls]
+        return calls
+
     def _set(self, name: str, value: str) -> None:
         with open(os.path.join(self.states, name), "w", encoding="utf-8") as fh:
             fh.write(f"{value}\n")
@@ -451,8 +535,8 @@ class StopNamePtyTest(BoxaPtyTestCase):
     def _assert_removed(self, names: list[str]) -> None:
         # The all-Container path stops in parallel, so in any order.
         self.assertEqual(
-            sorted(c for c in self._destructive_calls() if " boxa-" in c),
-            sorted(f"{verb} boxa-{name}" for verb in ("stop", "rm") for name in names),
+            sorted(c for c in self._destructive_calls() if "boxa-" in c),
+            sorted(f"{verb} #boxa-{name}" for verb in ("stop", "rm") for name in names),
         )
 
     def _assert_clean(self, code: int, output: str, names: list[str]) -> None:
@@ -479,7 +563,7 @@ class StopNamePtyTest(BoxaPtyTestCase):
     def _assert_only_deleted(self, name: str) -> None:
         self.assertEqual(
             self._destructive_calls(),
-            [f"stop boxa-{name}", f"rm boxa-{name}"]
+            [f"stop #boxa-{name}", f"rm #boxa-{name}"]
             + [f"volume rm boxa-{name}-{suffix}" for suffix in SUFFIXES],
         )
 
@@ -535,10 +619,14 @@ class StopNamePtyTest(BoxaPtyTestCase):
     def _exec_calls(self) -> list[str]:
         return [call for call in self._calls() if call.startswith("exec ")]
 
-    def _write_session(self, container: str) -> str:
+    def _write_session(self, container: str, **values: object) -> str:
         path = os.path.join(self.sessions, f"{container}.json")
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"container": container, "active_network_window": None}, fh)
+            json.dump(
+                {"container": container, "active_network_window": None, **values},
+                fh,
+                indent=2,
+            )
         return path
 
 

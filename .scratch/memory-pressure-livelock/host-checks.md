@@ -52,11 +52,17 @@ sleeping process, never with memory pressure:
   that names it, the removal.
 - An outer stop that ends after its client. Confirm that the next check by full
   ID shows the end and the removal goes on.
-- Ctrl+C in a real terminal during the inner cleanup and during
-  `stop --all`. No Docker client may be left, and the terminal stays usable.
+- Ctrl+C in a real terminal during the inner cleanup of this one Project. No
+  Docker client may be left, and the terminal stays usable. Ctrl+C during
+  `stop --all` is proven with doubles only: H4 forbids a live `--all` and a
+  live `--clean`.
 - An Agent-browser session whose closeout needs `sudo`, with and without cached
   credentials.
 - SIGKILL of the CLI as T3 Lab's timeout does it, against this Project only.
+- The real shape of the answers that the identity checks parse: the full ID in
+  `docker ps -a --no-trunc`, `State.StartedAt`, an unset `Config.StopTimeout`,
+  the names in `docker volume ls`, and Docker's refusal to remove a running
+  Container or a volume in use. Read them, change nothing with them.
 
 ## Exit and report
 

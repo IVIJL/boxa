@@ -385,7 +385,14 @@ _require_container_arg() {
     printf '%s\n' "$container"
 }
 
+# Takes a name. Only cmd_stop under `boxa stop` asks about the full ID that it
+# got in BOXA_AGENT_BROWSER_CONTAINER_ID.
 _container_running() {
+    if [ -n "${BOXA_AGENT_BROWSER_CONTAINER_ID:-}" ] \
+        && [ "$1" = "$BOXA_AGENT_BROWSER_CONTAINER_ID" ]; then
+        docker ps --no-trunc --filter "id=$1" --format '{{.Names}}' | grep -q .
+        return
+    fi
     docker ps --filter "name=^${1}$" --format '{{.Names}}' | grep -q .
 }
 
@@ -5807,6 +5814,20 @@ cmd_stop() {
     local container
     container="$(_require_container_arg "${1:-}")"
 
+    # The session is keyed by the name of the Container, and another one can
+    # take over that name. `boxa stop` therefore passes the full ID that it has
+    # verified in BOXA_AGENT_BROWSER_CONTAINER_ID, and everything that is done
+    # in the Container below goes to that ID. Without the variable the name is
+    # used, as for every other caller.
+    local container_ref="$container"
+    if [ -n "${BOXA_AGENT_BROWSER_CONTAINER_ID:-}" ]; then
+        container_ref="$BOXA_AGENT_BROWSER_CONTAINER_ID"
+        if ! [[ "$container_ref" =~ ^[0-9a-f]{64}$ ]]; then
+            _warn "agent-browser: BOXA_AGENT_BROWSER_CONTAINER_ID is not a full Container ID; the session of ${container} was left alone."
+            return 1
+        fi
+    fi
+
     local state_file
     state_file="$(_state_file "$container")"
 
@@ -5814,6 +5835,7 @@ cmd_stop() {
         local replacement
         if replacement="$(_offer_session_picker "$container")"; then
             container="$replacement"
+            container_ref="$container"
             state_file="$(_state_file "$container")"
         else
             _log "No Agent-browser session for ${container} (idempotent no-op)."
@@ -5979,12 +6001,12 @@ PY
         _agent_kill "$proxy_pid" 2>/dev/null || true
     fi
 
-    if _container_running "$container" \
+    if _container_running "$container_ref" \
         && [ -n "$bridge_pid" ] \
-        && _pid_matches_marker_in_container "$container" "$bridge_pid" "$bridge_marker"; then
+        && _pid_matches_marker_in_container "$container_ref" "$bridge_pid" "$bridge_marker"; then
         # Reuse the single in-container kill path (also used by the failed-start
         # cleanup). The marker check above already confirmed it is OUR socat.
-        _kill_bridge_in_container "$container" "$bridge_pid"
+        _kill_bridge_in_container "$container_ref" "$bridge_pid"
     else
         _log "Bridge PID ${bridge_pid:-?} already gone, reused, or container stopped."
     fi
@@ -5998,9 +6020,9 @@ PY
     # nothing to clean).
     if [ -n "$host_allow_ip" ] && [ "$host_allow_ip" != "null" ] \
         && [ -n "$cdp_port" ] && [ "$cdp_port" != "null" ] \
-        && _container_running "$container"; then
+        && _container_running "$container_ref"; then
         _log "Releasing container firewall slot for ${host_allow_ip}:${cdp_port}..."
-        docker exec -u root "$container" \
+        docker exec -u root "$container_ref" \
             /usr/local/bin/stop-agent-browser-host-allow "$host_allow_ip" "$cdp_port" 2>/dev/null || true
     fi
 
