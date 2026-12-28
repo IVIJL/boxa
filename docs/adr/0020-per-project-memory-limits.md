@@ -62,11 +62,13 @@ no daemon anywhere.
   documented `.wslconfig` VM backstop.
 - **Swap is off by default: `memory_swap = memory`.** The original incident
   killed the VM by swap thrashing, not by OOM — so the runaway must be
-  OOM-killed immediately rather than allowed to swap. Docker footgun,
+  held at its limit rather than allowed to swap. Swap-off bounds swap; it
+  does not make the kill immediate (see the 2026-12-28 amendment). Docker
+  footgun,
   measured: `--memory` without `--memory-swap` silently grants 2× memory as
   swap total (`-m 100m` alone → `memory.swap.max = 104857600`). Both flags
   are therefore always passed explicitly.
-- **The limit kills a process, not the Project.** On breach, the kernel
+- **The limit kills a process, not the Project.** When it kills, the kernel
   picks an OOM victim by its `oom_score` heuristic — observed on the target
   host as the largest process, with PID 1 surviving and the session and
   DinD databases living on — but that is a heuristic, **not a guarantee**.
@@ -113,9 +115,10 @@ no daemon anywhere.
   one number, and it acts with zero dependence on any polling process being
   alive — precisely the failure mode of watcher-based designs.
 - **Containment over throughput.** Swap-off trades graceful degradation for
-  a fast, local kill, because the measured harm of the alternative (VM-wide
-  thrashing) dwarfs the harm of losing one process — which the kernel-side
-  design then makes visible instead of silent.
+  local containment, a stall or a kill inside one Project, because the
+  measured harm of the alternative (VM-wide thrashing) dwarfs the harm of
+  losing one process — which the kernel-side design then makes visible
+  instead of silent when a kill happens and a sweep observes it.
 - **Honest observability.** Every reporting surface is built on what was
   actually measured: `memory.events` for live state, dmesg for forensics,
   and wording that matches the kernel's real contract (heuristic victim,
@@ -125,9 +128,9 @@ no daemon anywhere.
 
 **Positive:**
 
-- One runaway Project is OOM-killed at its own limit instead of swap-
-  thrashing the whole VM; the Container — and its DinD databases — keep
-  running.
+- One runaway Project is held at its own limit, where the kernel may
+  OOM-kill a process, instead of swap-thrashing the whole VM; in the
+  observed kills the Container — and its DinD databases — kept running.
 - OOM events survive Container removal and VM restarts in the OOM archive,
   fixing the exact evidence loss of the motivating incident.
 - Zero standing overhead: no daemon, no polling; costs are paid at
@@ -179,6 +182,23 @@ the false warnings would remain. Enforcement is untouched — the kernel
 already evicts reclaimable cache before OOM-killing, which is exactly why
 effective usage is the honest distance-to-OOM metric. The hook computes the
 subtraction with shell builtins, preserving the fork-free silent path.
+
+## Amendment (2026-12-28) — swap-off does not make the OOM kill immediate
+
+The original wording promised an immediate kill, a surviving Container and a
+recorded event. Swap-off only bounds swap. At the Memory limit the kernel
+first reclaims memory, and it can keep doing so for a long time without a
+single OOM kill: tools hang, `oom_kill` stays at 0 and the cgroup's PSI
+`full` time grows. This was observed on the target host in 2026-12, about an
+hour of accumulated full stalls in one Project with `oom_kill=0`. When a
+kill does happen the kernel selects the victim, so the agent session, PID 1
+and the DinD databases are not guaranteed to survive, and the OOM archive
+record stays best-effort as described under Consequences.
+
+The decision, the limits and the implementation are unchanged. The wording
+in Decision, Rationale and Consequences was adjusted to match measured
+behaviour. The agent hook now reports such a stall afterwards, see
+"Memory stall reports" in [`docs/memory.md`](../memory.md).
 
 ## References
 

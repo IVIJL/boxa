@@ -3,17 +3,22 @@
 Every boxa Project runs under a hard **Memory limit** and **Memory+swap
 limit**, enforced on its outer container's cgroup. Everything inside counts
 against it — the agent, its subprocesses, and every nested Docker-in-Docker
-workload. When the limit is reached the kernel kills a victim process it
-selects inside the container (observed: the largest one); the container itself
-keeps running. There is no boxa daemon anywhere: the kernel enforces the
-limit, and boxa's warnings and records piggyback on normal `boxa` invocations.
+workload. At the limit the kernel first tries to reclaim memory, and that can
+take minutes without any kill. When it does kill, it selects the victim inside
+the container (observed: the largest process, with the container still
+running). Neither the agent session nor the container is guaranteed to survive.
+There is no boxa daemon anywhere: the kernel enforces the limit, and boxa's
+warnings and records piggyback on normal `boxa` invocations.
 
 Why this exists: a single runaway process (a `ugrep` run with multi-GiB RSS)
 once dragged the entire WSL2 VM into swap thrashing until it was unusable —
 and the VM restart that recovered the host wiped the only evidence of what
-happened. The limit turns that into a fast, local, *recorded* kill inside one
-Project. Design rationale:
-[ADR 0020](adr/0020-per-project-memory-limits.md).
+happened. The limit keeps that damage inside one Project: the runaway is held
+at its limit and cannot push the VM into swap. What follows is either an OOM
+kill, which boxa records when the next `boxa` command can still read the kernel
+log, or a long stall without a kill (see
+[Memory stall reports](#memory-stall-reports)). Neither is guaranteed to be
+fast. Design rationale: [ADR 0020](adr/0020-per-project-memory-limits.md).
 
 ## Semantics: Memory limit vs Memory+swap limit
 
@@ -190,7 +195,7 @@ kernel's `oom_score` heuristic — observed on the target host to be the largest
 process, with PID 1 surviving and the session and DinD databases living on —
 but that is a heuristic, **not a guarantee**. The victim is not necessarily
 the command you just ran; it may be a background process or a nested Docker
-workload. The container keeps running.
+workload. In the observed kills the container kept running.
 
 All usage figures below are **effective memory usage**: `memory.current`
 minus the reclaimable share the kernel evicts before resorting to an OOM
@@ -316,9 +321,11 @@ waited for memory. The hook reads it for the Project (`memory.pressure`) and
 system-wide (`/proc/pressure/memory`), along with new hits on the Memory limit
 (`max` in `memory.events.local`; if that file is missing, the hierarchical
 `memory.events`, which the report says). The report says that no process was
-OOM-killed only when the kill counter was compared over the same interval as the
-stalled time. If it could not be, for example because the counter was missing at
-the start, the report calls this not measurable. If there were kills, the stall
+OOM-killed only when a valid kill counter value covers the whole interval of the
+stalled time and is unchanged at its end. A value read before the interval began
+is enough when the counter could not be read at the start itself (2, unreadable,
+2). Without such a value, or with an unreadable counter at the end, the report
+calls this not measurable. If there were kills, the stall
 report makes no statement about them: each has its own OOM message, now or at an
 earlier tool return. When the clock or PSI cannot be read at one tool return,
 the interval continues from the last usable run. The rules, constants

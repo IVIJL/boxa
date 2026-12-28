@@ -59,3 +59,11 @@ Not verified: a real engine, macOS, bash 4, Ctrl-C, `tests/resources.sh` and `te
 - ADR 0036 has a paragraph on `~/.config/boxa/shared-config-check.pending`. `docs/memory.md` describes the listing notes and Ctrl+C, and carries the issue 03 wording on swap and stall reports.
 
 Not verified: Ctrl+C in a real terminal, a real engine, macOS, bash 4. For [issue 05](05-bound-normal-stop.md): a signal sent to the main PID alone does not reach the supervisor, the client then runs until its own limit plus grace, at most 3.5 s, noted in the `lib/deadline.sh` header and not tested. SIGKILL of boxa still leaves the client behind. The interrupt cases need `/proc` and print SKIP without it. Earlier open points stand: other commands do not report a failed update, and the restart path of an exited Container addresses it by name.
+
+2026-12-28 — Third independent check on `4fa2891`, no blocking finding in code. `tests/project-list.sh` 229 of 229 including `noexec`, `tests/resources.sh` 127 of 127 and `tests/help.sh` 63 of 63, with `tests/memory-context.sh` 755 of 755 overall, same offline setup, no paid calls.
+
+- B: when the first `ps` fails and the normal listing succeeds, rows and exit 0 stay in the helper test and in the whole CLI, the note is on stderr and no update is sent.
+- C: group HUP, INT and TERM, and INT during an update: after 27–39 ms no live client or helper, the side task lived. In a private Linux pseudoterminal through `pty.fork` and the Ctrl+C character (ISIG) the test command ended by INT and client and helper were gone after 11 ms.
+- Measured for [issue 05](05-bound-normal-stop.md) on `ls` with the 3 s client limit, not a guarantee for stop or other systems: TERM to the main PID alone ends the CLI in 11 ms while client and helper run for 2.93 s. INT to the main PID alone ends the CLI after 2.94 s. A caller shaped like Lab's `subprocess.run` with `DEVNULL` and a 550 ms timeout returns after 551 ms while both processes run until about 3.05 s from start.
+
+Not verified: Windows Terminal, a real engine, macOS, bash 4, a live client, a new image. No real Boxa was stopped.
