@@ -203,9 +203,9 @@ message.
 The helper of the Boxa checkout is used only for a Container that has none, as
 with an image from before the helper. Only a proven absence counts: nothing is at
 the path, and its directory can be searched. If the helper is there but cannot be
-used, for example because it is not executable, or if there is none at all, no
-cleanup ran. That is not a failed cleanup: the Container is not stopped or removed
-and no data is deleted. The message has a command to check it.
+used, for example because it is empty or not executable, or if there is none at
+all, no cleanup ran. That is not a failed cleanup: the Container is not stopped
+or removed and no data is deleted. The message has a command to check it.
 
 ### Checks of the target
 

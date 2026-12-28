@@ -1,6 +1,6 @@
 # 05 — Bound ordinary shutdown and report uncertain outcomes
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -17,11 +17,11 @@ browser, network and Allow-for closeout, OOM sweep and final verification.
 
 ## Acceptance criteria
 
-- [ ] Use finite, documented budgets for probes, teardown and final checks. Respect legitimate service grace periods. Bound concurrent and sequential work, including child processes. If configured grace conflicts with an outer caller deadline, expose the mismatch without shortening it silently.
-- [ ] Match the exact Project, immutable outer ID and start generation. Recheck before consequential actions. A confirmed ended target, failed Inner cleanup, missing target, paused Container, replacement and unresponsive engine have distinct tested outcomes.
-- [ ] Preserve ADR 0035 for ordinary cleanup failures on a verified target. No force fallback, indiscriminate removal, volume cleanup or successful completion on an unknown result. A timeout does not imply server cancellation. Report unfinished work with a safe verification step.
-- [ ] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop.
-- [ ] Document any necessary ADR change before altering established behavior. Add a separate disposable host check to the [host plan](../host-checks.md) if a branch cannot be proven with command doubles.
+- [x] Use finite, documented budgets for probes, teardown and final checks. Respect legitimate service grace periods. Bound concurrent and sequential work, including child processes. If configured grace conflicts with an outer caller deadline, expose the mismatch without shortening it silently.
+- [x] Match the exact Project, immutable outer ID and start generation. Recheck before consequential actions. A confirmed ended target, failed Inner cleanup, missing target, paused Container, replacement and unresponsive engine have distinct tested outcomes.
+- [x] Preserve ADR 0035 for ordinary cleanup failures on a verified target. No force fallback, indiscriminate removal, volume cleanup or successful completion on an unknown result. A timeout does not imply server cancellation. Report unfinished work with a safe verification step.
+- [x] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop. Lab's boundary is proven at the CLI with a simulated timeout of the caller. What Lab shows and the identity it passes belong to [issue 10](10-lab-stop-warning-and-identity.md).
+- [x] Document any necessary ADR change before altering established behavior. Add a separate disposable host check to the [host plan](../host-checks.md) if a branch cannot be proven with command doubles. ADR 0035 has four amendments. H4a is in the host plan and stays open before a release.
 
 ## Blocked by
 
@@ -155,3 +155,11 @@ Open for the check and the owner:
 - `boxa stop _` still becomes the name `boxa-` on the named path, existing behaviour.
 - The race between a check and its action stays, see [issue 11](11-coordinate-start-and-clean.md).
 - Not verified: H4a, the user `node` in the real image, a real engine apart from the reading of `StopTimeout` and Codex's partial transfer check, real Compose grace, real `sudo`, macOS, delivery through Lab ([issue 10](10-lab-stop-warning-and-identity.md)).
+
+2026-12-28 — Targeted check of `2165168` by Codex, and the close. Codex found no difference in `git diff --check`, passed `naming.sh` 97 of 97 and `stop-all.sh` 95 of 95 with `jq`, and repeated its own cases of the third review: mixed names refuse the whole listing, two missing helpers keep the target and all data, an ended target with timeout `-1` gets only the removal, a lost, invalid or doubled acknowledgement and the reserved 123 and 124 are followed by nothing, 126 and 127 end without deletion, a confirmed failure of a helper that ran (1, 255) keeps ADR 0035, a batch finishes only the healthy neighbour, and a main process that ended during the last removal claims no success. It did not repeat the 1617 assertions or the pty suite, those numbers stay the author's. It accepted the conservative 126 and 127, the cut-short output as a missing result and the missing "Stopping container …" line for an ended target with an unlimited timeout.
+
+One finding was left: an installed helper of zero length with mode 0755 passed as `present`, the wrapper ran the empty file, bash returned 0 and the cleanup was acknowledged as `0`, so `stop --clean` in the test CLI removed the target and its data. Seen only with fakes, never on a live Project. Fixed as Codex verified it: the probe in the Container also asks `-s`, the same condition as for the helper of the checkout, so an empty file is `unusable` and ends the work on the target with exit 1. No streamed substitute, no check of content.
+
+Proof, fakes only, an offline container without a `docker` binary: the section "No helper ran" of `stop-bounds.sh` 153 of 153, with the new case for the plain stop and `--clean` (19 assertions). The same section against `docker-run.sh` of `2165168` fails 12 of them, as intended. 17 s of the 720 s budget. The whole suite, the pty suite and the other suites were not repeated. `bash -n`, `shellcheck -x` and `git diff --check` are clean.
+
+Closed as `done` after four independent checks. Still open before a release, none of it blocks 06: H4a and H5 on a disposable host target, the user `node` in the real image, real Compose grace, real `sudo`, macOS. Names from before the LDH rule (`_` or `.`) block `stop --all` and the picker, no migration, renaming or removal was added, and `boxa stop _` still becomes `boxa-` on the named ordinary path. Issues [10](10-lab-stop-warning-and-identity.md) and [11](11-coordinate-start-and-clean.md) stay `needs-triage`.

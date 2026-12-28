@@ -3470,12 +3470,13 @@ run_inner_shutdown() {
 
     # `test` is false for "no such file" and for "cannot look" alike, so an
     # absence also needs a directory that can be searched, and no entry there,
-    # which a dangling link is. A script must be readable to run.
+    # which a dangling link is. A script must be readable to run, and an empty
+    # one would succeed without any cleanup.
     inner_step="check for the shutdown helper"
     # shellcheck disable=SC2016 # Expanded by the bash in the Container.
     _boxa::stop_inner_step helper 'present|absent|unusable' "$BOXA_DOCKER_PROBE_LIMIT_MS" /dev/null '
         dir="${1%/*}"
-        if [ -f "$1" ] && [ -r "$1" ] && [ -x "$1" ]; then
+        if [ -f "$1" ] && [ -s "$1" ] && [ -r "$1" ] && [ -x "$1" ]; then
             ack present
         elif [ ! -d "$dir" ] || [ ! -x "$dir" ] || [ -e "$1" ] || [ -L "$1" ]; then
             ack unusable
@@ -3492,7 +3493,7 @@ run_inner_shutdown() {
         unusable)
             _boxa::stop_show_inner_errors
             _boxa::stop_note ERROR \
-                "The shutdown helper of $stop_name cannot be used, so its Inner containers were not shut down. It is there but not an executable file, or its directory cannot be searched." \
+                "The shutdown helper of $stop_name cannot be used, so its Inner containers were not shut down. It is there but empty or not an executable file, or its directory cannot be searched." \
                 "$untouched" "$helper_check"
             return "$BOXA_STOP_NO_HELPER"
             ;;

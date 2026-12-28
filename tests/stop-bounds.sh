@@ -1171,11 +1171,15 @@ while IFS='|' read -r label privileges code; do
         continue
     fi
     for mode in "" --clean; do
-        [ "$label" = "mode 0644" ] || [ -n "$mode" ] || continue
+        [ "$label" = "mode 0644" ] || [ "$label" = "an empty file" ] || [ -n "$mode" ] || continue
         real_helper_check
         printf '%s\n' "$good_helper" > "$PRIVATE"
         chmod 0755 "$PRIVATE"
         eval "$code"
+        if [ "$label" = "an empty file" ]; then
+            assert_eq "real check, $label${mode:+, clean}: only its content is missing" "yes" \
+                "$([ -f "$PRIVATE" ] && [ -r "$PRIVATE" ] && [ -x "$PRIVATE" ] && [ ! -s "$PRIVATE" ] && echo yes)"
+        fi
         # shellcheck disable=SC2086 # An empty mode is no argument.
         run_stop app $mode
         chmod 0755 "$F/private" "$F/private/bin" 2>/dev/null
@@ -1184,6 +1188,7 @@ while IFS='|' read -r label privileges code; do
     done
 done <<'EOT'
 mode 0644|any|chmod 0644 "$PRIVATE"
+an empty file|any|: > "$PRIVATE"
 not readable|user|chmod 0311 "$PRIVATE"
 a directory|any|rm "$PRIVATE"; mkdir "$PRIVATE"
 a dangling link|any|rm "$PRIVATE"; ln -s nothing "$PRIVATE"
