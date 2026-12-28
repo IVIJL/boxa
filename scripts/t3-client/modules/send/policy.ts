@@ -25,6 +25,8 @@ export interface PickerSnapshot {
     readonly sleeping: boolean;
     readonly instances: ReadonlyArray<string>;
   }>;
+  /** The Project whose Boxa a send of this page is starting. */
+  readonly starting?: string | undefined;
 }
 
 export const scopeKey = (scope: SendScope): string =>

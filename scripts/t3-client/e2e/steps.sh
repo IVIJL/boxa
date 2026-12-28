@@ -152,6 +152,8 @@ step_upload() { candidate send.cjs upload; }
 step_outage() { candidate send.cjs outage; }
 step_down() { candidate send.cjs restart; }
 step_pending() { candidate pending.cjs Claude-on-HOST Codex-on-HOST; }
+# How often the page asks the picker to prepare the models, and what that never does.
+step_preheat() { candidate preheat.cjs asleep tabs replaced; }
 step_pending_boxa() { candidate pending.cjs Claude-in-Boxa Codex-in-Boxa; }
 
 # --- What must be as before ---
@@ -187,8 +189,33 @@ step_server() { # the same official server behind both clients
   cmp "$fake/official" "$lab/packaged/t3"
 }
 
+# --- Times ---
+# One round of the comparison, after seed. The order of the clients is another one in every round. Each gets
+# the server and the browser started anew. Not in the list, because times depend on what else is running.
+measure() { # VARIANT...
+  local each
+  api
+  for each; do
+    rm -f "$fake/no-preheat"
+    if [[ $each == without ]]; then touch "$fake/no-preheat"; fi
+    start "$([[ $each == compiled ]] && echo compiled || echo candidate)"
+    browser
+    run measure.cjs "$each"
+    browser_stop
+    stop
+  done
+  rm -f "$fake/no-preheat"
+}
+step_measure1() { measure compiled without with; }
+step_measure2() { measure with compiled without; }
+step_measure3() { measure without with compiled; }
+step_measure4() { measure with without compiled; }
+step_measure5() { measure compiled with without; }
+step_measure6() { measure without compiled with; }
+step_measured() { run measured.cjs; }
+
 steps=(seed modes restarts host switch hostswitch careful wake refused lowered upload outage down
-  pending pending_boxa panel offers server)
+  pending pending_boxa preheat panel offers server)
 if [[ ${1:-} == list ]]; then
   echo "${steps[@]}"
   exit

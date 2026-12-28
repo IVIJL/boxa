@@ -5,7 +5,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { readBoxaSendConfig } from "./config";
 import {
   chooseOnHost,
-  hostChoicesVersion,
   isAutoGranted,
   isSupervisedInCompiledLab,
   keepSupervisedInCompiledLab,
@@ -37,7 +36,6 @@ import {
   readStoredMode,
   removeDeliveredText,
   setDraftMode,
-  showProgress,
   showWarning,
   subscribeStoredModes,
   useDraftHasContent,
@@ -99,7 +97,14 @@ export function useBoxaProviders(
       installed: true,
       status: "warning",
       auth: { status: "unknown" },
-      message: "This Project's Boxa is asleep. It starts when you send a message.",
+      // Its models stay on offer although no check can reach it now.
+      modelsRetained: provider.models.length > 0,
+      // The notice changes in place. A toast's spinner, blur and transitions took so much of the CPU
+      // where Chromium draws in software that the start itself got slower.
+      message:
+        snapshot.starting === project
+          ? "Starting this Project's Boxa…"
+          : "This Project's Boxa is asleep. It starts when you send a message.",
     };
   });
 }
@@ -168,7 +173,6 @@ export function useBoxaSend(input: {
   const { environmentId, threadKey, projectId, provider, multipleModels, composerRef } = input;
   const { draftTarget, draftMode } = input;
   const { config, picker, snapshot } = useLab();
-  useSyncExternalStore(subscribeHostChoices, hostChoicesVersion);
   const storedMode = useSyncExternalStore(config ? subscribeStoredModes : noSubscription, () =>
     config ? readStoredMode(draftTarget) : null,
   );
@@ -182,19 +186,22 @@ export function useBoxaSend(input: {
     instance,
   };
   const key = scopeKey(scope);
+  // Read through the store. A plain call here is cached by the React compiler for the same scope.
+  const autoGranted = useSyncExternalStore(subscribeHostChoices, () => isAutoGranted(scope));
+  const supervisedInTab = useSyncExternalStore(subscribeHostChoices, () =>
+    isSupervisedInCompiledLab(scope),
+  );
   const allowed = config && allowedModes(config, snapshot, scope, provider?.supportedRuntimeModes);
 
   // A choice made in another tab or in the compiled Lab can lower what this tab's draft says.
-  const savedWith = (draft: RuntimeMode | null, stored: RuntimeMode | null) =>
-    lowestOf([draft, stored, isSupervisedInCompiledLab(scope) ? SUPERVISED : null]);
-  const saved = savedWith(draftMode, storedMode);
+  const saved = lowestOf([draftMode, storedMode, supervisedInTab ? SUPERVISED : null]);
   let runtimeMode = input.runtimeMode;
   if (config && (multipleModels || instance === null)) runtimeMode = SUPERVISED;
   else if (config && allowed && kind !== "other") {
     runtimeMode = resolveMode({
       fallback: defaultMode(config, snapshot, scope),
       saved,
-      autoGranted: isAutoGranted(scope),
+      autoGranted,
       allowed,
     });
   }
@@ -265,7 +272,11 @@ export function useBoxaSend(input: {
     if (live.current?.threadKey === threadKey) return live.current.mode !== runtimeMode;
     if (kind === "other") return false;
     // The user left for another thread, perhaps right after lowering the mode in this one.
-    const now = savedWith(readDraftMode(draftTarget), readStoredMode(draftTarget));
+    const now = lowestOf([
+      readDraftMode(draftTarget),
+      readStoredMode(draftTarget),
+      isSupervisedInCompiledLab(scope) ? SUPERVISED : null,
+    ]);
     return now !== null && isLower(now, runtimeMode);
   };
   const requireSameMode = () => {
@@ -309,9 +320,6 @@ export function useBoxaSend(input: {
       const target = { environment: environmentId, project: projectId, instance };
       const started = visit.current.count;
       const check = async () => {
-        const sleeping =
-          kind === "boxa" && registeredProject(snapshot, environmentId, projectId)?.sleeping;
-        const hideProgress = sleeping ? showProgress("Starting this Project's Boxa…") : undefined;
         try {
           const draftReady = await holdComposer(
             threadKey,
@@ -337,8 +345,6 @@ export function useBoxaSend(input: {
           );
         } catch (error) {
           return refuse(error instanceof Error ? error.message : String(error));
-        } finally {
-          hideProgress?.();
         }
       };
       return check();

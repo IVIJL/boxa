@@ -153,19 +153,17 @@ const parts = {
 
   /** The picker dies while the page is open, then comes back. */
   async outage(tab) {
-    const kill = () => execFileSync("pkill", ["-f", "launch.py --picker"]);
-    const start = () => execFileSync("python3", ["-IBc", "import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/..']; import picker; picker.start()", lib.HOME + "/.local/share/boxa/scripts/t3-host-lab"]);
     for (const title of ["Claude default", "Codex lowered", ...HOST]) {
       const highest = title.endsWith("HOST") ? "Auto" : "Full access";
       const sending = await prepare(tab, title, "no picker", highest);
-      kill();
+      lib.stopPicker();
       await pressEnter(tab); // the page still shows the higher mode
       await wait(6000);
       await expectOutcome(tab, title, sending.id, sending.words, "kept", { images: 1 });
       say("  message:", await messageLines(tab));
       check(`${title}: falls to Supervised without the picker`, await waitMode(tab, "Supervised", 25000).catch(() => false), await mode(tab));
       if (title.endsWith("HOST")) await again(tab, title, sending, "Supervised"); // needs no picker
-      start();
+      lib.startPicker();
       check(`${title}: ${highest} again with the picker`, (await waitMode(tab, highest, 40000).catch(() => false)) === true, await mode(tab));
       if (!title.endsWith("HOST")) await again(tab, title, sending, highest);
     }

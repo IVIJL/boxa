@@ -1,7 +1,9 @@
-"""Loaded by the picker's Python before the Lab's own code. Records what reaches its socket. While
-fake/hold-answer exists, a finished /wake waits before its answer goes out."""
+"""Loaded by the picker's Python before the Lab's own code. Records what reaches its socket and every look
+of ready.cjs at the T3 server. While fake/hold-answer exists, a finished /wake waits before its answer
+goes out. While fake/no-preheat exists, the picker does not see that the page asked for a preparation."""
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -19,11 +21,31 @@ if "--picker" in getattr(sys, "orig_argv", ()):
         def read(self, size=-1):
             body = self.stream.read(size)
             log(path=self.path, body=body.decode("utf-8", "replace"))
+            if self.path == "/sleep" and os.path.exists("/home/tester/fake/no-preheat"):
+                return b"{}"
             return body
 
         def __getattr__(self, name):
             return getattr(self.stream, name)
 
+    run = subprocess.run
+
+    def audited(command, *args, **kwargs):
+        if os.path.basename(str(command[1:2][0] if command[1:2] else "")) != "ready.cjs":
+            return run(command, *args, **kwargs)
+        asked = json.loads(kwargs["input"])
+        entry = {"ready": "preheat"} if "catalog" in asked else {
+            "ready": "send", "instance": asked["instance"], "fresh": asked["started"]}
+        log(**entry)
+        code = None
+        try:
+            done = run(command, *args, **kwargs)
+            code = done.returncode
+            return done
+        finally:
+            log(**entry, code=code)
+
+    subprocess.run = audited
     parse, respond = Handler.parse_request, Handler.send_response
 
     def parse_request(self):

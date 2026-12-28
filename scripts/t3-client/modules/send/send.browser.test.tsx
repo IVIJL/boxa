@@ -113,11 +113,16 @@ describe.each([CLAUDE_BOXA, CODEX_BOXA])("in the Boxa of %s", (instanceId) => {
       },
     ]);
     expect(picker.wakes()).toHaveLength(1);
-    // Nothing else crosses to the picker: a status poll has no fields, a wake these four.
+    // Nothing else crosses to the picker: a status poll has at most the flag, a wake these four.
     for (const { url, body } of picker.requests) {
-      expect(url === "/sleep" ? body : Object.keys(body).toSorted()).toEqual(
-        url === "/sleep" ? {} : ["environment", "instance", "model", "project"],
-      );
+      if (url === "/sleep") expect([{}, { preheat: true }]).toContainEqual(body);
+      else
+        expect(Object.keys(body).toSorted()).toEqual([
+          "environment",
+          "instance",
+          "model",
+          "project",
+        ]);
     }
   });
 

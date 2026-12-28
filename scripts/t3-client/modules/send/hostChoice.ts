@@ -7,10 +7,8 @@ import { instanceKind, scopeKey, type SendScope } from "./policy";
  */
 const grants = new Map<string, string>();
 const listeners = new Set<() => void>();
-let version = 0;
 
 function changed(): void {
-  version += 1;
   for (const listener of listeners) listener();
 }
 
@@ -18,7 +16,6 @@ export function subscribeHostChoices(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
-export const hostChoicesVersion = (): number => version;
 
 /**
  * The compiled Lab does not read the draft on HOST. It keeps Supervised under this key of the tab

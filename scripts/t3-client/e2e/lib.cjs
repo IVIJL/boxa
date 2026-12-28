@@ -24,11 +24,24 @@ async function browser(method, path) {
   return (await fetch("http://127.0.0.1:9222" + path, { method })).json();
 }
 
+/** The new tab gets a window of its own, so that it is on screen together with the others. */
+async function newWindow() {
+  const socket = new WebSocket((await browser("GET", "/json/version")).webSocketDebuggerUrl);
+  await new Promise((done) => (socket.onopen = done));
+  const answered = new Promise((done) => (socket.onmessage = ({ data }) => done(JSON.parse(data).result.targetId)));
+  socket.send(JSON.stringify({ id: 1, method: "Target.createTarget", params: { url: "about:blank", newWindow: true } }));
+  const id = await answered;
+  socket.close();
+  return (await browser("GET", "/json")).find((entry) => entry.id === id);
+}
+
 /** Attaches to the first tab or to a new one. */
-async function page({ fresh = false } = {}) {
-  const target = fresh
-    ? await browser("PUT", "/json/new?about:blank")
-    : (await browser("GET", "/json")).find((entry) => entry.type === "page");
+async function page({ fresh = false, window = false } = {}) {
+  const target = window
+    ? await newWindow()
+    : fresh
+      ? await browser("PUT", "/json/new?about:blank")
+      : (await browser("GET", "/json")).find((entry) => entry.type === "page");
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((done) => (socket.onopen = done));
   let last = 0;
@@ -97,7 +110,13 @@ async function page({ fresh = false } = {}) {
       await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     }
   };
+  const setWindow = async (windowState) => {
+    const { windowId } = await send("Browser.getWindowForTarget");
+    await send("Browser.setWindowBounds", { windowId, bounds: { windowState } });
+  };
   const self = {
+    minimize: () => setWindow("minimized"),
+    restore: () => setWindow("normal"),
     send, on, js, until, key, click, logs, target,
     go: (url) => send("Page.navigate", { url }),
     reload: () => send("Page.reload"),
@@ -111,7 +130,7 @@ async function page({ fresh = false } = {}) {
     },
     close: async () => {
       socket.close();
-      if (fresh) await fetch("http://127.0.0.1:9222/json/close/" + target.id);
+      if (fresh || window) await fetch("http://127.0.0.1:9222/json/close/" + target.id);
     },
   };
   return self;
@@ -172,6 +191,45 @@ function boundary(id, text) {
   };
 }
 const since = (before, after) => Object.fromEntries(Object.keys(before).filter((key) => key !== "lastWake").map((key) => [key, after[key] - before[key]]));
+
+/** The picker is a process of its own. A new one knows nothing that the last one had checked. */
+const stopPicker = () => execFileSync("pkill", ["-f", "launch.py --picker"]);
+const startPicker = () => execFileSync("python3", ["-IBc", "import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/..']; import picker; picker.start()", HOME + "/.local/share/boxa/scripts/t3-host-lab"]);
+/** Everything the picker saw since `from`, in milliseconds. */
+const atPicker = (from) => lines(FAKE + "picker.jsonl").filter((line) => line.t * 1000 >= from);
+const statusRequests = (from) => atPicker(from).filter((line) => line.path === "/sleep" && line.body);
+const preheats = (from) => statusRequests(from).filter((line) => JSON.parse(line.body).preheat === true);
+
+/** Resolves to the moment when a real CLI got this text as a turn. Call it before the send. */
+function arrival(text, ms = 60000) {
+  const directory = FAKE + "stdin/";
+  const read = new Map(fs.readdirSync(directory).map((name) => [name, { at: fs.statSync(directory + name).size, tail: "" }]));
+  return new Promise((done, fail) => {
+    const finish = (settle, value) => { watcher.close(); clearTimeout(timer); settle(value); };
+    const timer = setTimeout(() => finish(fail, Error("no CLI got: " + text)), ms);
+    const watcher = fs.watch(directory, (_, name) => {
+      if (!name?.endsWith(".in") || fs.readFileSync(directory + name.replace(/in$/, "args"), "utf8").includes("--no-session-persistence")) return;
+      const now = Date.now();
+      const file = read.get(name) ?? { at: 0, tail: "" };
+      const handle = fs.openSync(directory + name);
+      const fresh = Buffer.alloc(Math.max(0, fs.fstatSync(handle).size - file.at));
+      file.at += fs.readSync(handle, fresh, 0, fresh.length, file.at);
+      fs.closeSync(handle);
+      file.tail = (file.tail + fresh.toString("latin1")).slice(-200000);
+      read.set(name, file);
+      if (file.tail.includes(text)) finish(done, now);
+    });
+  });
+}
+
+/** A new empty thread like the one named `like`. */
+async function createThread(title, like) {
+  const { project, payload } = thread(like);
+  const threadId = randomUUID();
+  await withRpc((_, dispatch) => dispatch({ type: "thread.create", createdBy: "user", creationSource: "web", threadId, projectId: project, title, modelSelection: JSON.parse(payload).modelSelection, runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null }));
+  await poll(title, () => thread(title));
+  return threadId;
+}
 
 const EDITOR = 'document.querySelector("[contenteditable=true]")';
 const button = (label) => `[...document.querySelectorAll("button")].find((e) => e.getBoundingClientRect().width && new RegExp(${JSON.stringify(label)}).test((e.getAttribute("aria-label") || "") + "|" + e.innerText.trim()))`;
@@ -242,14 +300,15 @@ async function permissions(tab) {
   for (let tries = 1; ; tries += 1) {
     // Read again each time: a page just loaded shows Supervised until the picker has answered.
     const lowest = (await mode(tab)) === "Supervised";
-    const missing = await (lowest ? tab.click(MORE).then(() => tab.click(item, 3000)) : tab.click(PERMISSIONS, 3000)).then(() => null, (error) => error);
-    if (!missing) break;
+    const opened = lowest ? tab.click(MORE).then(() => tab.click(item, 3000)) : tab.click(PERMISSIONS, 3000);
+    let missing;
+    const labels = await opened.then(() => tab.until(`(() => { const all = ${ITEMS}.map(${NAME}).filter((name) => /^(Supervised|Auto|Full)/.test(name)); return all.length && all; })()`, 3000)).catch((error) => void (missing = error));
+    if (labels) return labels;
     // Right after another tab was closed the menu sometimes does not stay open, in either client.
     if (tries === 4) throw missing;
     say("  the menu did not stay open, clicking again");
     await dismiss(tab);
   }
-  return tab.until(`(() => { const all = ${ITEMS}.map(${NAME}).filter((name) => /^(Supervised|Auto|Full)/.test(name)); return all.length && all; })()`);
 }
 async function dismiss(tab) {
   for (let tries = 0; tries < 6 && (await tab.js(`!!${ITEMS}.length || !!document.querySelector("[data-popup-open]")`)); tries += 1) {
@@ -394,4 +453,4 @@ async function finish(code) {
   process.exit(code ?? (failures ? 1 : 0));
 }
 
-module.exports = { LAUNCHER, received, sleep, isRunning, flag, boundary, since, picture, open, client, mode, waitMode, offered, choose, write, attach, draft, PERMISSIONS, button, NOTICE, cliOf, unique, knownMode, outcome, expectOutcome, turn, pressEnter, clear, runParts, randomUUID, withRpc, runs, thread, messages, poll, settledRuns, HOME, LAB, FAKE, OUT, wait, say, check, page, query, lines, EDITOR, execFileSync, fs };
+module.exports = { finish, stopPicker, startPicker, atPicker, statusRequests, preheats, arrival, createThread, MODE, T3, environment, LAUNCHER, received, sleep, isRunning, flag, boundary, since, picture, open, client, mode, waitMode, offered, choose, write, attach, draft, PERMISSIONS, button, NOTICE, cliOf, unique, knownMode, outcome, expectOutcome, turn, pressEnter, clear, runParts, randomUUID, withRpc, runs, thread, messages, poll, settledRuns, HOME, LAB, FAKE, OUT, wait, say, check, page, query, lines, EDITOR, execFileSync, fs };

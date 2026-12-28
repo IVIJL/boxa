@@ -12,10 +12,17 @@ scripts/t3-client/build.sh all RESULTS   # the package is in RESULTS/release
 Then the browser run on that package, with the official server and both clients in turn:
 
 ```sh
-scripts/t3-client/e2e.sh all RESULTS/release RESULTS/e2e   # about 40 minutes
+scripts/t3-client/e2e.sh all RESULTS/release RESULTS/e2e   # about 45 minutes
 ```
 
-Both need nothing else running that takes much memory: a step waits for the lock in `guard.sh` and
+The times of both clients are compared separately, because they depend on what else is running. A step
+takes 8 minutes, `measured` prints the table and fails if the package is slower than the compiled client:
+
+```sh
+scripts/t3-client/e2e.sh all RESULTS/release RESULTS/times seed measure{1..6} measured
+```
+
+All need nothing else running that takes much memory: a step waits for the lock in `guard.sh` and
 stops when the Boxa reaches 8 GiB. `build.sh` and `e2e.sh` without arguments list their other uses.
 
 | Path | What |

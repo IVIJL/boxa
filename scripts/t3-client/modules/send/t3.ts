@@ -27,12 +27,6 @@ export function showWarning(title: string, description: string): void {
   toastManager.add(stackedThreadToast({ type: "warning", title, description }));
 }
 
-/** Shows progress until the returned function is called. */
-export function showProgress(title: string): () => void {
-  const id = toastManager.add({ type: "loading", title, timeout: 0 });
-  return () => toastManager.close(id);
-}
-
 /** Drops a send that T3 still holds for images being compressed, as its own setters do. */
 export function cancelHeldSend(draft: ComposerThreadTarget): void {
   cancelHeldComposerSend(composerTargetKey(draft));

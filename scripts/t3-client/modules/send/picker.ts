@@ -22,6 +22,10 @@ const HANDSHAKE_MS = 6_000;
 const STATUS_MS = 15_000;
 const WAKE_MS = 180_000;
 const POLL_MS = 10_000;
+// What the picker prepares is good for a minute, and it ignores a repeated wish for five seconds.
+const PREHEAT_MS = 40_000;
+const PREHEAT_AGAIN_MS = 5_000;
+const IN_USE_MS = 60_000;
 const OFFLINE = "Boxa's picker is not available. Open the Lab from its shortcut and send again.";
 
 type Reply = Readonly<Record<string, unknown>>;
@@ -45,6 +49,52 @@ function readSnapshot(reply: Reply): PickerSnapshot {
   };
 }
 
+/**
+ * When to ask the picker to look up the models of the running Boxes, so that a send finds them known.
+ * The wish is a mere flag. It says nothing about the input or the target, and it never starts a Boxa.
+ * All tabs of the browser share the time of the last one.
+ */
+function createPreheat(origin: string | null) {
+  const key = `boxa.preheat:${origin}`;
+  let own = 0;
+  let used = Date.now();
+  // Until the picker answers this page, it may have been started after the last wish.
+  let answered = false;
+  const last = () => {
+    try {
+      return Math.max(own, Number(localStorage.getItem(key)) || 0);
+    } catch {
+      return own;
+    }
+  };
+  const isDue = () => {
+    const now = Date.now();
+    // A time in the future is left from a clock that was set back.
+    const passed = Math.abs(now - last());
+    return now - used < IN_USE_MS && passed >= (answered ? PREHEAT_MS : PREHEAT_AGAIN_MS);
+  };
+  return {
+    isDue,
+    use: () => {
+      used = Date.now();
+    },
+    /** Whether the status request that goes out now carries the flag. */
+    take: () => {
+      if (!isDue()) return false;
+      own = Date.now();
+      try {
+        localStorage.setItem(key, String(own));
+      } catch {
+        // Without storage only this tab knows.
+      }
+      return true;
+    },
+    finish: (ok: boolean) => {
+      answered = ok;
+    },
+  };
+}
+
 /** Talks to the picker through a hidden frame on its own origin, which holds the session. */
 export function createPicker(origin: string | null): Picker {
   let bridge: Promise<HTMLIFrameElement> | null = null;
@@ -56,6 +106,7 @@ export function createPicker(origin: string | null): Picker {
   let polling = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   const listeners = new Set<() => void>();
+  const preheat = createPreheat(origin);
 
   function connect(): Promise<HTMLIFrameElement> {
     bridge ??= new Promise<HTMLIFrameElement>((resolve, reject) => {
@@ -131,13 +182,24 @@ export function createPicker(origin: string | null): Picker {
     if (polling || checks > 0 || document.hidden || listeners.size === 0) return;
     polling = true;
     const started = epoch;
-    const next = await request({ action: "sleep" }, STATUS_MS)
+    // Without the frame no flag goes out, so it is decided only now.
+    const next = await connect()
+      .then(() => request({ action: "sleep", preheat: preheat.take() }, STATUS_MS))
       .then(readSnapshot)
       .catch(() => EMPTY);
+    preheat.finish(next !== EMPTY);
     polling = false;
     if (started === epoch) publish(next);
   }
   const refreshSoon = () => void refresh();
+  const onReturn = () => {
+    preheat.use();
+    refreshSoon();
+  };
+  const onInput = () => {
+    preheat.use();
+    if (preheat.isDue()) refreshSoon();
+  };
 
   async function check<Result>(run: () => Promise<Result>): Promise<Result> {
     checks += 1;
@@ -155,26 +217,35 @@ export function createPicker(origin: string | null): Picker {
       listeners.add(listener);
       if (listeners.size === 1) {
         timer = setInterval(refreshSoon, POLL_MS);
-        window.addEventListener("focus", refreshSoon);
-        document.addEventListener("visibilitychange", refreshSoon);
+        window.addEventListener("focus", onReturn);
+        document.addEventListener("visibilitychange", onReturn);
+        document.addEventListener("input", onInput, { passive: true });
       }
       refreshSoon();
       return () => {
         listeners.delete(listener);
         if (listeners.size > 0) return;
         clearInterval(timer);
-        window.removeEventListener("focus", refreshSoon);
-        document.removeEventListener("visibilitychange", refreshSoon);
+        window.removeEventListener("focus", onReturn);
+        document.removeEventListener("visibilitychange", onReturn);
+        document.removeEventListener("input", onInput);
       };
     },
     snapshot: () => current,
     wake: ({ environment, project, instance, model }) =>
       check(async () => {
-        const reply = await request(
-          { action: "wake", environment, project, instance, model },
-          WAKE_MS,
-        );
-        if (reply.ready !== true) throw new Error(OFFLINE);
+        if (registeredProject(current, environment, project)?.sleeping) {
+          publish({ ...current, starting: project });
+        }
+        try {
+          const reply = await request(
+            { action: "wake", environment, project, instance, model },
+            WAKE_MS,
+          );
+          if (reply.ready !== true) throw new Error(OFFLINE);
+        } finally {
+          publish({ ...current, starting: undefined });
+        }
         if (current.environment !== environment) return;
         publish({
           ...current,
