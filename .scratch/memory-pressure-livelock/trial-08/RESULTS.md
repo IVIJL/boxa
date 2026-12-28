@@ -22,19 +22,24 @@ pulled. The same command works in a terminal and in the shell tool of an agent.
 
 ```bash
 A=.scratch/memory-pressure-livelock/trial-08/admit.py
-$A measure --demand 3G                      # compare only, reserves nothing
+$A measure --demand 3G                      # compare only, does not look at the slot
 $A run --demand 3G --image golang:1.22 --bind "$PWD:/src" --workdir /src -- go test ./...
 $A status                                   # the record, no engine call
-$A recheck --wait 500                       # ask the engine, wait at most 500 s
+$A recheck --wait 500                       # ask the engine, a budget of 500 s for waiting
 $A withdraw --token <at least 12 characters> # give up a run that has not started
 ```
 
 - `--demand` is your estimate of the peak. `--reserve-percent` is the share of the
   Memory limit that must stay free, 20 by default.
+- `measure` only measures. It does not read the reservation, so `FITS` does not say that
+  the slot is free, and a damaged record does not change its answer.
 - `run` makes one attempt and answers busy at once. `--wait S` gives one common
   deadline for the slot and the capacity, and measures again after each wait.
 - `run` follows the work for 500 s (`--follow`), below the 600 s limit of an agent's
   shell call. After that the work goes on and `recheck` waits for it.
+- 500 is a budget for waiting, **not an absolute end of the client**. A finite number of
+  engine calls can run past it, see [Time](#time). Before a real integration the total
+  time, including the single calls, must be checked against the limit of T3.
 - The container has no network unless you pass `--network`. A `--bind` that contains
   the engine socket is refused, because such a run could start work that outlives it.
 - The output of the run is shown at its end, the last 200 lines (`--tail`). A missing
@@ -67,11 +72,11 @@ line: the command can print the same words. Only a client that was killed with S
 | `MEASUREMENT-MISSING` | 77 | `unchanged`, `free` | a cgroup value cannot be read |
 | `MEASUREMENT-INCONSISTENT` | 78 | `unchanged`, `free` | the values contradict each other |
 | `UNLIMITED` | 79 | `unchanged`, `free` | this Box has no Memory limit |
-| `UNCERTAIN` | 80 | `held` | not proven what happened, the text says what was sent. Use `recheck` |
+| `UNCERTAIN` | 80 | `held` | not proven what happened, or the engine refused the removal. The text says what was sent. Use `recheck` |
 | `UNCERTAIN` | 80 | `unknown` | the record no longer carries this run, or there is a container without a record |
 | `ENGINE-UNAVAILABLE` | 81 | `free`, `unknown` | no answer before anything was requested |
 | `RUNNING` | 82 | `held` | the time to follow is over, the work goes on |
-| `STATE` | 84 | `held`, `unknown`, `unchanged` | damaged record, unknown Container run id, no usable account home |
+| `STATE` | 84 | `held`, `unknown`, `unchanged` | damaged or contradicting record, unknown Container run id, no usable account home |
 | `NOT-HOLDER` | 87 | `unchanged` | `withdraw` with a token that does not hold the slot. Nothing was done |
 | `FREE` | 0 | `free` | `status` or `recheck` found no run |
 | `FITS` | 0 | `unchanged` | `measure` only |
@@ -107,12 +112,15 @@ Effective memory usage is `memory.current` minus `inactive_file`, `active_file` 
 fits when `demand + reserve <= headroom`, all in bytes, the reserve rounded up. An
 exact fit is admitted, one byte more is refused.
 
-The files are read before the reservation (again after every wait), before anything is
-sent to the engine, and before `start`. A sample counts for 1 s from the start of its
+The files are read before the reservation (again after every wait), before the first
+question to the engine, after its answers right before `create` is recorded, and before
+`start`. The steps to `creating` and to `starting` both rely on a sample. A sample counts for 1 s from the start of its
 reading, for one immediate attempt to change the record. When that attempt meets another
 client, or the reading itself was slow, the sample is dropped and everything is measured
-again. The last step is: read, verify the identity of the container, read again, record
-the start, send it. The write of the record to disk lies after the last check of the age.
+again, until `--settle` is over. Too little room before `create` gives the slot back, and
+the engine has seen no more than `info` and `ls`. The last step is: read, verify the identity of the container, read again, record
+the start, send it. The write of the record to disk lies after the last check of the age,
+so that write is not covered.
 
 Each decision line ends with `pressure=not-measured swap=not-measured
 later-growth=not-known`. A decision here is one look at a moment. It is not an
@@ -158,8 +166,21 @@ only when the record still carries its token, the expected phase and the same
 Container run id. `withdrawn` is a fence. No launcher can move such a run on. A phase
 never goes back. A watching client that sees one go back ends with `UNCERTAIN`.
 
-The record is checked against a closed list of phases with the fields of each. Anything
-else is `STATE` for every verb, counts as held and leads to no engine call.
+The record is checked against a closed list of phases with the fields of each, and the
+fields must agree with each other. Anything else is `STATE` for every verb that reads the
+record (all but `measure`), counts as held, leaves the file as it is and leads to no engine
+call. For example:
+
+- Withdrawn from `reserved`: no request was allowed, so there is no engine, ID, refusal,
+  removal or exit code.
+- A refused `create`: there is no container, so no ID, removal or exit code.
+- Withdrawn from `creating` without a refusal: the engine is known. An ID can have been
+  found late, and a removal needs that ID.
+
+Only the first two free the slot without a question to the engine, and only without an ID.
+This finds a contradiction, not a record that somebody rewrote into another consistent one.
+When another client has already recorded the ID of a container, a later refusal of `create`
+is not recorded as a proof. Then the engine decides about that container.
 
 | Phase | Holds the slot until |
 | --- | --- |
@@ -181,6 +202,13 @@ before the removal. When anything differs, nothing is started or removed, no out
 read, the slot stays held, and the text names what differs. A new Container run id of the
 Box itself is only a note for `recheck`, but it stops a launcher.
 
+What a look proves and the state of a container are two things. Only an empty listing from
+the recorded engine means that the container does not exist. The known states are `created`,
+`running`, `paused`, `restarting`, `removing`, `exited` and `dead`. Any other word in a row,
+also `absent` or an empty one, is no usable answer: the slot stays held, the phase is not
+moved to `running` or `cleaning`, no output is read, nothing is started or removed. A
+later look with a known state goes on as usual.
+
 Between that look and the request there is a short gap that no client can close.
 
 ### One removal
@@ -188,10 +216,17 @@ Between that look and the request there is a short gap that no client can close.
 There is one way to remove, without force: verify, record the intent, send one request,
 look. Only the client that wrote the intent sends it. After a lost reply every client
 only watches, also a later `recheck`. The answer says when it was requested, that it is
-not confirmed, and how to look by hand. If the engine definitely **refused** it, for
-example because a late start came first, one later `recheck` or `withdraw` may ask again,
-recorded first again. A launcher that dies between the record and the request looks the
-same as a lost reply.
+not confirmed, and how to look by hand. A launcher that dies between the record and the
+request looks the same as a lost reply.
+
+If the engine definitely **refused** it, one client that starts later, `recheck` or
+`withdraw`, may ask again, recorded first again. Every other client has nothing left to do
+once the run has ended or has not started: it answers `UNCERTAIN slot=held` at once and
+names the later `admit.py recheck` that finishes the cleanup. It does not wait for the end
+of `--follow` or `--wait`. When the refusal came from a late start, the run is `RUNNING`, the
+slot stays held and the client keeps following. After the end of that run it does the same
+as above: it shows the output and the exit code, and leaves the removal to a later `recheck`.
+A refusal that could not be recorded, because the lock was busy, counts as a lost reply.
 
 ### After a crash
 
@@ -204,7 +239,7 @@ First `status`, then `recheck`. The slot is held in all these cases.
 | `created` | the container exists and has not started | `withdraw`, then `NOT-STARTED` |
 | `starting` | still may start, or `RUNNING`, or `FINISHED` | `recheck` later, or `withdraw`, then `RESULT-UNKNOWN` |
 | `running` | `RUNNING`, or `FINISHED` and free | `recheck --wait` |
-| `cleaning` | the removal is not confirmed, or `FINISHED` and free | `recheck`, or see below |
+| `cleaning` | the removal is not confirmed or was refused, or `FINISHED` and free | `recheck`, or see below |
 | `withdrawn` | finishes the withdrawal | `recheck` |
 
 - `recheck` never gives up a run, so it is safe beside a live launcher. `withdraw`
@@ -228,6 +263,7 @@ docker container ls -a --no-trunc --filter label=boxa.admit.project=<hash> \
 - **A `create` without an answer, and no container ever appears.** The trial cannot go
   on safely. Nothing here can prove that the request will not land later, not even a
   refused connection. The slot stays held, each `recheck` is bounded.
+- **A foreign container or one without a record.** It blocks a `run` and is not touched.
 - **Another engine ID**, for example after a wiped Inner store. Nothing is released
   automatically, and there is no built-in way out.
 - **A damaged record.** Every verb answers `STATE`. The trial has no repair.
@@ -291,10 +327,10 @@ service, and the Jobs store must stay unchanged.
 
 | Criterion | Cases in `admit_test.py` that exercise it |
 | --- | --- |
-| 1 Capacity | `capacity_*` (2), `bad_readings_are_distinct`, `live_reading_in_this_container`, `a_slow_reading_is_not_used`, `limit_*` (3), `budget_ends_before_the_start` |
+| 1 Capacity | `capacity_*` (2), `bad_readings_are_distinct`, `live_reading_in_this_container`, `a_slow_reading_is_not_used`, `limit_*` (5), `budget_*` (2) |
 | 2 Reservation | `race_*` (2), `two_records_still_meet_at_the_engine`, `different_home_and_xdg_meet_at_one_record`, `callers_without_a_usable_identity_are_refused`, `another_project_proceeds`, `terminal_and_agent_shell_share_the_decision`, `waiting_has_one_deadline`, `contended_record_is_answered_promptly`, `refused_arguments`, `stale_generation_and_unknown_run_id`, `changed_target_*` (2) |
-| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (5), `unresolved_create_holds_the_slot`, `withdrawal_beats_a_late_start`, `start_that_ran_and_ended_before_the_removal`, `late_start_beats_the_withdrawal`, `cleanup_in_progress`, `concurrent_clients_send_one_removal`, `refused_removal_waits_for_a_later_recheck` |
-| 4 Races, old records, engine | the above, `old_holder_*` (3), `record_shapes`, `unusable_record_is_answered_without_the_engine`, `impossible_change_of_the_record_ends_the_look`, `an_old_look_is_judged_by_the_record_of_now`, `withdraw_acts_only_on_its_own_token`, `deleted_record_while_a_start_is_pending`, `absence_from_another_engine_is_no_proof`, `engine_*` (2), `refused_requests_give_the_slot_back`, `normal_end_permits_the_next_run` |
+| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (5), `unresolved_create_holds_the_slot`, `withdrawal_beats_a_late_start`, `start_that_ran_and_ended_before_the_removal`, `late_start_beats_the_withdrawal`, `cleanup_in_progress`, `concurrent_clients_send_one_removal`, `refused_removal_*` (3), `refusal_ends_the_look_of_every_watcher`, `refused_create_beside_a_container_another_client_saw`, `unsupported_state_*` (2), `state_words_are_not_outcomes_of_the_look` |
+| 4 Races, old records, engine | the above, `old_holder_*` (3), `record_shapes`, `unusable_record_is_answered_without_the_engine`, `contradicting_record_frees_nothing`, `impossible_change_of_the_record_ends_the_look`, `an_old_look_is_judged_by_the_record_of_now`, `withdraw_acts_only_on_its_own_token`, `deleted_record_while_a_start_is_pending`, `absence_from_another_engine_is_no_proof`, `engine_*` (2), `refused_requests_give_the_slot_back`, `normal_end_permits_the_next_run` |
 | 5 Documentation | this file, `the_last_line_is_the_result_whatever_the_command_prints` |
 
 ### First version, `324b26a`
@@ -322,19 +358,39 @@ service, and the Jobs store must stay unchanged.
   waits past the deadline, a crash or a loop on a damaged record, two runs from two
   records, and a slot given back during an unresolved `create`.
 
-### This version, after that review
+### Second version, `be2e532`
 
 | Run | Result | Wall |
 | --- | --- | --- |
 | 4, all | 55 of 55 | 26.1 s |
+| Later independent run by Codex, all | 55 of 55 | 26.10 s |
 
 No case failed, so there is no first failure to quote and no corrective run. The 55 cases
 were written together with the new rules, by the same agent. They reproduce the scenarios
 of the review, but they are not an independent check.
 
+Codex also ran two sets of its own reproductions, 3.85 and 6.42 s, together 36.37 s in
+three offline containers. The 55 green cases did not cover what it found: a `create` on a
+reading from before slow engine answers or a wait for the lock, a contradicting record that
+freed the slot without a question, the state text of a row read as an outcome of the look,
+and a client that kept looking for up to 500 s after a refused removal.
+
+### This version, after the second review
+
+| Run | Result | Wall |
+| --- | --- | --- |
+| 5, all | 66 of 66 | 30.9 s |
+
+No case failed, so there was no corrective run. 11 cases are new, and
+`refused_removal_waits_for_a_later_recheck` became `refused_removal_ends_the_look_at_once`.
+They were written together with the change, by the same agent, and were not run against
+`be2e532`. That the old version fails in these situations is known from the reproductions
+of the review. The end of the watch after a refusal is shown by counting engine calls under
+the default `--follow` and `--wait 300`, not by waiting.
+
 The live reading came from the cgroup files visible inside the test container. They
-show the limit of the outer Box: limit 10902528000, raw 1277337600, deductible
-945717720, effective 331619880.
+show the limit of the outer Box: limit 10902528000, raw 1283600384, deductible
+956616264, effective 326984120.
 
 ## Not proven
 
@@ -343,8 +399,10 @@ All evidence above is synthetic. No criterion of the issue is claimed as met her
 - Anything on a real engine: that a taken name is refused also for two requests at the
   same moment, that `rm` without force and a late `start` exclude each other, the wording
   `Error response from daemon` that tells a refusal from a lost reply, the state after a
-  refused start, the states of `container ls`, a restart of the engine or of the Box,
+  refused start, the states of `container ls` and that no other word appears there, a restart of the engine or of the Box,
   real timing.
+- That a client ends within the limit of a T3 shell call. `--follow` and `--wait` do not
+  include the last engine calls, and no total time was measured against that limit.
 - Real T3. The agent entry is a shell without a terminal, the interruption is a
   signal to the client or its process group.
 - Behaviour under real memory pressure, when `docker` itself hardly runs.

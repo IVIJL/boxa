@@ -8,6 +8,7 @@ can lose the reply and let the effect land later, exactly when it says so.
     reply   ok (default) | silent | gate (until the test opens it) | eof | refuse | down
     first   an older pending request of this verb lands just before this one
     until   after `first`, wait until its container is in this state
+    text    the error of the daemon, for `refuse` and for the answer behind a `gate`
 
 A key `CLIENT:VERB` of the plan wins over the plain verb. Like the real engine it
 refuses a container name that is taken, at the moment the request takes effect.
@@ -180,6 +181,7 @@ def main():
     if reply == "gate":
         while not os.path.exists(engine.path(f"gate-{verb}")):
             time.sleep(0.02)
+        error = error or step.get("text")
     if error:
         print("Error response from daemon: " + error, file=sys.stderr)
         return 1

@@ -180,6 +180,11 @@ class Box:
     def data(self):
         return self.engine.read()
 
+    def state(self, cid, value):
+        """The engine now says this about a container, whatever it means."""
+        with self.engine.state() as data:
+            data["containers"][cid]["state"] = value
+
     def label(self, cid, key, value):
         with self.engine.state() as data:
             data["containers"][cid]["labels"][f"boxa.admit.{key}"] = value
@@ -344,9 +349,14 @@ def start(cid):
     return [*look(cid), ["container", "start", cid]]
 
 
-def finish(cid):
+def collect(cid):
+    """An end that is seen for the first time: the exit code, the output, a new look."""
     return [*look(cid), ["container", "inspect", "--format", "{{.State.ExitCode}}", cid],
-            ["container", "logs", "--tail", "200", cid], *look(cid), *remove(cid), *look(cid)]  # fmt: skip
+            ["container", "logs", "--tail", "200", cid], *look(cid)]  # fmt: skip
+
+
+def finish(cid):
+    return [*collect(cid), *remove(cid), *look(cid)]
 
 
 def whole(box, token, cid, **options):
@@ -383,6 +393,9 @@ def created(box, client="A", args=(), **options):
     process = box.start(client, "run", *args, cgroup=box.gauge("gauge"), **options)
     box.feed("gauge")
     box.phase("reserved")
+    box.feed("gauge")
+    # The engine is asked between two readings, so the next reader is a new one.
+    until("the listing before `create`", lambda: box.log(client) == preflight(box))
     box.feed("gauge")
     slot = box.phase("created")
     return process, slot["token"], slot["id"]
@@ -1022,21 +1035,140 @@ def concurrent_clients_send_one_removal():
     return box
 
 
+REFUSED = {"reply": "refuse", "text": "driver failed to remove root filesystem"}
+LATER = "This client may not ask again. A later `admit.py recheck` may, and it finishes the cleanup"
+
+
 @case
-def refused_removal_waits_for_a_later_recheck():
+def refused_removal_ends_the_look_at_once():
+    # Nobody waits here: the default --follow is 500 s, and --wait is 300 s. The raw
+    # calls are counted, so one more look of the same kind would be seen.
     box = Box("rm-refused")
-    box.plan(rm={"reply": "refuse", "text": "driver failed to remove root filesystem"})
-    client = box.start("A", "run", "--follow", "1").end(
-        80, "UNCERTAIN", "held", "the engine refused it: Error response from daemon: driver failed")  # fmt: skip
+    box.plan(rm=REFUSED)
+    client = box.start("A", "run").end(
+        80, "UNCERTAIN", "held", "the engine refused it: Error response from daemon: driver failed", LATER,
+        "HINT look again: admit.py recheck", "command-exit=0")  # fmt: skip
     cid = box.slot()["id"]
     box.calls("A", whole(box, token_of(client), cid))
-    box.start("B", "recheck", "--wait", "0.5").end(80, "UNCERTAIN", "held", "A later recheck may ask again")
+    log = box.log("A")
+    assert log[log.index(*remove(cid)) :] == [*remove(cid), *look(cid)], "one look after the refusal"
+    box.start("B", "recheck", "--wait", "300").end(80, "UNCERTAIN", "held", LATER, "command-exit=0")
+    assert box.log("B") == [*look(cid), *remove(cid), *look(cid)], box.log("B")
     box.calls("B", look(cid), remove(cid), look(cid))
     assert box.slot()["removal"]["number"] == 2 and len(removals(box)) == 2
     box.plan()
     box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0")
     box.calls("C", look(cid), remove(cid), look(cid))
     next_run(box)
+    return box
+
+
+@case
+def refused_removal_of_a_run_that_never_started():
+    # Withdrawn from `created`, and from `creating` with an ID that was found late.
+    for origin in ("created", "creating"):
+        box = Box(f"rm-refused-{origin}")
+        if origin == "created":
+            client, token, cid = created(box)
+            client.kill()
+            search_or_look = look(cid)
+        else:
+            box.plan(create={"effect": "pending", "reply": "eof"})
+            token = token_of(box.start("A", "run").end(80, "UNCERTAIN", "held", "a late one is possible"))
+            box.engine.land("create")
+            (cid,) = box.own()
+            search_or_look = search(token)
+        box.plan(rm=REFUSED)
+        box.start("B", "withdraw", "--wait", "300", "--token", token).end(80, "UNCERTAIN", "held", LATER)
+        assert box.log("B") == [*search_or_look, *remove(cid), *look(cid)], box.log("B")
+        slot = box.slot()
+        assert (slot["phase"], slot["fencedFrom"], slot["id"]) == ("withdrawn", origin, cid), slot
+        assert slot["removal"]["number"] == 1 and "driver failed" in slot["removal"]["refused"]
+        box.plan()
+        box.start("C", "recheck").end(0, "NOT-STARTED", "free", "the command did not run")
+        box.calls("C", look(cid), remove(cid), look(cid))
+        assert box.data()["started"] == [] and box.own() == {}
+        box.close()
+
+
+@case
+def refusal_ends_the_look_of_every_watcher():
+    box = Box("rm-refused-two")
+    client, token, cid = running(box)
+    client.kill()
+    box.finish(cid)
+    box.plan(rm={"effect": "none", "reply": "gate", "text": REFUSED["text"]})
+    sender = box.start("B", "recheck", "--wait", "300", timeout=30)
+    until("the removal is sent", lambda: removals(box))
+    watcher = box.start("C", "recheck", "--wait", "300")
+    until("C watches", lambda: box.log("C").count(INFO) >= 3)
+    assert watcher.process.poll() is None, "a removal without an answer is watched"
+    write(box.engine.path("gate-rm"), "")
+    until("the refusal is on record", lambda: box.slot()["removal"]["refused"])
+    before = box.log("C").count(INFO)
+    for name, other in (("B", sender), ("C", watcher)):
+        other.end(80, "UNCERTAIN", "held", LATER, "command-exit=0")
+    assert box.log("C").count(INFO) <= before + 2, "at most the look in flight and one more"
+    box.calls("B", collect(cid), remove(cid), look(cid))
+    box.calls("C", look(cid))
+    assert box.slot()["removal"]["number"] == 1 and removals(box) == remove(cid)
+    box.plan()
+    box.start("D", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("D", look(cid), remove(cid), look(cid))
+    box.checked.append("A")
+    return box
+
+
+@case
+def refused_removal_keeps_following_a_late_start():
+    box = Box("rm-refused-late")
+    box.hold()
+    box.plan(start={"effect": "pending", "reply": "eof"})
+    client = box.start("A", "run").end(80, "UNCERTAIN", "held", "may still come")
+    token, cid = token_of(client), box.slot()["id"]
+    box.plan(rm={"first": "start"})  # lands between the look and the removal
+    follower = box.start("B", "withdraw", "--wait", "300", "--token", token)
+    box.phase("running")
+    until("B looks on", lambda: box.log("B").count(INFO) >= 4)
+    assert follower.process.poll() is None and "stop the container" in box.slot()["removal"]["refused"]
+    box.start("C", "recheck", "--wait", "0").end(82, "RUNNING", "held", cid)
+    box.finish(cid)
+    follower.end(80, "UNCERTAIN", "held", LATER, "work output", "command-exit=0")
+    box.calls("B", look(cid), remove(cid), collect(cid))
+    log = box.log("B")
+    assert log[-2:] == look(cid) and log[-3][1] == "logs", "one look after the output"
+    box.calls("C", look(cid))
+    assert box.slot()["phase"] == "cleaning" and removals(box) == remove(cid)
+    box.plan()
+    box.start("D", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("D", look(cid), remove(cid), look(cid))
+    box.checked.append("A")
+    next_run(box)
+    return box
+
+
+@case
+def refused_create_beside_a_container_another_client_saw():
+    # The engine showed the container and then refused the request. The refusal is no
+    # proof here, so the record keeps the ID and only the engine frees the slot.
+    box = Box("create-refused-late")
+    box.plan(create={"effect": "pending", "reply": "gate", "text": "network setup failed"})
+    client = box.start("A", "run", timeout=30)
+    token = box.phase("creating")["token"]
+    until("the request is accepted", lambda: box.data()["pending"])
+    box.engine.land("create")
+    (cid,) = box.own()
+    box.plan(rm={"effect": "none", "reply": "eof"})
+    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(80, "UNCERTAIN", "held", "is not confirmed")
+    write(box.engine.path("gate-create"), "")
+    client.end(80, "UNCERTAIN", "held", "network setup failed", "no reply is on record")
+    assert box.slot()["id"] == cid and "refused" not in box.slot()
+    with box.engine.state() as data:
+        del data["containers"][cid]
+    box.start("C", "recheck").end(0, "NOT-STARTED", "free", "its Inner container is gone")
+    box.calls("A", preflight(box), create(box, token), listing(box), look(cid))
+    box.calls("B", search(token), remove(cid), look(cid))
+    box.calls("C", look(cid))
     return box
 
 
@@ -1138,7 +1270,7 @@ def stale_generation_and_unknown_run_id():
     box.feed("gauge")
     box.phase("reserved")
     write(box.file("run-id"), "run-3\n")
-    box.feed("gauge")
+    box.feed("gauge", last=True)
     late.end(83, "NOT-STARTED", "free", "the Container run id changed")
     box.calls("D", preflight(box))
     box.checked += ["A", "B"]
@@ -1161,8 +1293,14 @@ def record_shapes():
         {**base, "phase": "withdrawn", "fencedFrom": "reserved"},
         {**base, "phase": "withdrawn", "fencedFrom": "creating", "engine": "e", "refused": "create"},
         {**known, "phase": "withdrawn", "fencedFrom": "starting", "refused": "start", "removal": removal},
+        {**base, "phase": "withdrawn", "fencedFrom": "creating", "engine": "e"},
+        {**known, "phase": "withdrawn", "fencedFrom": "creating"},  # a late ID, then a removal
+        {**known, "phase": "withdrawn", "fencedFrom": "creating", "removal": removal},
+        {**known, "phase": "withdrawn", "fencedFrom": "created", "removal": {**removal, "refused": "no"}},
+        {**known, "phase": "running", "fencedFrom": "starting", "removal": {**removal, "refused": "it runs"}},
     ]  # fmt: skip
-    proofs = ["never", "never", "never", "unknown", "ran", "ran", "ran", "never", "never", "never"]
+    proofs = ["never", "never", "never", "unknown", "ran", "ran", "ran", *["never"] * 7, "ran"]
+    assert len(proofs) == len(good)
     for data, proof in zip(good, proofs):
         record = admit.Record.parse(data)
         assert record.data() == data and record.proof == proof, data
@@ -1177,6 +1315,17 @@ def record_shapes():
             {**good[7], "fencedFrom": "created"}, {**good[8], "refused": "start"}, {**good[7], "removal": removal},
             {**good[6], "exitCode": 256}, {**good[6], "removal": {**removal, "number": 0}},
             {**good[4], "launcher": {"pid": 7}}, {**good[4], "version": 2}, {"version": 1}]  # fmt: skip
+    # Each field is fine alone, together they contradict each other.
+    withdrawn = {**known, "phase": "withdrawn"}
+    bad += [{**good[7], key: value} for key, value in (
+        ("engine", "e"), ("id", "b" * 64), ("refused", "create"), ("refused", "start"), ("exitCode", 0))]  # fmt: skip
+    bad += [{**withdrawn, "fencedFrom": "reserved"}, {**withdrawn, "fencedFrom": "reserved", "removal": removal},
+            {**withdrawn, "fencedFrom": "creating", "refused": "create"},
+            {**withdrawn, "fencedFrom": "creating", "refused": "create", "removal": removal},
+            {**good[8], "removal": removal}, {**good[8], "exitCode": 0}, {**good[10], "removal": removal},
+            {**withdrawn, "fencedFrom": "creating", "exitCode": 0}, {**good[4], "removal": removal}]  # fmt: skip
+    bad += [{**known, "phase": phase, **fence} for phase in ("running", "cleaning") for fence in (
+        {"fencedFrom": "reserved"}, {"fencedFrom": "creating", "refused": "create"})]  # fmt: skip
     for data in bad:
         try:
             admit.Record.parse(data)
@@ -1202,6 +1351,29 @@ def unusable_record_is_answered_without_the_engine():
         for verb, args in (("run", ()), ("recheck", ("--wait", "0")), ("withdraw", ("--token", token)), ("status", ())):
             box.start("B", verb, *args).end(84, "STATE", "held", "counts as held")
         assert read(box.slot_path) == text
+    box.calls("B")
+    write(box.slot_path, json.dumps(good))
+    box.finish(cid)
+    box.start("E", "recheck").end(0, "FINISHED", "free")
+    box.calls("E", finish(cid))
+    box.checked.append("A")
+    return box
+
+
+@case
+def contradicting_record_frees_nothing():
+    box = Box("contradiction")
+    client, token, cid = running(box)
+    client.kill()
+    good = box.slot()
+    for change in ({"fencedFrom": "reserved"}, {"fencedFrom": "creating", "refused": "create"}):
+        text = json.dumps({**good, "phase": "withdrawn", **change})
+        write(box.slot_path, text)
+        for verb, args in (("recheck", ("--wait", "0")), ("withdraw", ("--token", token)), ("status", ()), ("run", ())):
+            done = box.start("B", verb, *args).end(84, "STATE", "held", "contradicting fields")
+            assert "NOT-STARTED" not in done.text, done.text
+        assert read(box.slot_path) == text
+        assert box.data()["containers"][cid]["state"] == "running"
     box.calls("B")
     write(box.slot_path, json.dumps(good))
     box.finish(cid)
@@ -1385,6 +1557,88 @@ def absence_from_another_engine_is_no_proof():
     return box
 
 
+# ------------------------------------------------------ the state in a row of `ls`
+
+
+@case
+def unsupported_state_is_not_a_running_one():
+    box = Box("state-created")
+    client, token, cid = created(box)
+    client.kill()
+    good = box.slot()
+    box.state(cid, "no-state")
+    done = box.start("B", "recheck", "--wait", "0").end(
+        80, "UNCERTAIN", "held", f"the engine shows {cid} in the state 'no-state', which is not supported")  # fmt: skip
+    assert "RUNNING" not in done.text and box.slot() == good, done.text
+    box.calls("B", look(cid))
+    box.state(cid, "created")
+    box.start("C", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "exists and has not started")
+    assert box.slot() == good and box.data()["started"] == []
+    box.start("C", "withdraw", "--token", token).end(0, "NOT-STARTED", "free")
+    box.calls("C", look(cid), remove(cid), look(cid))
+    box.checked.append("A")
+    next_run(box)
+    return box
+
+
+@case
+def state_words_are_not_outcomes_of_the_look():
+    box = Box("state-running")
+    client, token, cid = running(box)
+    client.kill()
+    good = box.slot()
+    for word in ("absent", "unknown", "mismatch", "present", "Exited", ""):
+        box.state(cid, word)
+        done = box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", f"in the state {word!r}")
+        assert "FINISHED" not in done.text and box.slot() == good, done.text
+    box.calls("B", look(cid))
+    box.state(cid, "running")
+    box.start("C", "recheck", "--wait", "0").end(82, "RUNNING", "held", cid)
+    box.calls("C", look(cid))
+    box.finish(cid)
+    # The same word right after a removal that did nothing.
+    box.plan(rm={"effect": "none", "reply": "gate"})
+    remover = box.start("D", "recheck", "--wait", "0", timeout=30)
+    until("the removal is sent", lambda: removals(box))
+    box.state(cid, "absent")
+    write(box.engine.path("gate-rm"), "")
+    remover.end(80, "UNCERTAIN", "held", "No usable look came after it", "in the state 'absent'")
+    box.calls("D", finish(cid))
+    assert box.slot()["phase"] == "cleaning" and removals(box) == remove(cid)
+    with box.engine.state() as data:  # now it is really gone
+        del data["containers"][cid]
+    box.start("E", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("E", look(cid))
+    box.checked.append("A")
+    return box
+
+
+@case
+def unsupported_state_holds_the_launcher_back():
+    # After a lost reply to `create`, and right before the start.
+    box = Box("state-create")
+    box.plan(create={"reply": "silent"})
+    client = box.start("A", "run", timeout=1.5, settle=30)
+    cid = next(iter(until("the container exists", box.own)))
+    box.state(cid, "absent")
+    token = box.phase("creating")["token"]
+    until("A looks for it", lambda: box.log("A").count(INFO) >= 3)
+    assert box.slot()["phase"] == "creating" and client.process.poll() is None
+    box.state(cid, "created")
+    client.end(0, "FINISHED", "free", "LOST-REPLY", "RECOVERED")
+    box.calls("A", preflight(box), create(box, token), search(token), start(cid), finish(cid))
+    box.plan()
+    client, token, cid = created(box, "B", settle=30)
+    box.state(cid, "no-state")
+    box.feed("gauge", last=True)
+    client.says("in the state 'no-state', which is not supported. The reading is dropped")
+    assert box.slot()["phase"] == "created" and cid not in box.data()["started"]
+    box.state(cid, "created")
+    client.end(0, "FINISHED", "free", "ADMITTED", "command-exit=0")
+    box.calls("B", whole(box, token, cid))
+    return box
+
+
 # ------------------------------------------------------- changed limit, engine
 
 
@@ -1400,6 +1654,60 @@ def limit_drops_while_waiting():
     waiter.end(76, "NO-CAPACITY", "unchanged", f"NO-CAPACITY before-reserve: limit={3 * G}")
     box.calls("B")
     box.checked.append("A")
+    return box
+
+
+@case
+def limit_drops_while_the_first_listing_waits():
+    box = Box("limit-listing")
+    box.plan(ls={"reply": "gate"})
+    client = box.start("A", "run", timeout=30)
+    until("the first listing", lambda: box.log("A") == preflight(box))
+    assert box.slot()["phase"] == "reserved" and "FITS before-setup" in read(client.file + ".err")
+    write(box.file("cgroup/memory.max"), f"{2 * G}\n")  # effective 1 GiB, demand 2 GiB
+    time.sleep(admit.FRESH + 0.1)  # not a guess, the answer has to come after the age of a reading
+    write(box.engine.path("gate-ls"), "")
+    client.end(76, "NO-CAPACITY", "free", f"NO-CAPACITY before-create: limit={2 * G}", "did not run")
+    box.calls("A", preflight(box))
+    assert box.slot()["phase"] == "free" and box.own() == {}
+    box.memory("cgroup", 10 * G, 2 * G, G)
+    next_run(box)
+    return box
+
+
+@case
+def limit_drops_while_the_step_to_create_waits():
+    box = Box("limit-create-lock")
+    box.plan(ls={"reply": "gate"})
+    client = box.start("A", "run", timeout=30, settle=30)
+    until("the first listing", lambda: box.log("A") == preflight(box))
+    with box.locked():
+        write(box.engine.path("gate-ls"), "")
+        client.says("WAITING the record is in use")
+        assert "FITS before-create" in read(client.file + ".err")
+        write(box.file("cgroup/memory.max"), f"{2 * G}\n")
+    client.end(76, "NO-CAPACITY", "free", f"NO-CAPACITY before-create: limit={2 * G}", "did not run")
+    box.calls("A", preflight(box))
+    assert box.slot()["phase"] == "free" and box.own() == {}
+    box.memory("cgroup", 10 * G, 2 * G, G)
+    next_run(box)
+    return box
+
+
+@case
+def budget_ends_before_the_create():
+    box = Box("create-budget")
+    client = box.start("A", "run", cgroup=box.gauge("gauge"), settle=0.3)
+    box.feed("gauge")
+    box.phase("reserved")
+    box.feed("gauge")
+    until("the listing", lambda: box.log("A") == preflight(box))
+    reading = box.blocked("gauge")
+    time.sleep(admit.FRESH + 0.1)  # not a guess, this reading has to take longer than allowed
+    box.feed("gauge", last=True, blocked=reading)
+    client.end(83, "NOT-STARTED", "free", "nothing was requested in 0.3 s: the reading was too old", "GIVEN-BACK")
+    box.calls("A", preflight(box))
+    assert box.slot()["phase"] == "free" and box.own() == {}
     return box
 
 

@@ -76,7 +76,10 @@ ROW = "\t".join(
 BEFORE_START = ("reserved", "creating", "created")
 FENCEABLE = (*BEFORE_START, "starting")
 PHASES = (*FENCEABLE, "withdrawn", "running", "cleaning")
+# The states of a container that this client knows. Any other word proves nothing.
+WORKING = ("running", "paused", "restarting")
 ENDED = ("exited", "dead")
+STATES = ("created", "removing", *WORKING, *ENDED)
 
 
 def say(word: str, text: str = "") -> None:
@@ -274,17 +277,29 @@ class Record:
         if not isinstance(phase, str) or phase not in SHAPE:
             raise ValueError(f"unknown phase {str(phase)[:40]!r}")
         required, optional = SHAPE[phase]
-        if phase == "withdrawn" and fields.get("fencedFrom") != "reserved":
-            required = required | {"engine"} | ({"id"} if fields.get("fencedFrom") in ("created", "starting") else set())
+        fenced = fields.get("fencedFrom")
+        if phase == "withdrawn" and fenced != "reserved":
+            required = required | {"engine"} | ({"id"} if fenced in ("created", "starting") else set())
+        # The fields must agree with each other too. A record that contradicts itself
+        # must not free the slot on the word of one of its fields.
+        denied: set[str] = set()
+        if fenced == "reserved":  # no request was ever allowed
+            denied = {"engine", "id", "refused", "removal", "exitCode"}
+        elif fields.get("refused") == "create":  # so there is no container
+            denied = {"id", "removal", "exitCode"}
+        elif phase == "running" and fenced is None:  # only a withdrawal removes before the end
+            denied = {"removal"}
         wrong = sorted(required - set(fields)) + sorted(set(fields) - required - optional)
+        wrong += sorted(denied & set(fields))
         wrong += sorted(key for key in set(fields) & set(CHECKS) if not CHECKS[key](fields[key]))
-        if fields.get("refused") and fields.get("fencedFrom") != {"create": "creating", "start": "starting"}.get(
+        if fields.get("refused") and fenced != {"create": "creating", "start": "starting"}.get(
                 str(fields["refused"])):  # fmt: skip
             wrong.append("refused")
         if "removal" in fields and "id" not in fields:
             wrong.append("removal")
         if wrong:
-            raise ValueError(f"phase {phase} with missing or wrong fields: {', '.join(map(str, wrong))[:200]}")
+            names = ", ".join(map(str, wrong))[:200]
+            raise ValueError(f"phase {phase} with missing, wrong or contradicting fields: {names}")
         return Record(phase=phase, **fields)
 
     def data(self) -> dict[str, Any]:
@@ -428,10 +443,13 @@ class Slot:
             record = self._own(token)
             if record.phase not in (*FENCEABLE, "withdrawn"):
                 return record  # the engine has already shown that it runs
-            record = replace(record, phase="withdrawn", fencedFrom=record.fencedFrom or record.phase,
+            if refused == "create" and record.id:
+                refused = None  # another client saw a container of this run, so look at that
+            fenced = replace(record, phase="withdrawn", fencedFrom=record.fencedFrom or record.phase,
                              refused=record.refused or refused)  # fmt: skip
-            self._store(record)
-            return record
+            if fenced != record:
+                self._store(fenced)
+            return fenced
 
     def observe(self, token: str, phase: str, cid: str, deadline: float, **fields: Any) -> Record:
         """Records what the engine showed, `running` or `cleaning`. Never a step back."""
@@ -497,13 +515,22 @@ class Row:
     project: str
     generation: str
 
+    @property
+    def shown(self) -> str:
+        return self.state if self.state in STATES else f"in the state {self.state[:40]!r}, which is not supported"
+
 
 @dataclass(frozen=True)
 class Seen:
-    """What the engine says about one run: unknown, mismatch, absent or a state."""
+    """What one look at the engine proves about one run.
 
-    state: str
+    `found` is the outcome of the look itself: unknown, mismatch, absent or present.
+    `state` is the word of the engine, one of STATES, and only set when present.
+    """
+
+    found: str
     reason: str = ""
+    state: str = ""
     id: str = ""
 
 
@@ -562,7 +589,8 @@ class Engine:
     def look(self, record: Record) -> Seen:
         """The container of this run, only with the recorded identity in every part.
 
-        Absence and every state count only when the recorded engine says it.
+        Absence and every state count only when the recorded engine says it. Only an
+        empty listing means absence, and only a known word is a state.
         """
         rows, reason = self.rows(f"id={record.id}" if record.id else f"label={LABEL}.token={record.token}")
         if rows is None:
@@ -580,7 +608,11 @@ class Engine:
             differs.append(f"{len(rows)} containers answer for one run")
         if differs:
             return Seen("mismatch", f"this is not the recorded target: {'; '.join(differs)}")
-        return Seen(rows[0].state, id=rows[0].id) if rows else Seen("absent")
+        if not rows:
+            return Seen("absent")
+        if rows[0].state not in STATES:
+            return Seen("unknown", f"the engine shows {rows[0].id} {rows[0].shown}")
+        return Seen("present", state=rows[0].state, id=rows[0].id)
 
     def remove(self, cid: str) -> Answer:
         """Never forced, so the engine itself refuses a container that runs."""
@@ -610,6 +642,7 @@ class Verdict:
     container: Optional[str] = None
     hints: tuple[str, ...] = ()
     stuck: bool = False  # the engine did not help, three in a row end the look
+    final: bool = False  # this client may do nothing more, so it does not wait
 
 
 class Admission:
@@ -650,7 +683,7 @@ class Admission:
                 verdict = self._held(now, str(exc))
             stuck = stuck + 1 if verdict.stuck else 0
             left = deadline - time.monotonic()
-            if verdict.kind == "ended" or stuck >= 3 or left <= 0:
+            if verdict.kind == "ended" or verdict.final or stuck >= 3 or left <= 0:
                 return verdict
             time.sleep(min(self.options.poll, left))
 
@@ -659,7 +692,7 @@ class Admission:
         text = "the record no longer carries this run. That proves nothing about its command"
         return Verdict("lost", text, slot="unknown")
 
-    def _held(self, record: Record, text: str, stuck: bool = False, by_hand: bool = False) -> Verdict:
+    def _held(self, record: Record, text: str, stuck: bool = False, by_hand: bool = False, final: bool = False) -> Verdict:
         hints = ["look again: admit.py recheck --wait 30"]
         if by_hand:
             query = f"id={record.id}" if record.id else f"label={LABEL}.token={record.token}"
@@ -667,7 +700,7 @@ class Admission:
                          f"--format '{{{{.ID}}}} {{{{.State}}}}'")  # fmt: skip
         if record.phase in FENCEABLE:
             hints.append(f"give up a run that has not started: admit.py withdraw --token {record.token}")
-        return Verdict("held", text, record.proof, "held", record.exitCode, record.id, tuple(hints), stuck)
+        return Verdict("held", text, record.proof, "held", record.exitCode, record.id, tuple(hints), stuck, final)
 
     def _ended(self, record: Record, text: str, deadline: float) -> Verdict:
         """The end is proven, so the slot is given back. Only by its own token."""
@@ -686,18 +719,20 @@ class Admission:
         """One look at the engine, judged against the record."""
         if withdraw and (record.phase in FENCEABLE or (self.refused and record.phase == "withdrawn" and not record.refused)):
             record = self.slot.fence(record.token, self.refused, deadline)
-        if record.phase == "withdrawn" and record.fencedFrom == "reserved":
+        # The only two releases without a question to the engine. A known container
+        # rules both out, whatever else the record says.
+        if record.phase == "withdrawn" and record.fencedFrom == "reserved" and not record.id:
             return self._ended(record, "no request to the engine was allowed before the withdrawal", deadline)
-        if record.phase == "withdrawn" and record.refused == "create":
+        if record.phase == "withdrawn" and record.refused == "create" and not record.id:
             return self._ended(record, "the engine refused to create its Inner container", deadline)
         if record.phase == "reserved":
             return self._held(record, "no request to the engine was allowed yet, its launcher may still be preparing")
         return self._judge(record, self.engine.look(record), deadline)
 
     def _judge(self, record: Record, seen: Seen, deadline: float) -> Verdict:
-        if seen.state in ("unknown", "mismatch"):
+        if seen.found in ("unknown", "mismatch"):
             return self._held(record, seen.reason, stuck=True, by_hand=True)
-        if seen.state == "absent":
+        if seen.found == "absent":
             if record.id:  # an ID never comes back
                 return self._ended(record, "its Inner container is gone", deadline)
             return self._held(record, "no answer to `create` is on record and the engine shows no container of this "
@@ -719,7 +754,7 @@ class Admission:
                 if seen.state not in ENDED:
                     return self._judge(record, seen, deadline)
             return self._remove(record, seen, deadline)
-        # running, paused, restarting: the work is there, whatever the record says.
+        # One of WORKING: the work is there, whatever the record says.
         if PHASES.index(record.phase) < PHASES.index("running"):
             try:
                 self.slot.observe(record.token, "running", seen.id, deadline)
@@ -742,7 +777,8 @@ class Admission:
         """The only way a container is removed. The caller has just verified it.
 
         The intent is written first, one client wins that write and sends one
-        request. A lost reply is only watched from then on, by everybody.
+        request. A lost reply is only watched from then on, by everybody. A refusal
+        ends the look, because only a client that starts later may ask again.
         """
         mine, record = self.slot.claim_removal(record.token, seen.id, self.refusal, deadline)
         reply = "no reply is on record"
@@ -756,17 +792,19 @@ class Admission:
                     pass  # it then counts as unanswered, which is the safer reading
             reply = "the engine accepted it" if answer.ok else answer.reason
             seen = self.engine.look(record)
-            if seen.state not in ("unknown", "mismatch", "created", *ENDED):
+            if seen.found == "absent" or seen.state in ("removing", *WORKING):
                 return self._judge(record, seen, deadline)  # gone, in progress, or a late start came first
-        if not record.removal:
+        if not record.removal or record.phase not in ("withdrawn", "cleaning"):
             return self._held(record, "another client moved the run on, nothing was removed by this one")
-        state = f"The engine now shows {seen.state}" + (f" ({seen.reason})" if seen.reason else "")
+        state = f"The engine now shows {seen.state}" if seen.state else f"No usable look came after it ({seen.reason})"
         what = f"one removal of {record.id} was requested at {clock(record.removal['sentAt'])}"
-        if record.removal["refused"]:
-            text = f"{what} and the engine refused it: {record.removal['refused']}. {state}. A later recheck may ask again"
+        refused = record.removal["refused"]
+        if refused:
+            text = (f"{what} and the engine refused it: {refused}. {state}. This client may not ask again. "
+                    "A later `admit.py recheck` may, and it finishes the cleanup")  # fmt: skip
         else:
             text = f"{what} and is not confirmed ({reply}). {state}. It is not sent again"
-        return self._held(record, text, stuck=seen.state in ("unknown", "mismatch"), by_hand=True)
+        return self._held(record, text, stuck=not seen.state, by_hand=True, final=bool(refused and seen.state))
 
     # ------------------------------------------------------------------- run
 
@@ -847,13 +885,9 @@ class Admission:
         if rows:
             return self.back_out(self.stranger(rows[0]), orphan=True)
 
-        # Every request is recorded before it is sent. A withdrawn or replaced run
-        # fails here and sends nothing.
-        deadline = time.monotonic() + options.settle
-        try:
-            record = self.slot.launch(token, "reserved", "creating", deadline, engine=engine.out.strip())
-        except (Lost, Contended) as exc:
-            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"nothing was requested: {exc}"))
+        record = self.clear_to_create(engine.out.strip())
+        if isinstance(record, int):
+            return record
         answer = self.engine.call(*self.create_arguments(token, generation))
         cid = answer.out.strip()
         if answer.refused:
@@ -897,6 +931,41 @@ class Admission:
                 return self.report(verdict)
         return self.report(self.settle(options.follow))
 
+    def clear_to_create(self, engine: str) -> Record | int:
+        """Moves the run to `creating` and returns its record, or ends it.
+
+        The answers of the engine may have taken long, so an earlier reading does not
+        count. A withdrawn or replaced run fails here and sends nothing.
+        """
+        deadline = time.monotonic() + self.options.settle
+        told = False
+        while True:
+            sample = self.measure("before-create")
+            if sample.code:
+                return self.back_out(sample)
+            try:
+                until = min(sample.until, deadline) if told else sample.until
+                return self.slot.launch(self.token, "reserved", "creating", 0, until, engine=engine)
+            except Lost as exc:
+                return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"nothing was requested: {exc}"))
+            except Contended as exc:
+                ended = self.again("nothing", str(exc), told, deadline)
+            if ended is not None:
+                return ended
+            told = True
+
+    def again(self, what: str, reason: str, told: bool, deadline: float) -> Optional[int]:
+        """Drops the reading and sleeps before the next one. Ends the run at the deadline."""
+        if not told:
+            say("WAITING", f"{reason}. The reading is dropped, measuring again")
+        left = deadline - time.monotonic()
+        if left > 0:
+            time.sleep(min(self.options.poll, left))
+        if time.monotonic() < deadline:
+            return None
+        text = f"{what} was requested in {self.options.settle:g} s: {reason}"
+        return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, text))
+
     def clear_to_start(self, record: Record) -> Optional[int]:
         """Moves the run to `starting`, or ends it. None means: send the start now.
 
@@ -911,9 +980,9 @@ class Admission:
             if sample.code:
                 return self.back_out(sample)
             seen = self.engine.look(record)
-            if seen.state == "mismatch":
+            if seen.found == "mismatch":
                 return self.report(self._held(record, f"no start was requested. {seen.reason}", by_hand=True))
-            reason = seen.reason or f"its Inner container is {seen.state}"
+            reason = seen.reason or f"its Inner container is {seen.state or seen.found}"
             if seen.state == "created":
                 sample = self.measure("before-start")
                 if sample.code:
@@ -926,17 +995,12 @@ class Admission:
                     reason = str(exc)
                 except Lost as exc:
                     return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"no start was requested: {exc}"))
-            elif seen.state != "unknown":
+            elif seen.found != "unknown":
                 return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"no start was requested: {reason}"))
-            if not told:
-                say("WAITING", f"{reason}. The reading is dropped, measuring again")
-                told = True
-            left = deadline - time.monotonic()
-            if left > 0:
-                time.sleep(min(self.options.poll, left))
-            if time.monotonic() >= deadline:
-                text = f"no start was requested in {self.options.settle:g} s: {reason}"
-                return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, text))
+            ended = self.again("no start", reason, told, deadline)
+            if ended is not None:
+                return ended
+            told = True
 
     def create_arguments(self, token: str, generation: str) -> list[str]:
         options = self.options
@@ -956,12 +1020,12 @@ class Admission:
         while True:
             seen = self.engine.look(record)
             left = deadline - time.monotonic()
-            if seen.state not in ("absent", "unknown") or left <= 0:
+            if seen.found not in ("absent", "unknown") or left <= 0:
                 return seen
             time.sleep(min(self.options.poll, left))
 
     def stranger(self, row: Row) -> Sample:
-        return Sample("BUSY", EXIT_BUSY, f"the Inner container {row.id} of this Project is {row.state} without a record "
+        return Sample("BUSY", EXIT_BUSY, f"the Inner container {row.id} of this Project is {row.shown} without a record "
                       f"here, its run is {row.token or 'unknown'}. It was not touched")  # fmt: skip
 
     def back_out(self, refusal: Sample, orphan: bool = False) -> int:
