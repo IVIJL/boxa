@@ -15,7 +15,8 @@
 # long configured stop grace: only the work before the command has a share, and
 # after it every step has its own limit. The deadline still runs, so that a call
 # without an answer is told apart from a failed one and the time since CLI entry
-# is known. Two more things here serve `boxa stop` only:
+# is known. Only `boxa stop <project> --force` starts it again with a total of
+# its own. Two more things here serve `boxa stop` only:
 #   _boxa::bounded_stream   passes the output on while the command runs
 #   _boxa::run_guarded      ends the running clients also when a signal reaches
 #                           the main boxa process alone
@@ -85,6 +86,12 @@ BOXA_LIST_SWEEP_SHARE_MS=7000
     BOXA_STOP_INFRA_LIMIT_MS=25000      # stop of idle Traefik or DNS
     BOXA_STOP_NOTIFY_LIMIT_MS=10000     # notification of `stop --all --reason`
     BOXA_STOP_CALLER_WAIT_MS=480000     # what T3 Lab's stop_box waits
+    # `boxa stop <project> --force`, the emergency stop. Its total covers all of
+    # its Docker calls, that is three queries and one stop with their cleanup
+    # grace, and not the time at the prompt.
+    BOXA_STOP_FORCE_GRACE_S=10          # grace that Docker gives the Container
+    BOXA_STOP_FORCE_LIMIT_MS=$((BOXA_STOP_FORCE_GRACE_S * 1000 + BOXA_STOP_OUTER_MARGIN_MS))  # the stop call
+    BOXA_STOP_FORCE_TOTAL_MS=36000      # all Docker calls together
 }
 
 # Exit statuses of a bounded call on top of the command's own.

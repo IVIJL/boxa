@@ -63,6 +63,7 @@ Containers:
   boxa stop [name] [--clean]     Stop one container (--clean name: also its data)
   boxa stop --all [--reason TOKEN]
                                    Stop every boxa Container without cleanup
+  boxa stop <name> --force       Emergency stop of one Container that hangs
   boxa remove [name|path]        Remove project data and path-keyed config
 
 Ports & connect:
@@ -436,6 +437,7 @@ EOF
 Usage:
   boxa stop [project] [--clean]
   boxa stop --all [--reason TOKEN]
+  boxa stop <project> --force
 
 Stop one boxa Container, or stop every boxa Container non-interactively with
 --all. The all-Container path preserves volumes, routes, and HTTPS artifacts.
@@ -447,6 +449,14 @@ and only of a Project named in full. `boxa stop --clean` without a project asks
 you to type the name after you pick the Container. A project that has no
 Container is an error; `boxa remove` deletes the data of such a Project.
 --reason tags that run and raises a Closeout notification when it completes.
+--force is an emergency stop, the last resort for the running Container of one
+Project that does not answer. It works only on the host and on a terminal, with
+the exact name of the Project and no other flag, and you type that name again to
+confirm. Docker gets one `docker stop` with a grace of 10 s. Agents and terminals
+end, Inner containers get no Compose shutdown, and writes in progress can be lost.
+The inner cleanup, the closeout of Allow-for and Agent-browser and the archive of
+OOM events are skipped. The Container and all volumes are kept. It exits with 0
+only when the end is confirmed. An ordinary stop never does this by itself.
 EOF
             ;;
         remove)
@@ -5208,6 +5218,437 @@ attach_ide() {
     echo "Opening $display_name attached to $container..."
     "$binary" --folder-uri "$folder_uri"
 }
+
+# --- Emergency stop (ADR 0035, fifth amendment) ------------------------------
+# `boxa stop <project> --force` is the last resort for the Container of one
+# Project that does not answer. It does none of the work of the ordinary stop:
+# no exec, no closeout, no inner cleanup, no removal, no cleanup of files. A
+# person types the name of the Project on a terminal, then Docker gets one
+# `docker stop` by the full ID. The Container and all volumes stay. The only
+# Docker calls are at most three queries and that one stop, under one total
+# limit that leaves out the time of the person.
+#
+# _boxa::stop_force runs in the main shell. The functions that call Docker run
+# guarded and read its variables:
+#   force_project    name of the Project, as typed
+#   force_container  boxa-<project>
+#   force_answer     the whole answer to the first query, state `running`
+#   force_id         full ID from it
+#   force_started    start time from it
+#   force_path       Project path from it, still with the escapes of JSON
+
+# What a query prints, one value in a line:
+#
+#   id <full ID>
+#   name /boxa-<project>
+#   started <time>
+#   state <state>
+#   hostname <JSON string>
+#   env <JSON string>       only BOXA_PROJECT_NAME and BOXA_PROJECT_HOST_PATH
+#   bind <JSON string>      every -v of the Container
+#   end
+#
+# The filter runs in the Docker client, so no other variable reaches this
+# process. JSON keeps a newline in a value from looking like a line of its own.
+# `json`, `split` and `println` are functions of Docker's --format, not of Go.
+# The template is not checked on a real engine yet, that is host check H5.
+_BOXA_STOP_FORCE_TEMPLATE='{{println "id" .Id}}{{println "name" .Name}}'
+_BOXA_STOP_FORCE_TEMPLATE+='{{println "started" .State.StartedAt}}{{println "state" .State.Status}}'
+_BOXA_STOP_FORCE_TEMPLATE+='{{println "hostname" (json .Config.Hostname)}}'
+_BOXA_STOP_FORCE_TEMPLATE+='{{range .Config.Env}}{{if eq (index (split . "=") 0) "BOXA_PROJECT_NAME" "BOXA_PROJECT_HOST_PATH"}}{{println "env" (json .)}}{{end}}{{end}}'
+_BOXA_STOP_FORCE_TEMPLATE+='{{range .HostConfig.Binds}}{{println "bind" (json .)}}{{end}}end'
+
+# Refuse before any Docker call.
+# Usage: _boxa::stop_force_refuse <reason>
+_boxa::stop_force_refuse() {
+    printf 'ERROR: %s Nothing was stopped.\n  Usage: boxa stop <project> --force\n' "$1" >&2
+    exit 1
+}
+
+# Print the command that reads the state of <Container>.
+_boxa::stop_force_check() {
+    printf "docker inspect --type container -f '{{.State.Status}}' %s" "$1"
+}
+
+# Say why there is no confirmed end, what was not done and how to check it.
+# Usage: _boxa::stop_force_note <label> <reason> <what was not done> [Container]
+_boxa::stop_force_note() {
+    printf '%s: %s\n  %s\n  Check: %s\n' "$1" "$2" "$3" \
+        "$(_boxa::stop_force_check "${4:-$force_id}")" >&2
+}
+
+# Put what is left of the total limit into force_left_ms. Returns 1 when that
+# is not enough for any call.
+_boxa::stop_force_left() {
+    _boxa::deadline_sample
+    force_left_ms=$((_BOXA_DEADLINE_END_MS - _BOXA_DEADLINE_ELAPSED_MS - BOXA_BOUNDED_GRACE_MS))
+    [ "$force_left_ms" -gt 0 ]
+}
+
+# Run one Docker call with the smaller of <limit_ms> and what is left of the
+# total. Its errors go to the terminal.
+# Usage: _boxa::stop_force_docker <limit_ms> <docker arguments>...
+_boxa::stop_force_docker() {
+    local limit_ms="$1" force_left_ms
+    shift
+    _boxa::stop_force_left || return "$BOXA_BOUNDED_NOT_STARTED"
+    [ "$limit_ms" -le "$force_left_ms" ] || limit_ms="$force_left_ms"
+    # The limit fits. A second look at the deadline a moment later would refuse
+    # a call that uses all of the rest.
+    local _BOXA_DEADLINE_END_MS=''
+    _boxa::bounded_call "$limit_ms" docker "$@"
+}
+
+# Usage: _boxa::stop_force_query <Container name or full ID>
+_boxa::stop_force_query() {
+    _boxa::stop_force_docker "$BOXA_DOCKER_QUERY_LIMIT_MS" \
+        inspect --type container -f "$_BOXA_STOP_FORCE_TEMPLATE" "$1"
+}
+
+# Is <answer> the Container of $force_project? The name alone proves nothing, so
+# the marks that `docker run` below gives to every such Container must agree with
+# it and with each other. Sets force_id, force_started, force_state and
+# force_path, or force_reason and returns 1. Anything unexpected is a no.
+# Usage: _boxa::stop_force_read <answer>
+_boxa::stop_force_read() {
+    local line index last name_marks=0 other_name=0 path_marks=0 path_binds=0 data_binds=0
+    local text='([^"\\[:cntrl:]]|\\["\\])*' docker_volume
+    local states='^state (created|running|paused|restarting|removing|exited|dead)$'
+    local -a lines=()
+    docker_volume="$(boxa::volume_name "$force_project" docker)"
+    mapfile -t lines <<< "$1"
+    last=$((${#lines[@]} - 1))
+    force_reason="the answer of Docker is incomplete or has an unexpected form"
+    [ "$last" -ge 5 ] && [ "${lines[last]}" = end ] || return 1
+    [[ "${lines[0]}" =~ ^id\ ([0-9a-f]{64})$ ]] || return 1
+    force_id="${BASH_REMATCH[1]}"
+    [[ "${lines[2]}" == "started "* ]] || return 1
+    force_started="${lines[2]#started }"
+    _boxa::stop_valid_time "$force_started" || return 1
+    [[ "${lines[3]}" =~ $states ]] || return 1
+    force_state="${BASH_REMATCH[1]}"
+    force_path=''
+    for ((index = 5; index < last; index++)); do
+        line="${lines[index]}"
+        [[ "$line" =~ ^(env|bind)\ \"$text\"$ ]] || return 1
+        case "$line" in
+            'env "BOXA_PROJECT_NAME='*)
+                name_marks=$((name_marks + 1))
+                [ "$line" = "env \"BOXA_PROJECT_NAME=$force_project\"" ] || other_name=1
+                ;;
+            'env "BOXA_PROJECT_HOST_PATH='*)
+                path_marks=$((path_marks + 1))
+                force_path="${line#*=}"
+                force_path="${force_path%\"}"
+                ;;
+            env*) return 1 ;;
+            # The template prints the path before the binds.
+            "bind \"$force_path:$force_path\"") path_binds=$((path_binds + 1)) ;;
+            "bind \"$docker_volume:/home/node/.local/share/docker\"") data_binds=$((data_binds + 1)) ;;
+        esac
+    done
+    force_reason="Docker gave another name for it"
+    [ "${lines[1]}" = "name /$force_container" ] || return 1
+    force_reason="its hostname is not $force_project"
+    [ "${lines[4]}" = "hostname \"$force_project\"" ] || return 1
+    force_reason="it does not have exactly one BOXA_PROJECT_NAME=$force_project"
+    [ "$name_marks:$other_name" = 1:0 ] || return 1
+    force_reason="it does not have exactly one BOXA_PROJECT_HOST_PATH with an absolute path"
+    [ "$path_marks" -eq 1 ] && [[ "$force_path" == /* ]] || return 1
+    force_reason="the Project path is not mounted at the same path"
+    [ "$path_binds" -eq 1 ] || return 1
+    force_reason="the volume $docker_volume is not mounted for its inner Docker"
+    [ "$data_binds" -eq 1 ] || return 1
+    force_reason=''
+}
+
+# Is <answer> the confirmed run of the confirmed Container, with nothing but its
+# state changed? Then the state goes into force_state.
+# Usage: _boxa::stop_force_same_run <answer>
+_boxa::stop_force_same_run() {
+    local running=$'\nstate running\n' now expected
+    for force_state in running exited dead paused restarting removing created; do
+        now=$'\nstate '"$force_state"$'\n'
+        expected=${force_answer/"$running"/"$now"}
+        [ "$1" != "$expected" ] || return 0
+    done
+    force_state=''
+    return 1
+}
+
+# The first query, by name. Prints the answer only when it is a running
+# Container that is verified as the one of the Project.
+_boxa::stop_force_identify() {
+    local answer='' rc=0 undone="No stop was sent." force_reason
+    local force_id='' force_started force_state force_path
+    answer="$(_boxa::stop_force_query "$force_container")" || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        _boxa::stop_force_note UNKNOWN \
+            "Docker did not answer in time about $force_container." "$undone" "$force_container"
+        return 1
+    elif [ "$rc" -ne 0 ]; then
+        _boxa::stop_force_note ERROR \
+            "Docker answered with an error about $force_container. Its message is above. Either there is no such Container or Docker cannot say." \
+            "$undone" "$force_container"
+        return 1
+    elif ! _boxa::stop_force_read "$answer"; then
+        _boxa::stop_force_note UNVERIFIED \
+            "$force_container is not verified as the Container of the Project $force_project: $force_reason." \
+            "$undone" "$force_container"
+        return 1
+    fi
+    case "$force_state" in
+        running) printf '%s\n' "$answer" ;;
+        exited|dead)
+            _boxa::stop_force_note ERROR \
+                "$force_container has already ended, its state is $force_state." \
+                "Nothing was done. To remove it: boxa stop $force_project"
+            return 1
+            ;;
+        *)
+            _boxa::stop_force_note ERROR \
+                "$force_container is not running, its state is $force_state. The emergency stop is only for a running Container." \
+                "$undone"
+            return 1
+            ;;
+    esac
+}
+
+# After the confirmation: check the target again, send the one stop and look
+# once at what became of it. Returns 0 only for a confirmed end.
+#
+# Docker has no "stop this ID only if it is still this run". A Container that is
+# started again between the check and the stop is stopped.
+_boxa::stop_force_confirmed() {
+    local answer='' rc=0 stopped=answered reason='' undone="No stop was sent."
+    local force_state force_left_ms
+    answer="$(_boxa::stop_force_query "$force_id")" || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        _boxa::stop_force_note UNKNOWN \
+            "Docker did not answer in time whether $force_container is still the Container shown above." "$undone"
+        return 1
+    elif [ "$rc" -ne 0 ]; then
+        _boxa::stop_force_note UNVERIFIED \
+            "Docker answered with an error when asked again about $force_container. It may be gone." "$undone"
+        return 1
+    elif ! _boxa::stop_force_same_run "$answer"; then
+        _boxa::stop_force_note UNVERIFIED \
+            "$force_container is not as shown above any more. It was started again or changed, or the answer of Docker is unusable." "$undone"
+        return 1
+    fi
+    case "$force_state" in
+        running) ;;
+        exited|dead)
+            _boxa::stop_force_note ERROR \
+                "$force_container has ended meanwhile, its state is $force_state." \
+                "Nothing was done. $undone"
+            return 1
+            ;;
+        *)
+            _boxa::stop_force_note ERROR \
+                "$force_container is not running any more, its state is $force_state." "$undone"
+            return 1
+            ;;
+    esac
+    if ! _boxa::main_runs; then
+        reason="The boxa process was ended meanwhile."
+    elif ! _boxa::stop_force_left; then
+        reason="The time limit of all Docker calls of this command is used up."
+    fi
+    if [ -n "$reason" ]; then
+        _boxa::stop_force_note UNKNOWN "$reason" "$undone"
+        return 1
+    fi
+
+    # Said before the stop, because nothing can be said after an interrupt.
+    printf 'Sending one docker stop with a grace of %s s to %s. An interrupt does not take it back.\n  Check after an interrupt: %s\n' \
+        "$BOXA_STOP_FORCE_GRACE_S" "$force_container" "$(_boxa::stop_force_check "$force_id")" >&2
+    _boxa::stop_force_docker "$BOXA_STOP_FORCE_LIMIT_MS" \
+        stop -t "$BOXA_STOP_FORCE_GRACE_S" "$force_id" > /dev/null || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        stopped=silent
+    elif [ "$rc" -ne 0 ]; then
+        stopped=error
+    fi
+    undone="No second stop and no kill was sent. The Container was not removed."
+
+    rc=0 answer=''
+    answer="$(_boxa::stop_force_query "$force_id")" || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        case "$stopped" in
+            silent)
+                _boxa::stop_force_note UNKNOWN \
+                    "Docker did not confirm in time that $force_container stopped, and it does not say its state. It may still stop later." "$undone"
+                ;;
+            error)
+                _boxa::stop_force_note UNVERIFIED \
+                    "Docker answered the stop of $force_container with an error and did not say in time whether it has ended." "$undone"
+                ;;
+            *)
+                _boxa::stop_force_note UNVERIFIED \
+                    "Docker answered the stop of $force_container, but did not say in time whether it has ended." "$undone"
+                ;;
+        esac
+        return 1
+    elif [ "$rc" -ne 0 ] || ! _boxa::stop_force_same_run "$answer"; then
+        _boxa::stop_force_note UNVERIFIED \
+            "The end of $force_container is not verified. After the stop Docker does not show the same run of it any more: it is gone, started again or changed, or the answer is unusable." "$undone"
+        return 1
+    fi
+    case "$force_state:$stopped" in
+        exited:error|dead:error)
+            _boxa::stop_force_note ERROR \
+                "$force_container has ended, but Docker answered its stop with an error. So it is not confirmed that this stop ended it." "$undone"
+            ;;
+        exited:*|dead:*)
+            if _boxa::main_runs; then
+                _boxa::stop_force_report "$stopped"
+                return 0
+            fi
+            _boxa::stop_force_note UNKNOWN "The boxa process was ended meanwhile." "$undone"
+            ;;
+        *:silent)
+            _boxa::stop_force_note UNKNOWN \
+                "Docker did not confirm in time that $force_container stopped. Its state is still $force_state. It may still stop later." "$undone"
+            ;;
+        *:error)
+            _boxa::stop_force_note ERROR \
+                "Docker refused the stop of $force_container. Its message is above. The state is still $force_state." "$undone"
+            ;;
+        *)
+            _boxa::stop_force_note UNVERIFIED \
+                "Docker answered the stop of $force_container without an error, but its state is still $force_state." "$undone"
+            ;;
+    esac
+    return 1
+}
+
+# The confirmed end. `boxa` starts only a Container in the state `exited`
+# again, see restart_exited_container.
+# Usage: _boxa::stop_force_report <answered|silent>
+_boxa::stop_force_report() {
+    echo "Stopped by force: $force_container. The Container and all volumes were kept."
+    [ "$1" != silent ] \
+        || echo "  Docker did not confirm the stop in time, but the Container has ended."
+    cat <<EOF
+  Skipped: the inner cleanup, the closeout of Allow-for and Agent-browser, the
+  archive of OOM events, and the cleanup of routes and of idle Traefik and DNS.
+  Look at it first:
+    docker inspect --type container $force_id
+    docker logs --tail 200 $force_id
+  Then go on. Both ways keep the volumes:
+EOF
+    if [ "$force_state" = exited ]; then
+        cat <<EOF
+  - boxa $force_project
+    Starts it again. If it lacks a mount or Docker cannot start it, Boxa removes
+    it, and a new one is created at once or by the next boxa in the Project folder.
+EOF
+    else
+        echo "  - boxa $force_project cannot start it again, because its state is $force_state."
+    fi
+    cat <<EOF
+  - boxa stop $force_project
+    Archives OOM events, closes an Agent-browser session that is left on the host
+    and removes the Container, without the inner cleanup.
+  The Inner containers were not shut down cleanly. After the next start look at
+  them and at their data in the Container: docker ps -a
+EOF
+}
+
+# The whole command. Always ends the process.
+# Usage: _boxa::stop_force <arguments after `stop`>
+_boxa::stop_force() {
+    local arg flags=0 spent_ms path backslash=$'\\' shown header
+    local force_project force_container force_answer force_reason
+    local force_id force_started force_state force_path
+    local -a typed=()
+
+    for arg in "$@"; do
+        case "$arg" in -h|--help) show_command_help stop ;; esac
+    done
+    for arg in "$@"; do
+        case "$arg" in
+            --force) flags=$((flags + 1)) ;;
+            -*)
+                printf -v shown '%q' "$arg"
+                _boxa::stop_force_refuse "The emergency stop does not take $shown."
+                ;;
+            *) typed+=("$arg") ;;
+        esac
+    done
+    [ "$flags" -eq 1 ] || _boxa::stop_force_refuse "The emergency stop takes --force only once."
+    [ "${#typed[@]}" -ne 0 ] \
+        || _boxa::stop_force_refuse "The emergency stop needs the name of the Project."
+    [ "${#typed[@]}" -eq 1 ] || _boxa::stop_force_refuse "The emergency stop takes only one Project."
+    force_project="${typed[0]}"
+    if ! boxa::is_project_name "$force_project"; then
+        printf -v shown '%q' "$force_project"
+        _boxa::stop_force_refuse "$shown is not the exact name of a Project."
+    fi
+    if [ -n "${BOXA_PROJECT_HOST_PATH+set}${BOXA_PROJECT_NAME+set}" ]; then
+        _boxa::stop_force_refuse "The emergency stop works only on the host, not in a Boxa Container."
+    fi
+    if [ ! -t 1 ] || ! picker::has_terminal; then
+        _boxa::stop_force_refuse "The emergency stop needs a terminal, because a person must confirm it."
+    fi
+    force_container="boxa-$force_project"
+
+    _boxa::deadline_start "$BOXA_STOP_FORCE_TOTAL_MS"
+    _boxa::capture_guarded _boxa::stop_force_identify
+    [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
+    force_answer="$_BOXA_GUARDED_OUT"
+    _boxa::stop_force_read "$force_answer" || exit 1
+    _boxa::deadline_sample
+    spent_ms="$_BOXA_DEADLINE_ELAPSED_MS"
+
+    # The escapes that _boxa::stop_force_read lets through are \\ and \".
+    path=${force_path//"$backslash$backslash"/$'\n'}
+    path=${path//"$backslash\""/'"'}
+    path=${path//$'\n'/"$backslash"}
+    header="Emergency stop of the Project $force_project
+  Container:    $force_container
+  Full ID:      $force_id
+  Started:      $force_started
+  Project path: $path
+
+This is a last resort for a Container that does not answer.
+All agents and terminals in it end.
+Services and Inner containers are ended without their Compose shutdown and
+without their own stop grace. Docker ends everything after $BOXA_STOP_FORCE_GRACE_S s.
+Writes in progress and unsaved work can be lost.
+Skipped: the inner cleanup, the closeout of Allow-for and Agent-browser, the
+archive of OOM events, the removal of the Container, and the cleanup of routes
+and of idle Traefik and DNS.
+The Container and all volumes are kept."
+    # Ctrl-C is a cancel like the others and ends with 1.
+    trap 'exit 1' INT
+    picker::confirm --header "$header" \
+        --prompt "Type the name of the Project ($force_project) to stop it by force. Anything else cancels:" \
+        --expect "$force_project" \
+        --refusal "Cancelled. No stop was sent."$'\n'"  Check: $(_boxa::stop_force_check "$force_id")" \
+        || exit 1
+    trap - INT
+
+    # The time of the person does not count.
+    _boxa::deadline_start "$((BOXA_STOP_FORCE_TOTAL_MS - spent_ms))"
+    _boxa::run_guarded _boxa::stop_force_confirmed
+    exit "$_BOXA_GUARDED_RC"
+}
+
+# The gate. Everything above only defines functions and values, and everything
+# below has an effect: the sweeps, the parser, the shared config. A `stop` with
+# --force among its arguments never gets there, so a refusal cannot become an
+# ordinary stop or a picker.
+if [ "${1:-}" = stop ]; then
+    # All arguments, `stop` too: "${@:2}" is never expanded when it is empty.
+    for _stop_force_arg in "$@"; do
+        if [ "$_stop_force_arg" = --force ]; then
+            _boxa::stop_force "${@:2}"
+        fi
+    done
+    unset _stop_force_arg
+fi
 
 # --- Allow-for notification sweep (ADR 0009, Phase 3) ------------------------
 # Every `boxa` invocation kicks a background sweep of pending notification

@@ -352,6 +352,77 @@ Container that does not exist is no reason to ask. macOS needs no `sudo` here.
 Without a terminal or without the password the stop goes on and only that
 closeout fails.
 
+## Emergency stop
+
+```
+boxa stop <project> --force
+```
+
+This is the last resort for the running Container of one Project that does not
+answer, when `boxa stop <project>` ends with `UNKNOWN` again and again. It does not
+prevent anything, and it needs a Docker that still answers. Nothing in Boxa calls
+it by itself.
+
+It works only on the host and on a terminal. The name must be the exact name of the
+Project, as `boxa ls` shows it after `boxa-`. A path, a missing name, a second name
+and any other flag are refused. Before anything is done it shows the Container, its
+full ID, its start time and the Project path, and you type the name of the Project
+again. Any other answer, Ctrl+C and the end of the input cancel.
+
+Then Docker gets one `docker stop` with a grace of 10 s, by the full ID:
+
+- Agents, terminals and services in the Container end. Inner containers get no
+  Compose shutdown and not their own stop grace. Writes in progress can be lost.
+- Skipped are the inner cleanup, the closeout of an Allow-for window and of an
+  Agent-browser session, the archive of OOM events, the removal of the Container,
+  and the cleanup of routes and of idle Traefik and DNS.
+- The Container and all volumes are kept.
+
+It refuses a Container that only has the right name. The hostname, the name and the
+path of the Project in its environment, the mount of that path and the volume of its
+inner Docker must fit too. A Container that is not running, or that was replaced,
+started again or changed while you typed, is left alone.
+
+Exit status 0 means only that this command sent its stop and the same run of the
+Container has ended. Everything else is 1 and says what was not done, also for a
+Container that had already ended. Docker can still finish a stop that it did not
+confirm in time. The printed command reads the state. Nothing is tried again, so
+look at the state before you do anything else.
+
+### After an emergency stop
+
+1. Look at the stopped Container while it is there: `docker inspect` and
+   `docker logs` with the printed full ID.
+2. Go on in one of two ways. Both keep the volumes.
+   - `boxa <project>` starts the same Container again. If it lacks a mount that
+     Boxa needs now, or Docker cannot start it, Boxa removes it. A new one is
+     created at once or by the next `boxa` in the Project folder. In the state
+     `dead` it cannot be started.
+   - `boxa stop <project>` archives OOM events, closes an Agent-browser session that
+     is left on the host and removes the Container. The inner cleanup is not
+     possible any more, so the records of the Inner containers stay in the Project's
+     Docker volume.
+3. After the next start look at the Inner containers (`docker ps -a` in the
+   Container) and at their data, for example databases. They were not shut down
+   cleanly.
+
+### Limits of the emergency stop
+
+Each of the three queries has 3 s and the `docker stop` call has 25 s. All of them
+together, with 0.5 s for the end of each Docker client, have 36 s. The time at the
+prompt does not count. If the total is used up before the stop, no stop is sent.
+
+Docker cannot tie the stop to a start time. A Container that is started again with
+the same ID between the last check and the stop is stopped.
+
+Ctrl+C after the stop was sent ends only `boxa`. Docker goes on with the stop.
+
+All of this is proven only with a fake `docker`, in `tests/test_stop_force_pty.py`,
+and not on a real engine or under memory pressure. If Docker does not show the mounts
+of the Container as `boxa` passed them, the command refuses it. The decision is in
+the fifth amendment of
+[ADR 0035](adr/0035-compose-aware-inner-shutdown.md#fifth-amendment-2026-12-28-the-manual-emergency-stop).
+
 ## Windows shutdown hook
 
 When Windows shuts down or restarts, WSL2 is terminated abruptly without sending

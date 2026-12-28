@@ -89,7 +89,10 @@ _boxa() {
                         _boxa_containers
                     elif (( CURRENT == 4 )); then
                         local -a flags
-                        flags=('--clean:Also delete the data of the named Project')
+                        flags=(
+                            '--clean:Also delete the data of the named Project'
+                            '--force:Emergency stop of a Container that hangs, asks for the name'
+                        )
                         _describe 'flags' flags
                     fi
                     ;;

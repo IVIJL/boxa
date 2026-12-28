@@ -244,3 +244,60 @@ This replaces these sentences of the third amendment:
   is the one above.
 - "An outer Container that has already ended is only removed and needs no timeout."
   This was not so: it got a `docker stop` with a limit made from 0. Now it holds.
+
+## Fifth amendment (2026-12-28): the manual emergency stop
+
+This ADR says that an explicit stop first shuts down the Inner containers with
+the Compose-aware helper and then stops and removes the outer Container.
+`boxa stop <project> --force` is the one path that does none of the inner work: no
+`docker exec`, no helper, no closeout of Allow-for or Agent-browser, no archive of
+OOM events, no removal, and no cleanup of routes, files, volumes, Traefik or DNS.
+It sends one `docker stop` with a short grace to the outer Container and leaves the
+stopped Container and every volume. Docker ends what is left after the grace. That
+is Docker's own escalation and not a second step of Boxa.
+
+The exception exists only after a person typed the name of that one Project on a
+terminal. Nothing in Boxa calls it by itself, no ordinary stop falls back to it,
+and it has no batch form. The ordinary `boxa stop` does not change.
+
+- **Shape.** One name and one `--force`, in any order, and nothing else. The name
+  must be left unchanged by `boxa::sanitize`
+  ([ADR 0005](0005-project-naming-from-sanitized-basename.md)) and is never
+  converted. An upper-case name is such a name and is its own Project. The command
+  is refused in a Boxa Container and without a terminal.
+- **Before everything else.** It branches off before the sweeps, the parser and the
+  shared config, so nothing of them can block it, and a refusal cannot become an
+  ordinary stop or a picker.
+- **Identity.** One query by the name must show the state `running`, a full ID, a
+  real start time and marks that agree with each other: the hostname is the name of
+  the Project, there is exactly one `BOXA_PROJECT_NAME` with it and exactly one
+  `BOXA_PROJECT_HOST_PATH` with an absolute path, that path is mounted at itself,
+  and the volume `boxa-<project>-docker` is mounted for the inner Docker. A
+  Container that has only the name is not a target. After the confirmation the same
+  query by the full ID must give the same answer as a whole.
+- **Limits.** 3 s for each of the three queries, 10 s of grace and 25 s for the
+  `docker stop` call, and 36 s for all of them together with 0.5 s for the end of
+  each client. The time at the prompt does not count. If the total is used up
+  before the stop, no stop is sent.
+
+One query by the full ID after the stop decides:
+
+| What Docker said to the stop | Last check | Result |
+| --- | --- | --- |
+| no error, or no answer in time | the same run, ended | confirmed end, exit 0 |
+| no answer in time | still running, or no answer | unknown, exit 1, it may still stop later |
+| an error | still running | Docker refused, exit 1 |
+| an error | the same run, ended | the end is not confirmed as the work of this stop, exit 1 |
+| no error | still running, or no answer | not verified, exit 1 |
+| any | gone, another start time, unusable answer | not verified, exit 1 |
+
+There is never a second stop, a `docker kill`, a removal or a start.
+
+Docker has no "stop this ID only if it is still this run". A Container that is
+started again between the second check and the stop is stopped. This is documented
+and not solved.
+
+Proven only with a fake `docker`, in `tests/test_stop_force_pty.py`. Not verified:
+the answers of a real engine to these queries, how it behaves under real memory
+pressure, and the start after such a stop. A real engine can also be blocked so
+much that no stop works. That is host check H5 of the memory pressure plan.

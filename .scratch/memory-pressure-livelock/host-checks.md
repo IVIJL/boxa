@@ -80,6 +80,34 @@ sleeping process, never with memory pressure:
   the names in `docker volume ls`, and Docker's refusal to remove a running
   Container or a volume in use. Read them, change nothing with them.
 
+### H5a. Steps for the emergency stop (issue 06)
+
+Not run. H5 above stays the frame: separate approval, the throwaway Project only,
+first a cancel at the prompt. `tests/test_stop_force_pty.py` proves the decisions
+of `boxa stop <project> --force` with a fake `docker` that prints what the query
+template should give. These steps are what the fakes cannot show:
+
+- Read only, before any stop: run the query of the command against the throwaway
+  Container and compare its lines with what the suite assumes. One line each for
+  the ID, the name, the start time, the state and the hostname, only the two
+  `BOXA_PROJECT_` variables from the environment, every `-v` as Docker shows it in
+  `HostConfig.Binds`. Do this on WSL and later on native Linux and on Docker
+  Desktop for macOS. If Docker shows the Project path or the volume in another
+  form than `boxa` passed it, the command refuses every real Project, and that is
+  a finding, not a reason to loosen the check.
+- Refusals on the host with zero Docker calls: a path, a name from the current
+  directory, `--clean`, `--all`, no terminal, the command inside a Container.
+- A Container with the right name and without the marks, made by hand for this
+  check, is refused.
+- The approved stop itself: the time from the confirmation to the end, the state
+  and the exit code of the Container, the same ID in `docker ps -a`, the same list
+  of volumes before and after, no call to an unrelated Project, no sweep started.
+- After it: `boxa <project>` starts the same Container, the state of the Inner
+  containers and of a sentinel file written before the stop, then an ordinary
+  `boxa stop <project>` and what it removes.
+- Not on a live Project and not under real memory pressure. A blocked engine and
+  a late answer stay with doubles.
+
 ## Exit and report
 
 Remove only the agreed test artifacts after verification. Never infer ownership
