@@ -45,6 +45,10 @@ Issues 03 to 09 are on hold and not part of it.
 
 ## Closing an issue
 
+Issues 15 to 17 run only the browser steps their change can affect, each once on the
+final package. The complete browser run belongs to issue 18. Nothing measures the
+speed again unless a change touches the send path.
+
 Hard checks with a non-zero exit, no `SEE` or `OBSERVED` lines standing in for one.
 Tick only what a test proved. Say what was simulated and what is left for the host.
 Raw logs go to `.scratch/tmp/`, a short result into the issue. One local commit.
