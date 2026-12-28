@@ -112,3 +112,24 @@ Open for the check and the owner:
 - Criterion 4 stays open for the Lab part: fakes prove the CLI side only.
 - Not verified: a real engine and the real shape of its answers, real Compose grace, real `sudo`, macOS, delivery through Lab. See H4a.
 
+2026-12-28 — Second independent check of `bb9ac43` by Codex: 1 256 checks of five suites passed, with `jq` also `stop-all.sh` 95 and `compose-aware-shutdown.sh` 61 on that revision. Targeted tests still found three groups of problems. The status stays `in-progress`, all criteria stay open.
+
+Fixed in this round, the ordinary successful path keeps its actions, order, output and exit status:
+
+- 1. A lost Docker client during the inner steps read as a failed cleanup, and the stop went on to the outer stop, the removal and the deletion. The check of the inner Docker, the check for the helper, the installed helper and the streamed one now run in a wrapper that acknowledges its own end with a nonce. Only a complete acknowledgement counts. Without one there is one look at the same ID: ended and paused keep their rules, a running target is `UNKNOWN` with exit 1 and nothing more is done to it. The checkout helper is used only after a confirmed absence. ADR 0035 has a third amendment.
+- 2a. The check that the main process still runs is back before every local file of `--clean`.
+- 2b. `stop --clean` deletes routes, then HTTPS files, ends at the first one that stays and reports a partial file cleanup with exit 1. `boxa remove` keeps its best-effort deletion.
+- 3. A named target needs an empty list or one row with exactly its name, a batch only names of Projects without a name or ID twice. `StartedAt` must be a real RFC 3339 time, the state a known one, the stop timeout a number, not set (10 s) or unlimited. An unlimited timeout of the Container or of an Inner container gets its own error and no action, an ended Container is still removed. The outer inspect reads the timeout with `{{json (index .Config "StopTimeout")}}`. A silent first listing or pinning prints a check command.
+
+Proof, fakes only, offline containers without a `docker` binary, 415 s of the 720 s budget (276 s by the coding agent, 139 s by the orchestrator): `stop-bounds.sh` 1200 of 1200, `test_stop_name_pty.py` 26 of 26, `stop-all.sh` 94 and the one known failure without `jq`. `project-list.sh` and `compose-aware-shutdown.sh` do not depend on the change and were not run again. One old case of `stop-bounds.sh` changed its expectation: its fake killed its parent, finished the cleanup and acknowledged success, the fake is now really lost.
+
+Beyond the findings: without an acknowledgement a `restarting` Container keeps the ADR path like a paused one, the error of the first listing now says "an error or unusable data", errors of the client of the helper check are shown.
+
+Open for the check and the owner:
+
+- A killed client of the outer `docker rm` or `docker volume rm` still reads as "Docker answered with an error". Nothing is deleted after it, the wording can be wrong.
+- `boxa remove`, which the note about a partial file cleanup recommends, still ignores errors of these files.
+- An ended Inner container with an unlimited stop timeout blocks the stop too, the inner template does not read the state.
+- The note for an unlimited outer timeout suggests `docker stop -t <seconds>`, which skips the inner cleanup.
+- The race with a Container created between a check and its action stays, see [issue 11](11-coordinate-start-and-clean.md).
+- Not verified: the wrapper through a real `docker exec`, a real engine apart from the reading of `StopTimeout`, real Compose grace, real `sudo`, macOS, delivery through Lab ([issue 10](10-lab-stop-warning-and-identity.md), H4a).

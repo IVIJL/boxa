@@ -24,17 +24,27 @@ Issue 05 proved the CLI side with fakes: the constant of 480 s, the note, and a
 main process killed the way Lab's timeout does it. That is not a proof that Lab
 delivers anything. The integration is unverified.
 
-## What to decide
+## What to build
 
-- How Lab shows the warning and the unknown results of `boxa stop` to its user,
-  and whether it should wait longer than 480 s when the CLI announces it.
-- Whether the CLI takes an expected full ID and start generation from a caller,
-  and refuses when its own reading differs.
-- Who owns the change. Lab code belongs to the T3 collaboration feature.
+A stop of a Project from T3 Lab tells its user what `boxa stop` said, and stops
+only the Container that Lab looked at. Lab keeps the output of the CLI and shows
+the warning about a long stop grace and every result that is not a plain
+success, with the check command of the CLI. Lab passes the full ID and the start
+time that it read, and the CLI refuses when its own reading differs. Without
+these arguments `boxa stop` behaves as today.
+
+Open at triage: whether Lab waits longer than 480 s when the CLI announces it,
+and who owns the change. Lab code belongs to the T3 collaboration feature, the
+arguments of the CLI belong here.
 
 ## Acceptance criteria
 
-To be written at triage.
+- [ ] After a stop from Lab that is not a plain success, Lab's user sees the outcome of the CLI and its check command. A fake CLI that prints a known note and exits 1 proves it.
+- [ ] The warning about a stop grace beyond Lab's wait reaches Lab's user before the wait ends.
+- [ ] `boxa stop` takes an expected full ID and start time. With another ID or start time under the same name it does nothing and exits non-zero, proven with a fake `docker`.
+- [ ] Lab passes the ID and the start time of its own reading. A Container replaced between Lab's reading and the call is not stopped.
+- [ ] Lab's timeout still ends the CLI and its Docker clients, and Lab reports that the result is not known.
+- [ ] `boxa stop` without the new arguments keeps its output and exit status. No live Lab, no real Project stop in the proof.
 
 ## Blocked by
 
@@ -44,3 +54,6 @@ To be written at triage.
 
 2026-12-28 — Opened by the orchestrator from the review handoff. Not part of the
 current batch: Lab is not changed in the fixes of issue 05.
+
+2026-12-28 — What to build and criteria written after the second review of 05,
+which asked for them. No T3 code was changed. Still `needs-triage`.

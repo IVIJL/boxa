@@ -47,7 +47,12 @@ sleeping process, never with memory pressure:
 - Compose services with a configured `stop_grace_period`, two services in one
   project and one unmanaged Inner container. Compare the real time of the
   cleanup with the derived limit. Confirm that Docker reports the grace of a
-  Compose service as `Config.StopTimeout` and an unset one as empty.
+  Compose service as `Config.StopTimeout`. Already read on engine 29.10.2, on
+  the metadata of throw-away Containers only: an unset timeout makes
+  `{{.Config.StopTimeout}}` fail in the outer template (`map has no entry for
+  key "StopTimeout"`), `{{json (index .Config "StopTimeout")}}` gives `null`,
+  `45` and `0`, and the template of the inner check gives `<nil>` without an
+  error. Do not expect an empty value.
 - A really paused Container: Docker's answer to `exec` and to `stop`, the line
   that names it, the removal.
 - An outer stop that ends after its client. Confirm that the next check by full
@@ -59,8 +64,14 @@ sleeping process, never with memory pressure:
 - An Agent-browser session whose closeout needs `sudo`, with and without cached
   credentials.
 - SIGKILL of the CLI as T3 Lab's timeout does it, against this Project only.
+- The acknowledgement of the steps inside through a real `docker exec`: the
+  check of the inner Docker, the check for the helper and the cleanup, with the
+  installed helper and with the streamed one. Then a client of the cleanup that
+  is killed while the helper sleeps inside: the result must be `UNKNOWN`, and
+  the outer Container and the volume stay.
 - The real shape of the answers that the identity checks parse: the full ID in
-  `docker ps -a --no-trunc`, `State.StartedAt`, an unset `Config.StopTimeout`,
+  `docker ps -a --no-trunc`, `State.StartedAt` also of a Container that was
+  never started, `Config.StopTimeout` when it is negative,
   the names in `docker volume ls`, and Docker's refusal to remove a running
   Container or a volume in use. Read them, change nothing with them.
 

@@ -20,7 +20,9 @@ from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 # $STOP_NAME_STATES changes that: NAME holds the state, NAME.ends-at a part of
 # the `docker exec` call during which the Container ends, NAME.inner what the
 # inner Docker check prints before it fails, and NAME.warning what the helper
-# prints when it succeeds. $STOP_NAME_ONLY replaces all the Containers.
+# prints when it succeeds. The steps of the inner cleanup are the calls
+# `exec ... bash -c <script> boxa-stop <nonce> <step> [command]`, and each one
+# that runs acknowledges its end. $STOP_NAME_ONLY replaces all the Containers.
 # A `stop` or `rm` in the log of this run, by name or by full ID, counts too.
 DOCKER = r"""#!/bin/bash
 log="$BOXA_PTY_DOCKER_LOG"
@@ -61,7 +63,7 @@ case "${1:-}" in
         find_target "${@: -1}"
         [ -n "$name" ] && ! logged rm "$name" || exit 1
         case "$*" in
-            *.State.StartedAt*)
+            *.State.StartedAt*'{{json (index .Config "StopTimeout")}}'*)
                 echo "$id /$name 2026-12-28T10:00:00.123456789Z $(state_of "$name") 45" ;;
             *.State.Status*) state_of "$name" ;;
         esac
@@ -83,13 +85,18 @@ case "${1:-}" in
         esac
         if [[ "$*" == *"docker info"* ]] && [ -f "$STOP_NAME_STATES/$name.inner" ]; then
             cat "$STOP_NAME_STATES/$name.inner" >&2
-            exit 1
+            result=no-daemon
         fi
-        [[ "$*" != *"docker info"* ]] || echo "boxa-stop-grace 0"
-        if [[ "$command" == *" $name /usr/local/bin/boxa-shutdown-inner" ]]; then
-            echo "Stopping Compose project: demo"
-            cat "$STOP_NAME_STATES/$name.warning" >&2 2>/dev/null
-        fi
+        while [ "$#" -gt 0 ] && [ "$1" != boxa-stop ]; do shift; done
+        case "${3:-}" in
+            probe) : "${result:=grace-0}" ;;
+            helper) result=present ;;
+            cleanup)
+                echo "Stopping Compose project: demo"
+                cat "$STOP_NAME_STATES/$name.warning" >&2 2>/dev/null
+                result=0 ;;
+        esac
+        [ -z "${3:-}" ] || printf '\nboxa-stop-ack %s %s %s end\n' "$2" "$3" "$result" >&2
         exit 0 ;;
     ps) ;;
     volume)
@@ -458,7 +465,7 @@ class StopNamePtyTest(BoxaPtyTestCase):
 
     def test_container_that_ends_during_the_cleanup(self) -> None:
         # The first check, the look for the helper, and the helper itself.
-        for moment in ("docker info", "test -x", "alpha /usr/local/bin/boxa-shutdown"):
+        for moment in (" probe", " helper /", " cleanup /"):
             for args in (["stop", "alpha"], ["stop", "--all"]):
                 with self.subTest(moment=moment, args=args):
                     self._set("boxa-alpha", "running")

@@ -97,22 +97,29 @@ case "${1:-}" in
             && [ "${5:-}" = test ] && [ "${6:-}" = -f ]; then
             exit 1
         fi
-        if [[ " $* " == *" test -x /usr/local/bin/boxa-shutdown-inner "* ]]; then
-            [ "${BOXA_STOP_TEST_HELPER_MISSING:-}" != true ]
-            exit
-        fi
-        if [[ "$*" == *"boxa-shutdown-inner"* ]]; then
-            if [ "${BOXA_STOP_TEST_HELPER_MISSING:-}" = true ]; then
-                printf 'bash: /usr/local/bin/boxa-shutdown-inner: No such file or directory\n' >&2
-                exit 127
-            fi
-            case "${BOXA_STOP_TEST_INNER_FAIL_PROJECT:-}" in
-                all) exit 1 ;;
-                alpha) [[ " $* " == *" $ID_ALPHA "* ]] && exit 1 ;;
-                beta) [[ " $* " == *" $ID_BETA "* ]] && exit 1 ;;
-            esac
-        fi
-        [[ "$*" != *"docker info"* ]] || echo "boxa-stop-grace 0"
+        # The steps of the inner cleanup: `bash -c <script> boxa-stop <nonce>
+        # <step> [command]`. Each one acknowledges its own end.
+        while [ "$#" -gt 0 ] && [ "$1" != boxa-stop ]; do
+            case "$1" in "$ID_ALPHA") project=alpha ;; "$ID_BETA") project=beta ;; esac
+            shift
+        done
+        nonce="${2:-}" step="${3:-}" result=''
+        case "$step" in
+            probe) result=grace-0 ;;
+            helper)
+                result=present
+                [ "${BOXA_STOP_TEST_HELPER_MISSING:-}" != true ] || result=absent
+                ;;
+            cleanup)
+                result=0
+                if [ "${BOXA_STOP_TEST_INNER_FAIL_PROJECT:-none}" = "$project" ]; then
+                    result=1
+                elif [ "${BOXA_STOP_TEST_HELPER_MISSING:-}" = true ] && [ "$4" != bash ]; then
+                    result=127
+                fi
+                ;;
+        esac
+        [ -z "$result" ] || printf '\nboxa-stop-ack %s %s %s end\n' "$nonce" "$step" "$result" >&2
         ;;
     inspect)
         if [ "${BOXA_STOP_TEST_UP:-}" = true ] && [[ "$*" == *".State.Status"* ]]; then
@@ -120,7 +127,7 @@ case "${1:-}" in
             exit 0
         fi
         load "${*: -1}"
-        if [ -n "$state" ] && [[ "$*" == *".State.StartedAt"* ]]; then
+        if [ -n "$state" ] && [[ "$*" == *'.State.StartedAt'*'{{json (index .Config "StopTimeout")}}'* ]]; then
             printf '%s /%s 2026-12-28T10:00:00.123456789Z %s 45\n' "$id" "$name" "$state"
             exit 0
         fi
@@ -229,7 +236,7 @@ line_count() {
 }
 
 installed_helper_count() {
-    line_count '^exec -u node [ab][0-9]\{63\} /usr/local/bin/boxa-shutdown-inner$' \
+    line_count '^exec -u node [ab][0-9]\{63\} .* cleanup /usr/local/bin/boxa-shutdown-inner$' \
         "$BOXA_STOP_TEST_DOCKER_LOG"
 }
 
@@ -383,7 +390,7 @@ mixed_version_rc=$?
 assert_eq "named stop supports a pre-feature running Container" "0" \
     "$mixed_version_rc"
 assert_eq "missing installed helper falls back to the current checkout helper" "1" \
-    "$(line_count "^exec -i -u node $ID_ALPHA bash -s\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
+    "$(line_count "^exec -i -u node $ID_ALPHA .* cleanup bash -s\$" "$BOXA_STOP_TEST_DOCKER_LOG")"
 if [ "$mixed_version_rc" -ne 0 ]; then
     printf '%s\n' "$mixed_version_output"
 fi

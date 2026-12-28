@@ -138,3 +138,61 @@ Docker cannot make an action depend on a name or a start time, and `boxa` holds 
 lock while it creates a Container. A short time between each check and its
 action therefore stays. It is described in
 [docker-in-docker.md](../docker-in-docker.md#checks-of-the-target).
+
+## Third amendment (2026-12-28): a step inside acknowledges its own end
+
+The exit status of `docker exec` does not say who ended. A client that is killed
+returns 137, and one that loses its connection can return 1, while the process
+inside goes on. Both looked like a failed cleanup, so `boxa stop` went on to the
+outer stop, the removal and with `--clean` to the deletion of data.
+
+The four steps inside the Container are the check of the inner Docker, the check
+for the shutdown helper, the installed helper and the helper that is streamed from
+the checkout. Each one now runs in a small wrapper that `boxa stop` passes in, so
+an image of any age works. As its last act the wrapper writes one line with a
+number that is new for every stop, the step, the result and a fixed end. The line
+goes to stderr, which was already held back, and is cut out before anything is
+shown. Stdout stays live and unchanged.
+
+- **A complete line with success:** the stop goes on, whatever the status of the
+  client is.
+- **A complete line with a failure:** the failure happened inside a verified
+  target. This is the only case for "Boxa still stops and removes every requested
+  outer Container".
+- **No answer within the limit:** unknown, as before.
+- **No complete line:** the result is lost. Boxa looks once at the same Container.
+  If it has ended or is paused, the rules above for these states apply. The same
+  holds for `restarting`, where no process is left inside between two runs. If
+  it is gone, changed or cannot be verified, those outcomes apply. In every other
+  state the result is **unknown**: exit status 1, no outer stop, no removal, no
+  deletion of data and no second cleanup. The other targets of a batch are
+  finished.
+
+The helper of the checkout is used only after the Container has confirmed that it
+has none of its own.
+
+Three more rules follow from "nothing without a verified target":
+
+- The first listing must contain exactly what was asked for: for a named Project
+  nothing or one row with exactly its name, for a batch only names of Projects and
+  no name or ID twice. The start time must be a real RFC 3339 time and the state a
+  known one.
+- An unlimited stop timeout (a negative one) of the Container or of an Inner
+  container gives no finite limit. Boxa does not choose a shorter one, says so and
+  does nothing to that target. An outer Container that has already ended is only
+  removed and needs no timeout. A stop timeout that is not set is Docker's default
+  of 10 s.
+- The routes and HTTPS files are deleted one by one, and the first one that stays
+  ends the deletion with an error. No file is deleted once the main `boxa` process
+  is gone. `boxa remove` keeps its best-effort deletion of these files.
+
+This replaces these sentences of the earlier amendments:
+
+- "The rule 'Boxa still stops and removes every requested outer Container' stays
+  for a cleanup that **failed with an answer**" (first amendment). An answer of the
+  Docker client is not enough, it must be the acknowledgement from inside.
+- "A result of the cleanup that got lost is not a confirmed failure" (second
+  amendment) stays true, but it covered only a lost process of Boxa itself. It now
+  also covers a lost client and the two checks before the cleanup.
+- "The first missing answer or error ends the deletion" (second amendment) did not
+  hold for the routes and the HTTPS files, whose errors were ignored. Now it does.

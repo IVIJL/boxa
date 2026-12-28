@@ -78,13 +78,17 @@ make_fake() {
 # of the target by `inspect`: 1 right after the listing, 2 at the start of the
 # work, 3 before the Agent-browser closeout, 4 before the inner cleanup, 5 before
 # the outer stop and 6 before the removal. The volumes are files in volumes/.
+#
+# The steps of the inner cleanup come as `bash -c <script> boxa-stop <nonce>
+# <step> [command]`. $step names one, and $script and the log have the short form
+# `docker info`, `test -x <helper>` or the command. `answer <result>` ends it with
+# its acknowledgement, `finish` without one, as a client that got lost.
 make_fake "$FAKE_BIN/docker" <<'FAKE'
 F="$BOXA_FAKE"
 cmd="$1"
 line="$*"
-printf '%s\n' "${line//$'\n'/ }" >> "$F/calls"
 shift
-cost=10 nth=0
+cost=10 nth=0 nonce='' step=''
 all='' fmt='' target='' script='' afterwards='' whole_id=''
 filters=()
 
@@ -99,6 +103,10 @@ box() {
     mv "$F/box.$1.$$" "$F/box/$1"
 }
 after() { grep -q -e "$1" "$F/calls"; }
+answer() {
+    printf '\nboxa-stop-ack %s %s %s end\n' "$nonce" "$step" "$1" >&2
+    finish 0
+}
 # load <name or full ID>
 load() {
     local file
@@ -140,10 +148,20 @@ case "$cmd" in
         target="$1"
         shift
         script="$*"
+        if [ "${4:-}" = boxa-stop ]; then
+            nonce="$5" step="$6"
+            case "$step" in
+                probe) script="docker info" ;;
+                helper) script="test -x $7" ;;
+                cleanup) script="${*:7}" ;;
+            esac
+            line="${line%% bash -c *} $script"
+        fi
         ;;
     volume) target="$2" ;;
     *) target="${*: -1}" ;;
 esac
+printf '%s\n' "${line//$'\n'/ }" >> "$F/calls"
 load "$target"
 if [ "$cmd" = inspect ] && [[ "$fmt" == *StartedAt* ]]; then
     { read -r nth < "$F/nth.${name:-$target}"; } 2>/dev/null
@@ -177,7 +195,13 @@ case "$cmd" in
     inspect)
         [ -n "$id" ] || no_such "$target"
         case "$fmt" in
-            *StartedAt*) echo "$id /$name $started $state $timeout" ;;
+            *StartedAt*'{{json (index .Config "StopTimeout")}}'*)
+                echo "$id /$name $started $state $timeout" ;;
+            # Docker 29.10.2 answers so when no stop timeout is set.
+            *.Config.StopTimeout*)
+                [ "$timeout" != null ] || { echo 'map has no entry for key "StopTimeout"' >&2; finish 1; }
+                echo "$id /$name $started $state $timeout"
+                ;;
             *State.Status*) echo "$state" ;;
             *Config.Env*) echo "BOXA_PROJECT_HOST_PATH=/work/$name" ;;
             *HostConfig.Memory*) cat "$F/memory" ;;
@@ -194,10 +218,14 @@ case "$cmd" in
         case "$script" in
             'test -f '*) [ -f "$F/allow" ] || finish 1 ;;
             *teardown-allow-for-window*) echo "Allow-for window closed" ;;
-            *'docker info'*) echo "boxa-stop-grace $(cat "$F/grace" 2>/dev/null || echo 0)" ;;
-            'test -x '*) [ ! -f "$F/old" ] || finish 1 ;;
-            'bash -s') echo "streamed $(sed -n 2p)" >> "$F/calls"; echo "Stopping Compose project: old" ;;
-            */boxa-shutdown-inner) echo "Stopping Compose project: demo" ;;
+            'docker info') answer "grace-$(cat "$F/grace" 2>/dev/null || echo 0)" ;;
+            'test -x '*) if [ -f "$F/old" ]; then answer absent; else answer present; fi ;;
+            'bash -s')
+                echo "streamed $(sed -n 2p)" >> "$F/calls"
+                echo "Stopping Compose project: old"
+                answer 0
+                ;;
+            */boxa-shutdown-inner) echo "Stopping Compose project: demo"; answer 0 ;;
         esac
         ;;
     volume)
@@ -438,7 +466,7 @@ data_state() {
 }
 # limit_of <pattern>: the limits that the matching bounded calls got.
 limit_of() { grep -e "$1" "$F/bounded" | cut -d' ' -f1 | sort -u | tr '\n' ' ' | sed 's/ $//'; }
-cleanup_call=' -u node [0-9]* /usr/local/bin/boxa-shutdown-inner$'
+cleanup_call=' boxa-stop [0-9]* cleanup /usr/local/bin/boxa-shutdown-inner$'
 count() { grep -c -e "$1" <<< "$2" || true; }
 
 check_command() { printf "docker inspect -f '{{.State.Status}}' %s" "$1"; }
@@ -505,7 +533,7 @@ assert_eq "limits: no Docker call escapes them" "$(count '^\(ps\|inspect\|exec\|
     "$(count ' docker ' "$(< "$F/bounded")")"
 
 reset_case
-add 1 boxa-app running '<nil>'
+add 1 boxa-app running null
 run_stop app
 assert_eq "limits: a Container without a stop timeout has Docker's 10 s" 25000 \
     "$(limit_of "docker stop $ID1")"
@@ -556,7 +584,7 @@ reset_case
 hook exec <<'EOT'
 if [[ "$script" == */boxa-shutdown-inner && "$script" != test* ]]; then
     echo "ERROR: inner Docker containers remain after shutdown: abc" >&2
-    finish 1
+    answer 1
 fi
 EOT
 run_stop --clean app
@@ -620,7 +648,7 @@ change_at() {
     [ "$1" = replaced ] || change="box boxa-app $ID1 $LATER running"
     case "$2" in
         cleanup) hook exec <<< "[[ \"\$script\" != 'test -x '* ]] || $change" ;;
-        stop) hook exec <<< "if [[ \"\$script\" == */boxa-shutdown-inner && \"\$script\" != test* ]]; then $change; finish 0; fi" ;;
+        stop) hook exec <<< "if [[ \"\$script\" == */boxa-shutdown-inner && \"\$script\" != test* ]]; then $change; answer 0; fi" ;;
         removal) hook stop <<< "if [ \"\$target\" = $ID1 ]; then $change; finish 0; fi" ;;
         data) hook rm <<< "if [ \"\$target\" = $ID1 ]; then $change; finish 0; fi" ;;
     esac
@@ -851,11 +879,141 @@ assert_open ERROR "confirmed stop that did not end it" \
     "boxa-app has not ended after its stop, its state is running." "helper #1; stop #1" --clean
 
 reset_case
-hook exec <<< '[[ "$script" != */boxa-shutdown-inner || "$script" == test* ]] || kill -KILL "$PPID"'
+hook exec <<< '[ "$step" != cleanup ] || { kill -KILL "$PPID"; finish 0; }'
 run_stop --clean app
 assert_unknown "lost result of the inner cleanup" \
     "The result of the inner cleanup of boxa-app was lost. It may still run inside the Container." \
     "helper #1" --clean
+
+# --- A client that got lost during an inner step -----------------------------
+
+# Label, condition for the fake, what was done before, name in the note, number
+# of the last identity check, what the note says was not done.
+lost_steps() {
+    cat <<'EOT'
+check of the inner Docker|"$step" = probe||check of the inner Docker|4|The inner cleanup was not started. The Container was not stopped or removed.
+check for the helper|"$step" = helper||check for the shutdown helper|4|The inner cleanup was not started. The Container was not stopped or removed.
+installed helper|"$step" = cleanup|helper #1|inner cleanup|5|The Container was not stopped or removed.
+streamed helper|"$step" = cleanup|streamed-helper #1|inner cleanup|5|The Container was not stopped or removed.
+EOT
+}
+# assert_lost <label> <note name> <undone> <done before> [--clean]
+assert_lost() {
+    assert_unknown "$1" "The result of the $2 of boxa-app was lost. It may still run inside the Container.
+  $3" "$4" "${5:-}"
+    assert_eq "$1: the Container still runs, all volumes stay" "#1 running 6" \
+        "$(state_of boxa-app) $(find "$F/volumes" -name 'boxa-app-*' | grep -c .)"
+    assert_lacks "$1: it is not called failed" "failed" "$ERR"
+    assert_lacks "$1: no marker" "boxa-stop-ack" "$OUT$ERR"
+}
+while IFS='|' read -r label condition done_before name checks undone; do
+    # Every status of the client without an acknowledgement, also 0, and an
+    # acknowledgement that is not complete or not the expected one.
+    while IFS='|' read -r how code; do
+        case "$label:$how" in "installed helper:"*|*:"exit 1"|*:half*) ;; *) continue ;; esac
+        reset_case
+        [ "$label" != "streamed helper" ] || touch "$F/old"
+        hook exec <<< "[ ! $condition ] || { $code; }"
+        run_stop app
+        assert_lost "lost client, $label, $how" "$name" "$undone" "$done_before"
+        assert_eq "lost client, $label, $how: one more look at the Container" "$checks" \
+            "$(< "$F/nth.boxa-app")"
+    done <<'EOT'
+exit 1|finish 1
+exit 0|finish 0
+exit 137|finish 137
+half an acknowledgement|printf '\nboxa-stop-ack %s %s 0' "$nonce" "$step" >&2; finish 0
+the start of one|printf 'boxa-sto' >&2; finish 0
+another nonce|printf 'boxa-stop-ack 1%s %s 0 end\n' "$nonce" "$step" >&2; finish 0
+another step|printf 'boxa-stop-ack %s other 0 end\n' "$nonce" >&2; finish 0
+an unknown result|printf 'boxa-stop-ack %s %s odd end\n' "$nonce" "$step" >&2; finish 0
+EOT
+done < <(lost_steps)
+
+# What the client said is shown, without the rest of an acknowledgement.
+reset_case
+hook exec <<< '[ "$step" != cleanup ] || { printf "unexpected EOF\n\nboxa-stop-ack %s clea" "$nonce" >&2; finish 1; }'
+run_stop app
+assert_eq "lost client: its error is shown" "unexpected EOF" "${ERR%%$'\n'*}"
+assert_lacks "lost client: the rest of an acknowledgement is not" "boxa-stop-ack" "$ERR"
+
+# The acknowledgement counts, not the status of the client.
+for code in 1 137; do
+    reset_case
+    hook exec <<< "[ \"\$step\" != cleanup ] || { (answer 0); finish $code; }"
+    run_stop app
+    assert_eq "acknowledged success and a client that ends with $code: the stop goes on" \
+        "0 helper #1; stop #1; rm #1 " "$RC $(actions) $ERR"
+done
+
+# Lost, and the one look at the Container says more.
+for step_name in probe helper cleanup; do
+    before=''
+    [ "$step_name" != cleanup ] || before="helper #1; "
+    for state in exited paused; do
+        reset_case
+        hook exec <<< "[ \"\$step\" != $step_name ] || { box boxa-app $ID1 $STARTED $state; finish 137; }"
+        run_stop app
+        expected=0 text=''
+        [ "$state" = exited ] || expected=1 text="boxa-app is paused: its Inner containers are frozen and could not be shut down cleanly.
+ERROR: inner Docker cleanup failed for boxa-app; continuing with outer Container shutdown.
+ERROR: boxa-app had shutdown or inner cleanup errors."
+        assert_eq "lost client and $state, $step_name: as for every $state one" \
+            "$expected ${before}stop #1; rm #1 $text" "$RC $(actions) $ERR"
+    done
+done
+while IFS='|' read -r label change status text; do
+    reset_case
+    hook exec <<< "[ \"\$step\" != cleanup ] || { $change; finish 1; }"
+    run_stop app --clean
+    assert_eq "lost client and $label: nothing more is done" "$status helper #1 routecert" \
+        "$RC $(actions) $(data_state)"
+    assert_contains "lost client and $label: message" "$text" "$ERR"
+done <<EOT
+gone|rm "\$F/box/boxa-app"|1|Container boxa-app is already gone
+replaced|box boxa-app $ID9 $STARTED running|1|was replaced by another Container meanwhile
+started again|box boxa-app $ID1 $LATER running|1|was started again meanwhile
+EOT
+reset_case
+hook exec <<< '[ "$step" != cleanup ] || finish 1'
+hook inspect <<< '[ "$nth" != 5 ] || finish 1'
+run_stop app --clean
+assert_unverified "lost client and no valid answer about the Container" "$unverified" "helper #1" --clean
+
+# The scripts that the CLI sends, run for real: the helper really fails, or
+# succeeds, and acknowledges it.
+checkout_helper="$VIRTUAL/scripts/shutdown-inner-containers.sh"
+cp "$checkout_helper" "$_TMPROOT/checkout-helper"
+for kind in installed streamed; do
+    for status in 0 1 124 137; do
+        reset_case
+        printf 'echo "out of the helper"\nprintf "HELPER: no line end" >&2\nexit %s\n' "$status" > "$F/helper"
+        chmod +x "$F/helper"
+        cp "$F/helper" "$checkout_helper"
+        [ "$kind" = streamed ] || printf '#!/bin/bash\n%s\n' "$(< "$F/helper")" > "$F/helper"
+        hook exec <<EOT
+case "\$step:$kind" in
+    helper:installed) "\${@:1:6}" "\$F/helper"; finish 0 ;;
+    helper:streamed) "\${@:1:6}" "\$F/no-helper"; finish 0 ;;
+    cleanup:installed) "\${@:1:6}" "\$F/helper"; finish 0 ;;
+    cleanup:streamed) "\$@"; finish 0 ;;
+esac
+EOT
+        run_stop app
+        helper_call=helper
+        [ "$kind" = installed ] || helper_call=streamed-helper
+        expected_err="HELPER: no line end"
+        [ "$status" = 0 ] || expected_err+="
+ERROR: inner Docker cleanup failed for boxa-app; continuing with outer Container shutdown.
+ERROR: boxa-app had shutdown or inner cleanup errors."
+        assert_eq "real wrapper, $kind helper ends with $status: the outer stop goes on" \
+            "$((status > 0)) $helper_call #1; stop #1; rm #1" "$RC $(actions)"
+        assert_eq "real wrapper, $kind helper ends with $status: errors without a marker" "$expected_err" "$ERR"
+        assert_contains "real wrapper, $kind helper ends with $status: its output" "out of the helper" "$OUT"
+        assert_lacks "real wrapper, $kind helper ends with $status: no marker in the output" "boxa-stop-ack" "$OUT"
+    done
+done
+cp "$_TMPROOT/checkout-helper" "$checkout_helper"
 
 # --- The data after the removal ----------------------------------------------
 
@@ -944,6 +1102,67 @@ no answer|Docker did not answer in time whether the name boxa-app is still free.
 an error|Docker answered with an error when asked whether the name boxa-app is still free.|finish 1
 EOT
 
+# --- The routes and the HTTPS files ------------------------------------------
+
+# assert_files_left <label> <deleted files> <not deleted> <not touched>
+assert_files_left() {
+    local reported
+    assert_eq "$1: exit status, all volumes are deleted" "1 helper #1; stop #1; rm #1; $volumes" "$RC $(actions)"
+    assert_contains "$1: it is told apart from volumes that stay" \
+        "INCOMPLETE: the volumes of the Project app are deleted, but not all of its routes and HTTPS files. A file could not be deleted: " "$ERR"
+    reported="$(sed -n 's/^  Deleted: .*boxa-app-t3\(, \)\{0,1\}//p;/^  Not /p' <<< "$ERR")"
+    assert_eq "$1: what was and was not deleted" "$2
+  Not deleted: $3
+  Not touched: $4" "$reported"
+    assert_contains "$1: a check and the way on" "  Check: ls -ld ${3%/*} $3" "$ERR"
+    assert_contains "$1: the Container is reported" "Stopped:boxa-app" "$OUT"
+    assert_lacks "$1: no deleted data is claimed" "data removed" "$OUT"
+}
+config="$HOME/.config/boxa"
+
+reset_case
+rm "$ROUTE" "$CERT"
+rm -r "$HOME/.config/boxa/certs" "$HOME/.config/boxa/traefik/dynamic"
+run_stop --clean app
+assert_eq "no routes and no HTTPS files: success" "0  Stopped + data removed:boxa-app" "$RC $ERR $(tail -n 1 <<< "$OUT")"
+
+reset_case
+touch "$ROUTE.pre-https-backup" "$config/certs/app."{key,meta} "$config/traefik/dynamic/app-tls.yml" \
+    "$config/traefik/dynamic/boxa-app-other-3000.yml" "$config/traefik/dynamic/boxa-app-notes.yml"
+run_stop --clean app
+assert_eq "all routes and HTTPS files are deleted, similar names stay" "0  traefik/dynamic/boxa-app-notes.yml traefik/dynamic/boxa-app-other-3000.yml certs/* " \
+    "$RC $ERR $(cd "$config" && printf '%s ' traefik/dynamic/* certs/*)"
+
+# The first route: directories without write permission, as the reviewer had.
+if [ "$(id -u)" -ne 0 ]; then
+    reset_case
+    chmod 0555 "$config/traefik/dynamic" "$config/certs"
+    run_stop --clean app
+    chmod 0755 "$config/traefik/dynamic" "$config/certs"
+    assert_files_left "read-only directories" "" "$ROUTE" "$CERT"
+    assert_eq "read-only directories: both files stay" routecert "$(data_state)"
+    assert_contains "read-only directories: the reason" "Permission denied" "$ERR"
+
+    reset_case
+    chmod 0333 "$config/traefik/dynamic"
+    run_stop --clean app
+    chmod 0755 "$config/traefik/dynamic"
+    assert_eq "unreadable directory of the routes: nothing is taken for missing" "1 routecert" "$RC $(data_state)"
+    assert_contains "unreadable directory of the routes: message" \
+        "The directory of the routes cannot be read." "$ERR"
+else
+    printf 'SKIP  directories without permissions: this is root\n'
+fi
+
+# A later HTTPS file: a directory in the place of the key.
+reset_case
+mkdir "$config/certs/app.key"
+touch "$config/certs/app.meta"
+run_stop --clean app
+assert_files_left "an HTTPS file that stays" "$ROUTE, $CERT" "$config/certs/app.key" "$config/certs/app.meta"
+assert_eq "an HTTPS file that stays: the earlier ones are gone, the later one is not touched" "deleted yes" \
+    "$(data_state) $([ ! -f "$config/certs/app.meta" ] || echo yes)"
+
 reset_case
 touch "$F/allow"
 echo 900000 > "$F/cost.closeout-agent-browser-on-stop"
@@ -955,6 +1174,60 @@ assert_contains "Allow-for teardown without an end is named" \
 assert_contains "Agent-browser closeout without an end is named" \
     "closing the Agent-browser session of boxa-app did not finish within 20 s" "$ERR"
 
+# --- What an identity may look like ------------------------------------------
+
+# The fake answers with the given fields. An unusable one stops nothing.
+while IFS='|' read -r label started state timeout; do
+    for args in "app --clean" --all; do
+        [ "$args" != --all ] || [ "$label" = "time with a tail" ] || continue
+        reset_case
+        printf '%s|%s|%s|%s\n' "$ID1" "$started" "$state" "$timeout" > "$F/box/boxa-app"
+        # shellcheck disable=SC2086 # Several arguments.
+        run_stop $args
+        assert_eq "unusable identity, $label, $args: nothing is done" "1  routecert" "$RC $(actions) $(data_state)"
+        assert_contains "unusable identity, $label, $args: message" "UNVERIFIED: $unverified" "$ERR"
+    done
+done <<'EOT'
+time with a tail|2026-01-01Toops|running|45
+time with garbage at the end|2026-01-01T10:00:00Zoops|running|45
+time without a zone|2026-01-01T10:00:00|running|45
+hour 24|2026-01-01T24:00:00Z|running|45
+month 13|2026-13-01T10:00:00Z|running|45
+30 February|2028-02-30T10:00:00Z|running|45
+29 February of no leap year|2026-02-29T10:00:00Z|running|45
+day 0|2026-01-00T10:00:00Z|running|45
+unknown state|2026-01-01T10:00:00Z|stopped|45
+timeout that is a word|2026-01-01T10:00:00Z|running|bad
+timeout with a tail|2026-01-01T10:00:00Z|running|-1foo
+timeout of the old template|2026-01-01T10:00:00Z|running|<nil>
+timeout that is too long|2026-01-01T10:00:00Z|running|12345678901
+EOT
+while IFS='|' read -r started state timeout limit; do
+    reset_case
+    printf '%s|%s|%s|%s\n' "$ID1" "$started" "$state" "$timeout" > "$F/box/boxa-app"
+    run_stop app
+    assert_eq "usable identity, $started $state $timeout: it is stopped" "0  $limit" \
+        "$RC $ERR $(limit_of "docker stop $ID1")"
+done <<'EOT'
+0001-01-01T00:00:00Z|created|null|25000
+2026-01-01T10:00:00.123456789Z|running|0|15000
+2028-02-29T10:00:00.1+05:30|running|45|60000
+2026-01-01T10:00:00-08:00|dead|7|22000
+2026-01-01T10:00:00Z|exited|-1|15000
+EOT
+
+for args in app "app --clean" --all; do
+    reset_case
+    add 1 boxa-app running -1
+    # shellcheck disable=SC2086 # Several arguments.
+    run_stop $args
+    assert_eq "unlimited stop timeout, $args: nothing is done" "1  0 routecert" \
+        "$RC $(actions) $(count '^exec\|^closeout' "$CALLS") $(data_state)"
+    assert_contains "unlimited stop timeout, $args: its own note" \
+        "ERROR: boxa-app has an unlimited stop timeout, so no finite time limit is known for its stop. You can choose one yourself: docker stop -t <seconds> $ID1
+  Nothing of it was stopped." "$ERR"
+done
+
 # --- The engine gives no answer ----------------------------------------------
 
 while IFS='|' read -r label args text; do
@@ -964,7 +1237,8 @@ while IFS='|' read -r label args text; do
     # shellcheck disable=SC2086 # Several arguments or none.
     run_stop $args
     assert_eq "silent engine, $label: exit status and no action" "1 " "$RC $(actions)"
-    assert_eq "silent engine, $label: the only message" "Docker did not answer in time. $text" "$ERR"
+    assert_eq "silent engine, $label: the only message, with a check" "Docker did not answer in time. $text
+  Check: docker ps -a --filter 'name=^boxa-$([ "${args%% *}" != app ] || echo 'app$')'" "$ERR"
     assert_eq "silent engine, $label: no output" "" "$OUT"
 done <<'EOT'
 named|app|Nothing was stopped.
@@ -978,7 +1252,8 @@ hook inspect <<< '[ "$nth" != 1 ] || cost=900000'
 run_stop app --clean
 assert_eq "silent first inspect: exit status and no action" "1 " "$RC $(actions)"
 assert_eq "silent first inspect: message" \
-    "Docker did not answer in time about boxa-app. Nothing of it was stopped or deleted." "$ERR"
+    "Docker did not answer in time about boxa-app. Nothing of it was stopped or deleted.
+  Check: $(check_command "$ID1")" "$ERR"
 
 # The same with an error, also when somebody replaces the Container just then.
 for code in "finish 1" "box boxa-app $ID9 $STARTED running; finish 1"; do
@@ -1014,12 +1289,13 @@ done
 # A listing that fails or makes no sense does not say that there is nothing.
 while IFS='|' read -r label args text code; do
     reset_case
-    hook ps <<< "[ -z \"\$all\" ] || { $code; }"
+    add 2 boxa-beta
+    hook ps <<< "row() { printf '%s\t%012d%052d\n' \"\$1\" \"\$2\" 0; }; [ -z \"\$all\" ] || { $code; }"
     # shellcheck disable=SC2086 # Several arguments or none.
     run_stop $args
     assert_eq "$label: exit status and no action" "1 " "$RC $(actions)"
     assert_eq "$label: the only message" \
-        "Docker answered with an error, so it is not known which Containers there are. $text" "$ERR"
+        "Docker answered with an error or with unusable data, so it is not known which Containers there are. $text" "$ERR"
     assert_eq "$label: no output" "" "$OUT"
 done <<'EOT'
 listing with an error, named|app|Nothing was stopped.|finish 1
@@ -1028,6 +1304,14 @@ listing with an error, named clean|app --clean|Nothing was stopped or deleted.|f
 listing with an error, all|--all|Nothing was stopped.|finish 1
 listing with an error, picker|  |Nothing was stopped.|finish 1
 listing with a broken row, all|--all|Nothing was stopped.|echo boxa-app; finish 0
+listing with another name, named|app|Nothing was stopped.|row boxa-beta 2; finish 0
+listing with another name, named clean|app --clean|Nothing was stopped or deleted.|row boxa-beta 2; finish 0
+listing with another name after the right one, named|app|Nothing was stopped.|row boxa-app 1; row boxa-beta 2; finish 0
+listing with the name twice, named|app|Nothing was stopped.|row boxa-app 1; row boxa-app 2; finish 0
+listing with another name, unknown name|nosuch|Nothing was stopped.|row boxa-beta 2; finish 0
+listing with a name twice, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-beta 2; row boxa-app 3; finish 0
+listing with an ID twice, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-beta 1; finish 0
+listing with a foreign name, all|--all|Nothing was stopped.|row boxa-app 1; row other 2; finish 0
 EOT
 
 reset_case infra
@@ -1101,6 +1385,8 @@ refused stop~stop~[ "\$name" != boxa-beta ] || finish 1~helper #1; helper #2; he
 refused removal~rm~[ "\$name" != boxa-beta ] || finish 1~helper #1; helper #2; helper #3; rm #1; rm #2; rm #3; stop #1; stop #2; stop #3~ERROR: outer Container boxa-beta could not be removed, Docker answered with an error.
 killed worker~closeout-agent-browser-on-stop~[ "\$1" != boxa-beta ] || kill -KILL "\$PPID"~helper #1; helper #3; rm #1; rm #3; stop #1; stop #3~UNKNOWN: A step of the stop of boxa-beta ended without a result.
 silent stop~stop~[ "\$name" != boxa-beta ] || { $still_running; }~helper #1; helper #2; helper #3; rm #1; rm #3; stop #1; stop #2; stop #3~Docker did not confirm within 60 s that boxa-beta stopped.
+lost client of the helper~exec~[ "\$name:\$step" != boxa-beta:cleanup ] || finish 137~helper #1; helper #2; helper #3; rm #1; rm #3; stop #1; stop #3~UNKNOWN: The result of the inner cleanup of boxa-beta was lost. It may still run inside the Container.
+unlimited stop timeout~inspect~[ "\$name" != boxa-beta ] || box boxa-beta $ID2 $STARTED running -1~helper #1; helper #3; rm #1; rm #3; stop #1; stop #3~ERROR: boxa-beta has an unlimited stop timeout
 replaced~stop~[ "\$name" != boxa-beta ] || box boxa-beta $ID9 $STARTED running~helper #1; helper #2; helper #3; rm #1; rm #3; stop #1; stop #2; stop #3~boxa-beta was replaced by another Container meanwhile.
 EOT
 
@@ -1115,7 +1401,7 @@ assert_contains "all: one that took over a name after the listing is named" \
 
 three
 hook exec <<'EOT'
-[[ "$name:$script" != boxa-beta:*/boxa-shutdown-inner || "$script" == test* ]] || finish 1
+[[ "$name:$script" != boxa-beta:*/boxa-shutdown-inner || "$script" == test* ]] || answer 1
 EOT
 run_stop --all
 assert_eq "one of three, failed inner cleanup: all are stopped and removed, exit 1" \
@@ -1183,17 +1469,22 @@ assert_eq "short grace: grace and 60 s without a note" "150000 " \
 # The real check, as the CLI sends it, against an inner fake docker.
 if [ -n "$PERL_BIN" ]; then
     # inner_case <what `ps -aq` does> <what `inspect` does>
+    # $inner_info is what `docker info` does, $inner_break runs before the check.
+    inner_info='' inner_break=''
     inner_case() {
         reset_case
         mkdir -p "$F/inner/run" || setup_failed "cannot create the inner directory"
         "$PERL_BIN" -MSocket -e 'socket(S, PF_UNIX, SOCK_STREAM, 0) && bind(S, sockaddr_un($ARGV[0])) or die' \
             "$F/inner/run/docker.sock" || setup_failed "cannot create a socket"
         ln -s "$(type -P bash)" "$F/inner/bash"
-        printf '#!/bin/bash\ncase "$1" in\ninfo) ;;\nps) %s ;;\ninspect) shift 5; %s ;;\nesac\n' \
-            "$1" "$2" > "$F/inner/docker"
+        printf '#!/bin/bash\ncase "$1" in\ninfo) %s ;;\nps) %s ;;\ninspect) shift 5; %s ;;\nesac\n' \
+            "$inner_info" "$1" "$2" > "$F/inner/docker"
         chmod +x "$F/inner/docker"
-        hook exec <<'EOT'
-if [[ "$script" == *'docker info'* ]]; then
+        hook exec <<EOT
+if [ "\$step" = probe ]; then
+    $inner_break
+EOT
+        cat >> "$F/hook.exec" <<'EOT'
     PATH="$F/inner" XDG_RUNTIME_DIR="$F/inner/run" INNER="$F/inner" "$@"
     finish "$?"
 fi
@@ -1206,7 +1497,7 @@ EOT
         '[ "$*" = "a b c d e f" ] || exit 1; printf "%s\n" "100|web" "70|web" "<nil>|db" "90|" "<no value>|<no value>" "75|"'
     assert_eq "configured grace: the largest sum of one group and 60 s" 235000 \
         "$(limit_of "$cleanup_call")"
-    assert_eq "configured grace: the check prints nothing" "$healthy_out" "$OUT"
+    assert_eq "configured grace: the check prints nothing" "$healthy_out" "$OUT$ERR"
 
     inner_case 'printf "%s\n" a b' 'printf "%s\n" "20|web" "500|web"'
     assert_eq "configured grace of 520 s: the limit is 580 s" "0 580000" "$RC $(limit_of "$cleanup_call")"
@@ -1220,6 +1511,27 @@ EOT
         'echo "500|web"; [ -e "$INNER/again" ] || { : > "$INNER/again"; exit 1; }'
     assert_eq "configured grace: one that ended meanwhile is read again" "0 560000" \
         "$RC $(limit_of "$cleanup_call")"
+
+    inner_case 'printf "%s\n" a b' 'printf "%s\n" "20|web" "-1|web"'
+    assert_eq "unlimited grace of an Inner container: nothing is done" "1  #1 running" \
+        "$RC $(actions) $(state_of boxa-app)"
+    assert_contains "unlimited grace of an Inner container: its own note" \
+        "ERROR: An Inner container of boxa-app has an unlimited stop timeout, so no finite time limit is known for the cleanup. Stop and remove that Inner container yourself first.
+  The inner cleanup was not started. The Container was not stopped or removed.
+  Check: docker exec -u node $ID1 docker ps -a" "$ERR"
+
+    # The proven failures inside keep the way of ADR 0035.
+    for failure in socket daemon; do
+        inner_info='' inner_break=''
+        if [ "$failure" = daemon ]; then inner_info='exit 1'; else inner_break='rm "$F/inner/run/docker.sock"'; fi
+        inner_case : :
+        assert_eq "inner $failure: failure inside, outer stop and removal go on" \
+            "1 stop #1; rm #1" "$RC $(actions)"
+        assert_contains "inner $failure: its error" "ERROR: inner Docker $failure is un" "$ERR"
+        assert_contains "inner $failure: the cleanup is called failed" "inner Docker cleanup failed for boxa-app;" "$ERR"
+        assert_lacks "inner $failure: no marker" "boxa-stop-ack" "$ERR"
+    done
+    inner_info='' inner_break=''
 
     while IFS='~' read -r label list inspect; do
         inner_case "$list" "$inspect"
@@ -1236,6 +1548,7 @@ inspect fails~printf "%s\n" a b~exit 1
 one row and an error~printf "%s\n" a b~echo "20|web"; exit 1
 one row of two~printf "%s\n" a b~echo "20|web"
 a row without a number~printf "%s\n" a b~printf "%s\n" "20|web" "x|web"
+a negative number with a tail~printf "%s\n" a b~printf "%s\n" "20|web" "-1foo|web"
 EOT
 else
     printf 'SKIP  configured grace: this host has no perl\n'
@@ -1537,7 +1850,7 @@ if [ "$script" = 'bash -s' ]; then
     echo "streamed $(cksum)" >> "$F/calls"
     printf 'first\nsecond without a line end'
     echo "WARNING: odd" >&2
-    finish 0
+    answer 0
 fi
 EOT
 RC=0
@@ -1560,6 +1873,42 @@ RC=0
 "${cli_env[@]}" bash "$REAL/docker-run.sh" stop app > "$_TMPROOT/out" 2> "$_TMPROOT/err" </dev/null || RC=$?
 OUT="$(< "$_TMPROOT/out")" ERR="$(< "$_TMPROOT/err")" CALLS="$(< "$F/calls")"
 assert_unknown "real calls, lost status" "The inner cleanup of boxa-app did not finish" "helper #1"
+
+# The client itself is lost, not its parent, which reports 137. Nothing after
+# that, and all data stays.
+run_real() {
+    RC=0
+    "${cli_env[@]}" bash "$REAL/docker-run.sh" stop "$@" \
+        > "$_TMPROOT/out" 2> "$_TMPROOT/err" </dev/null || RC=$?
+    OUT="$(< "$_TMPROOT/out")" ERR="$(< "$_TMPROOT/err")" CALLS="$(< "$F/calls")"
+}
+while IFS='|' read -r label condition done_before name checks undone; do
+    reset_case
+    [ "$label" != "streamed helper" ] || touch "$F/old"
+    hook exec <<< "[ ! $condition ] || kill -KILL \$\$"
+    run_real app --clean
+    assert_lost "real calls, killed client, $label" "$name" "$undone" "$done_before" --clean
+done < <(lost_steps)
+
+reset_case
+add 2 boxa-beta
+hook exec <<< '[ "$name:$step" != boxa-app:cleanup ] || kill -KILL $$'
+run_real --all
+assert_eq "real calls, killed client, all: only the other one is stopped" \
+    "1 helper #1; helper #2; rm #2; stop #2 #1 running" "$RC $(sorted_actions) $(state_of boxa-app)"
+assert_eq "real calls, killed client, all: only the other one is reported" "Stopped:boxa-beta" \
+    "$(grep '^Stopped' <<< "$OUT")"
+assert_contains "real calls, killed client, all: note" \
+    "UNKNOWN: The result of the inner cleanup of boxa-app was lost." "$ERR"
+
+reset_case
+hook exec <<< '[ "$step" != cleanup ] || { echo "ERROR: helper" >&2; answer 1; }'
+run_real app --clean
+assert_eq "real calls, the helper fails inside: ADR 0035 goes on" \
+    "1 helper #1; stop #1; rm #1; $volumes deleted" "$RC $(actions) $(data_state)"
+assert_eq "real calls, the helper fails inside: errors" "ERROR: helper
+ERROR: inner Docker cleanup failed for boxa-app; continuing with outer Container shutdown.
+ERROR: boxa-app had shutdown or inner cleanup errors." "$ERR"
 
 # --- Signals, with the real bounded calls ------------------------------------
 
@@ -1719,6 +2068,32 @@ if [ -r /proc/self/stat ]; then
         assert_eq "T3 Lab timeout, $args: files of the Project stay" routecert "$(data_state)"
     done
     CLI_OUT="$_TMPROOT/out"
+
+    # The main process is killed during the last question before the local files,
+    # and the answer to it still comes.
+    reset_case
+    hook ps <<'EOT'
+if [ -n "$all" ] && after '^volume rm boxa-app-t3$'; then
+    echo "$$" > "$F/stalled.new"
+    mv "$F/stalled.new" "$F/stalled.$$"
+    until [ -e "$F/go-on" ]; do sleep 0.02; done
+fi
+EOT
+    start_cli 1 app --clean
+    assert_eq "killed before the files: all volumes are deleted, both files are there" \
+        "helper #1; stop #1; rm #1; $volumes routecert" "$(actions) $(data_state)"
+    kill -KILL "$CLI"
+    status=0
+    wait "$CLI" 2>/dev/null || status=$?
+    : > "$F/go-on"
+    wait_until_left_nothing 4000
+    end_leftovers
+    assert_eq "killed before the files: the main process is gone, nothing is left" "137 " "$status $LEFT"
+    assert_eq "killed before the files: both stay, no call followed" "routecert $(count . "$CALLS")" \
+        "$(data_state) $(count . "$(< "$F/calls")")"
+    assert_lacks "killed before the files: no success is claimed" "Stopped" "$(< "$CLI_OUT")"
+    assert_contains "killed before the files: what stays is said" \
+        "The boxa process was ended meanwhile." "$(< "$CLI_OUT")"
 
     # The real limit ends the client and the helper that it started.
     reset_case
