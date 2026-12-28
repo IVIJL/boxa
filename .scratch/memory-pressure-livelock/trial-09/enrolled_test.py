@@ -1,13 +1,14 @@
-"""Tests of enrolled.py against the fake engine (issue 09). Start them with run.sh.
+"""Tests of enrolled.py and limit.py against the fake engine (issue 09). Start them with run.sh.
 
 usage: enrolled_test.py [CASE...]
 
-The harness is the one of issue 08, imported from `trial-08/admit_test.py` and
-pointed at the program and the fake of this directory. The contract clock and the
-boot ID are files of the test. Everything else runs on the real clock.
+The harness is the one of issue 08, imported from `trial-08/admit_test.py` and pointed
+at the program and the fake of this directory. The clock of the supervisor and the wall
+time of the client are one file of the test. Everything else runs on the real clock.
 
-Every case names the complete list of stop requests that the engine may get, in
-`box.stops`. Without an entry there must be none.
+Every case names the complete list of signals that a supervisor may give its own child,
+in `box.marks`. Without an entry there must be none. No client may ever send a request
+that ends work, `close` checks that for every case.
 """
 
 import contextlib
@@ -24,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "trial-08")]
 import admit_test as old  # noqa: E402
 import enrolled  # noqa: E402
+import limit  # noqa: E402
 from admit_test import G, INFO, SERVICE, STAT, case, read, until, write  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("fake_docker_09", os.path.join(HERE, "fake_docker.py"))
@@ -37,31 +39,38 @@ old.ADMIT = [sys.executable, "-IB", os.path.join(HERE, "enrolled_under_test.py")
 
 SEC = 10**9
 T0 = 1000 * SEC
-FACTS = "{{.Id}}\t{{.Created}}\t{{.State.Status}}\t{{.State.StartedAt}}"
+WALL = 1798452000  # 2026-12-28T10:00:00Z, as the fake engine says for every start
+FACTS = "{{.Id}}\t{{.Created}}\t{{.State.Status}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}"
 CONTRACT = ("--max-runtime", "100", "--grace", "10", "--after-grace", "kill")
 LEAVE = ("--after-grace", "leave")
+TERMS = {"maxRuntime": 100, "grace": 10, "afterGrace": "kill"}
 FAR = 10**6  # seconds, past every deadline
 
 
 class Box(old.Box):
-    """The Box of 08 with a contract clock, a boot ID and a list of expected stops."""
+    """The Box of 08 with a clock file and a list of expected signals."""
 
     def __init__(self, name, **options):
         super().__init__(name, **options)
-        self.stops, self.neighbours = [], []
+        self.marks, self.neighbours = [], []
         self.contract_path = os.path.join(os.path.dirname(self.slot_path), "enrolled.json")
+        self.clock = self.engine.path("clock")
         self.at(0)
-        write(self.file("boot"), "boot-1\n")
 
     def at(self, seconds, steps=0):
-        """Sets the contract clock, `steps` are nanoseconds."""
-        write(self.file("clock"), f"{T0 + seconds * SEC + steps}\n")
+        """Sets the clock, `steps` are nanoseconds."""
+        write(self.clock, f"{T0 + seconds * SEC + steps} {WALL + seconds}\n")
+
+    def judged(self, cid, number=1):
+        """Waits until the supervisor of this start has made a whole step at the present time."""
+        path, now = self.engine.path(f"judged-{cid}-{number}"), read(self.clock)
+        until("the supervisor judges this moment", lambda: os.path.exists(path) and read(path) == now)
 
     def start(self, client, verb, *args, plain=False, contract=CONTRACT, env=(), **options):
         if plain:
             contract, env = (), {"ENROLLED_TEST_PLAIN": "1", **dict(env)}
-        clock = {"ENROLLED_TEST_CLOCK": self.file("clock"), "ENROLLED_TEST_BOOT": self.file("boot")}
-        return super().start(client, verb, *(contract if verb == "run" else ()), *args, env={**clock, **dict(env)}, **options)
+        env = {"ENROLLED_TEST_CLOCK": self.clock, **dict(env)}
+        return super().start(client, verb, *(contract if verb == "run" else ()), *args, env=env, **options)
 
     def recheck(self, code, outcome, slot, *texts, client="R", wait="0.2", **options):
         return self.start(client, "recheck", "--wait", wait, **options).end(code, outcome, slot, *texts)
@@ -74,22 +83,33 @@ class Box(old.Box):
             return self.file_data()["run"]
         return None
 
+    def folder(self, token):
+        return os.path.join(os.path.dirname(self.slot_path), token)
+
+    def supervisor(self, token):
+        """The report of the supervisor."""
+        return json.loads(read(os.path.join(self.folder(token), "report.json")))
+
+    def touch(self, name):
+        write(self.engine.path(name), "")
+
     def ignore(self, cid):
-        write(self.engine.path(f"ignore-{cid}"), "")
+        self.touch(f"ignore-{cid}")
 
     def open(self, verb):
-        write(self.engine.path(f"gate-{verb}"), "")
+        self.touch(f"gate-{verb}")
 
-    def shut(self, *verbs):
-        for verb in verbs:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(self.engine.path(f"gate-{verb}"))
+    def signals(self):
+        return sorted(name for name in os.listdir(self.engine.base) if name.startswith(("TERM-", "KILL-")))
 
-    def sent(self, client=None):
-        return [args[3:] for args in self.log(client) if args[1] == "kill"]
+    def worked(self):
+        return self.data().get("worked", [])
 
     def count(self, client, args):
         return self.log(client).count(args)
+
+    def verbs(self, client):
+        return [args[1] if args[0] == "container" else args[0] for args in self.log(client)]
 
     def passes(self, client):
         """Waits until one whole look has begun and ended after this moment."""
@@ -103,12 +123,22 @@ class Box(old.Box):
     def ended(self, cid):
         until("the work ends", lambda: self.data()["containers"][cid]["state"] == "exited")
 
-    def restart(self, cid):
+    def restart(self, cid, plain=False):
         """Somebody else ends the work and starts the same container again."""
         self.finish(cid)
         os.unlink(self.engine.path(f"finish-{cid}"))
+        if plain:
+            self.touch("unsupervised")
         with self.engine.state() as data:
             assert self.engine.apply(data, {"verb": "start", "id": cid}) is None
+
+    def alter(self, cid, **fields):
+        with self.engine.state() as data:
+            data["containers"][cid].update(fields)
+
+    def person_removes(self, cid):
+        with self.engine.state() as data:
+            del data["containers"][cid]
 
     def calls(self, client, *expected):
         """The whole list of engine calls of one client, repeated equal looks count once."""
@@ -131,7 +161,7 @@ class Box(old.Box):
         self.checked.append(client)
 
     def close(self):
-        """What holds in every case: the stops, the bystanders, the Jobs store."""
+        """What holds in every case: the signals, the bystanders, the Jobs store."""
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.engine.path("hold"))
         assert self.data()["containers"][SERVICE] == {
@@ -141,12 +171,12 @@ class Box(old.Box):
         lines = [json.loads(line) for line in read(self.engine.path("calls")).splitlines()]
         for _, args in lines:
             verb = args[1] if args[0] == "container" else args[0]
-            assert verb in ("info", "ls", "create", "start", "inspect", "logs", "rm", "kill"), args
+            assert verb not in ("kill", "stop", "restart", "pause", "unpause", "update"), f"a client sent {args}"
+            assert verb in ("info", "ls", "create", "start", "inspect", "logs", "rm"), args
             assert not {"-f", "--force", SERVICE, "shop-db-1", *self.neighbours} & set(args), args
-            assert verb != "kill" or (args[:3] == ["container", "kill", "--signal"] and len(args) == 5), args
-        assert self.sent() == self.stops, f"stops sent {self.sent()}, expected {self.stops}"
+        assert self.signals() == sorted(self.marks), f"signals {self.signals()}, expected {self.marks}"
         starts = [args[-1] for _, args in lines if args[:2] == ["container", "start"]]
-        assert len(starts) == len(set(starts)), "one container was started twice"
+        assert len(starts) == len(set(starts)), "one container was started twice by a client"
         return {client for client, _ in lines} - set(self.checked)
 
 
@@ -155,35 +185,44 @@ def facts(cid):
     return [["container", "inspect", "--format", FACTS, cid]]
 
 
-def stop(name, cid):
-    """One stop and the verification right before it."""
-    return [*old.look(cid), *facts(cid), ["container", "kill", "--signal", name, cid]]
+def look(cid):
+    """One look and the verification of the start after it."""
+    return [*old.look(cid), *facts(cid)]
+
+
+def finish(cid):
+    """The start is verified before the result is read and again before the removal."""
+    return [*look(cid), ["container", "inspect", "--format", "{{.State.ExitCode}}", cid],
+            ["container", "logs", "--tail", "200", cid], *look(cid), *old.remove(cid), *old.look(cid)]  # fmt: skip
 
 
 def create(box, token):
-    (verb, *rest), = old.create(box, token)
-    return [[verb, rest[0], "--init", *rest[1:]]]
+    (*options, image, make, test), = old.create(box, token)
+    return [[*options, "--volume", f"{box.folder(token)}:/run/boxa-limit", image, "/usr/local/libexec/boxa-limit",
+             *CONTRACT, "--", make, test]]  # fmt: skip
 
 
 def to_work(box, token, cid):
     """Every call until the start is bound to the contract."""
-    return [*old.preflight(box), *create(box, token), *facts(cid), *old.start(cid), *old.look(cid), *facts(cid)]
+    return [*old.preflight(box), *create(box, token), *facts(cid), *old.start(cid), *look(cid)]
 
 
 def bound(box, client="A", args=(), **options):
     """A run that works, with its start in the contract, followed by its launcher."""
     box.hold()
     process = box.start(client, "run", *args, **options)
-    run = until("the start is bound", lambda: (box.run_data() or {}).get("start") and box.run_data())
+    run = until("the start is bound", lambda: (box.run_data() or {}).get("startedAt") and box.run_data())
+    box.judged(run["id"])
     return process, run["token"], run["id"]
 
 
 def left(box, *args):
     """The same, but its launcher has ended after a short `--follow`."""
     box.hold()
-    box.start("A", "run", "--follow", "0.2", *args).end(82, "RUNNING", "held", "nobody watches the deadline")
+    box.start("A", "run", "--follow", "0.2", *args).end(82, "RUNNING", "held", "no client is needed for it")
     run = box.run_data()
-    assert run["start"]["mark"] == T0 and run["graceful"] is None, run
+    assert run["startedAt"] == box.data()["containers"][run["id"]]["startedAt"] and run["graceful"] is None, run
+    box.judged(run["id"])
     box.checked.append("A")
     return run["token"], run["id"]
 
@@ -195,76 +234,310 @@ def next_run(box, client="next"):
     before = box.run_data()["token"]
     box.hold()
     process = box.start(client, "run")
-    run = until("the next start is bound", lambda: box.run_data()["token"] != before and box.run_data()["start"]
+    run = until("the next start is bound", lambda: box.run_data()["token"] != before and box.run_data()["startedAt"]
                 and box.run_data())  # fmt: skip
     box.finish(run["id"])
     process.end(0, "FINISHED", "free", "work output", "command-exit=0")
-    box.calls(client, to_work(box, run["token"], run["id"]), old.finish(run["id"]))
+    box.calls(client, to_work(box, run["token"], run["id"]), finish(run["id"]))
     assert box.slot()["phase"] == "free" and box.own() == {}
+
+
+HELD = ("No output is read, no exit code is taken over, nothing is sent, removed or released",
+        "read only: docker container inspect --format", "no built-in way out")  # fmt: skip
+
+
+def stays_held(box, cid, token, text, *shown):
+    """Two more looks and `withdraw` say the same and change nothing. Only a person ends it."""
+    files = (read(box.slot_path), read(box.contract_path))
+    for client, verb, args in (("H1", "recheck", ()), ("H2", "recheck", ()), ("H3", "withdraw", ("--token", token))):
+        done = box.start(client, verb, "--wait", "5", *args).end(80, "UNCERTAIN", "held", text, *HELD, *shown)
+        assert "command-exit" not in done.text and "SECOND-START-ONLY" not in done.text, done.text
+        assert set(box.verbs(client)) <= {"ls", "info", "inspect"}, box.log(client)
+        box.checked.append(client)
+    assert (read(box.slot_path), read(box.contract_path)) == files
+    status = box.start("H4", "status").end(75, "BUSY", "held", token)
+    assert "command-exit" not in status.text and cid in box.own(), status.text
+    box.person_removes(cid)
+    box.recheck(86, "RESULT-UNKNOWN", "free", "command-exit=unknown", client="H5")
+    box.calls("H5", old.look(cid))
+    assert box.run_data()["outcome"] == {"word": "RESULT-UNKNOWN", "exitCode": None}
+
+
+# --------------------------------------------------------- the supervisor alone
+
+
+class Parts:
+    """The clock, the child and the report of one supervisor, all in memory."""
+
+    def __init__(self, contract=TERMS, exists=False):
+        self.time, self.code, self.writable, self.exists = 5 * SEC, None, True, exists
+        self.events = []
+        self.supervisor = limit.Supervisor(contract, lambda: self.time, lambda: WALL, self, self)
+
+    def start(self):
+        self.events.append("start")
+
+    def poll(self):
+        return self.code
+
+    def signal(self, name):
+        self.events.append(name)
+
+    def create(self, data):
+        if self.exists:
+            raise FileExistsError
+        self.write(data)
+
+    def write(self, data):
+        if not self.writable:
+            raise OSError
+        self.events.append(next((key for key in ("end", "fault", "forced", "graceful") if data[key] is not None), "begin"))
+        self.data = copy.deepcopy(data)
+
+    def again(self):
+        self.events.append("again")
+
+    def step(self, elapsed):
+        """One step at this time after the beginning. Returns what happened in it."""
+        before = len(self.events)
+        self.time = 5 * SEC + elapsed if type(elapsed) is int else elapsed
+        self.supervisor.step()
+        return self.events[before:]
+
+
+END, LAST = 100 * SEC, 110 * SEC
+
+
+@case
+def decision_table_of_the_supervisor():
+    leave = {**TERMS, "afterGrace": "leave"}
+    for contract, elapsed, graceful, forced, want in (
+            (TERMS, 0, None, None, None), (TERMS, END - 1, None, None, None), (TERMS, END, None, None, "graceful"),
+            (TERMS, 9 * END, None, None, "graceful"), (TERMS, END, END, None, None), (TERMS, LAST - 1, END, None, None),
+            (TERMS, LAST, END, None, "forced"), (TERMS, LAST, END + 1, None, None), (TERMS, 9 * END, END, LAST, None),
+            (leave, END, None, None, "graceful"), (leave, 9 * END, END, None, None)):  # fmt: skip
+        assert limit.decide(contract, elapsed, graceful, forced) == want, (contract, elapsed, graceful, forced)
+
+
+@case
+def supervisor_records_first_and_signals_each_stage_once():
+    one = Parts()
+    assert one.supervisor.begin() is None and one.events == ["begin", "start"]
+    assert [one.step(at) for at in (0, END - 1, END, END, LAST - 1, LAST, LAST, 9 * END)] == [
+        [], [], ["graceful", "TERM"], [], [], ["forced", "KILL"], [], []]  # fmt: skip
+    assert one.data["graceful"] == {"elapsed": END, "at": WALL} and one.data["forced"]["elapsed"] == LAST
+    one.code = 137
+    assert one.step(9 * END) == ["end"] and one.data["end"] == 137
+    assert limit.check(one.data, TERMS) == one.data
+
+    leave = Parts({**TERMS, "afterGrace": "leave"})
+    leave.supervisor.begin()
+    assert [leave.step(at) for at in (END, LAST, FAR * SEC)] == [["graceful", "TERM"], [], []]
+
+    ended = Parts()  # the child ended just before, only its end is recorded
+    ended.supervisor.begin()
+    ended.code = 0
+    assert ended.step(9 * END) == ["end"] and ended.data["graceful"] is None
+
+    silent = Parts()  # an intent that cannot be written signals nothing, a later step may try again
+    silent.supervisor.begin()
+    silent.writable = False
+    assert silent.step(END) == [] == silent.step(9 * END)
+    silent.writable = True
+    assert silent.step(9 * END + 1) == ["graceful", "TERM"] and silent.data["graceful"]["elapsed"] == 9 * END + 1
+    silent.writable = False
+    assert silent.step(20 * END) == []
+    silent.writable = True
+    assert silent.step(20 * END) == ["forced", "KILL"]
+
+
+@case
+def clock_fault_ends_every_decision():
+    for bad in (None, "x", 1.5, True, 5 * SEC - 1):  # the last one is before the beginning
+        one = Parts()
+        one.supervisor.begin()
+        one.time = bad
+        one.supervisor.step()
+        assert one.events == ["begin", "start", "fault"], (bad, one.events)
+        assert one.step(9 * END) == [] and one.data["fault"] == "clock"
+    back = Parts()  # lower than the reading before, although after the beginning
+    back.supervisor.begin()
+    assert [back.step(at) for at in (END, LAST - 1, LAST - 2, 9 * END)] == [["graceful", "TERM"], [], ["fault"], []]
+    late = Parts()  # the fault cannot be recorded at once
+    late.supervisor.begin()
+    late.writable = False
+    late.step(-1)
+    late.writable = True
+    assert late.step(9 * END) == ["fault"] and late.step(9 * END) == []
+    first = Parts()
+    first.time = None
+    assert first.supervisor.begin() is None and first.events == ["fault", "start"] and first.step(9 * END) == []
+
+
+@case
+def one_report_permits_one_start():
+    second = Parts(exists=True)
+    assert second.supervisor.begin() == 125 and second.events == ["again"]
+    blocked = Parts()
+    blocked.writable = False
+    assert blocked.supervisor.begin() == 125 and blocked.events == []
+    folder = os.path.join(old.TMP, "cases", "reports")
+    assert limit.read(folder, TERMS) == (None, False)
+    os.makedirs(folder)
+    files = limit.ReportFile(folder)
+    parts = Parts()
+    parts.supervisor.report = files
+    assert parts.supervisor.begin() is None and parts.events == ["start"] and os.listdir(folder) == ["report.json"]
+    report, again = limit.read(folder, TERMS)
+    assert report["began"] == WALL and not again
+    other = Parts()
+    other.supervisor.report = files
+    assert other.supervisor.begin() == 125 and other.events == []
+    assert limit.read(folder, TERMS) == (report, True) and sorted(os.listdir(folder)) == ["again", "report.json"]
+    limit.clean(folder)
+    assert not os.path.exists(folder)
+
+
+@case
+def arguments_of_the_supervisor_are_strict():
+    good = [*CONTRACT, "--", "make", "--", "test"]
+    assert limit.arguments(good) == (TERMS, ["make", "--", "test"])
+    assert limit.invocation(TERMS) == ["/usr/local/libexec/boxa-limit", *CONTRACT, "--"]
+    bad = [[], good[:7], good[2:], ["--grace", "10", "--max-runtime", "100", *good[4:]], ["--", *good], ["-v", "1", *good],
+           [*good[:6], "make", "test"], [*good[:5], "stop", *good[6:]]]  # fmt: skip
+    bad += [["--max-runtime", value, *good[2:]] for value in ("", "0", "-1", "+5", "1.5", "1_0", " 5", "05", "5s", "604801", "9" * 30)]
+    for words in bad:
+        try:
+            limit.arguments(words)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {words}")
+
+
+@case
+def times_of_the_engine():
+    never = ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000000000Z", "0001-01-01T00:00:00+00:00", "0001-01-01T00:00:00.0+01:00",
+             "0001-01-01T01:00:00+01:00", "0001-01-01T00:00:00-05:00")  # fmt: skip
+    assert {enrolled.moment(text) for text in never} == {enrolled.NEVER} and not any(map(enrolled._stamp, never))
+    for text in ("2026-02-31T12:00:00Z", "2026-13-01T12:00:00Z", "2025-02-29T12:00:00Z", "2026-02-01T24:00:00Z", "2026-02-01T12:00:60Z",
+                 "2026-02-01T12:00:00", "2026-02-01T12:00:00.1234567890Z", "2026-02-01T12:00:00+24:00", "2026-02-01T12:00:00+01:60",
+                 "0001-01-01T00:00:00.000000001Z", "0001-01-02T00:00:00Z", "0000-01-01T00:00:00Z", "", " 2026-02-01T12:00:00Z",
+                 "2026-02-01T12:00:00Z\n", "\u0662026-02-01T12:00:00Z", None, 5):  # fmt: skip
+        assert enrolled.moment(text) is None and not enrolled._stamp(text), text
+    exact = enrolled.moment("2026-12-28T10:00:00.123456789Z")
+    assert exact.second - enrolled.YEAR_1970 == WALL and exact.fraction == "123456789"
+    assert exact == enrolled.moment("2026-12-28T12:30:00.123456789+02:30") != enrolled.moment("2026-12-28T10:00:00.123456788Z")
+    assert enrolled.moment("2028-02-29T12:00:00.5Z") == enrolled.moment("2028-02-29T12:00:00.500Z")
 
 
 # ------------------------------------------------------------ contract and time
 
 
 @case
-def the_decision_uses_only_contract_start_and_clock():
-    start = {"startedAt": "2026-12-28T10:00:00Z", "mark": T0, "boot": "b"}
-    run = {"generation": "g", "contract": {"maxRuntime": 100, "grace": 10, "afterGrace": "kill"}, "start": start,
-           "graceful": None, "forced": None}  # fmt: skip
-    leave = {**run, "contract": {**run["contract"], "afterGrace": "leave"}}
-
-    def said(run, clock, boot="b", generation="g"):
-        return enrolled.decide(run, enrolled.Now(clock, boot, generation))
-
-    end = T0 + 100 * SEC
-    assert [said(run, at) for at in (T0, end - 1, end, 10 * end)] == ["early", "early", "graceful", "graceful"]
-    assert said({**run, "start": None}, 10 * end) == "unbound"
-    assert [said(run, end, "other"), said(run, end, ""), said(run, end, "b", "h"), said(run, T0 - 1)] == ["stale"] * 4
-    for reply, word in ((None, "unanswered"), ("unanswered", "unanswered"), ("refused", "refused")):
-        assert said({**run, "graceful": {"reply": reply, "graceMark": None}}, 10 * end) == word
-        forced = {"graceful": {"reply": "accepted", "graceMark": end}, "forced": {"reply": reply}}
-        assert said({**run, **forced}, 10 * end) == word
-    asked = {"graceful": {"reply": "accepted", "graceMark": end}}
-    late = end + 10 * SEC
-    assert [said({**run, **asked}, at) for at in (end - 1, end, late - 1, late)] == ["stale", "grace", "grace", "forced"]
-    assert said({**leave, **asked}, late) == "ignored" and said({**run, **asked}, late, "other") == "stale"
-    assert said({**run, **asked, "forced": {"reply": "accepted"}}, 10 * end) == "ending"
-
-
-@case
-def valid_cancellation_and_the_next_run():
+def cancellation_on_the_exact_boundary_and_the_next_run():
     box = Box("valid")
     client, token, cid = bound(box)
-    box.plan(kill={"reply": "gate"})
+    box.at(100, -1)
+    box.judged(cid)
+    box.passes("A")
+    assert box.signals() == [] and box.supervisor(token)["graceful"] is None
+    box.works(cid)
     box.at(100)
-    until("the request", box.sent)
-    entry = box.run_data()["graceful"]
-    assert (entry["reason"], entry["reply"], entry["runtime"]) == ("deadline", None, 100 * SEC), "recorded before it was sent"
-    box.open("kill")
-    client.end(88, "CANCELLED", "free", f"container={cid} stop=graceful stop-reply=accepted command-exit=143",
-               "cannot be told from here", "work output")  # fmt: skip
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
+    client.end(88, "CANCELLED", "free", f"token={token} container={cid} stop=graceful command-exit=143", "work output",
+               "requested a graceful stop (TERM) after 100.0 s", "cannot be told whether the command had finished")  # fmt: skip
+    box.marks = [f"TERM-{cid}-1"]
+    box.calls("A", to_work(box, token, cid), finish(cid))
     run = box.run_data()
-    assert run["outcome"] == {"word": "CANCELLED", "exitCode": 143} and run["graceful"]["reply"] == "accepted"
-    assert run["graceful"]["graceMark"] == T0 + 100 * SEC and run["forced"] is None
+    assert run["outcome"] == {"word": "CANCELLED", "exitCode": 143}
+    assert run["graceful"] == {"elapsed": 100 * SEC, "at": WALL + 100} and run["forced"] is None
+    assert not os.path.exists(box.folder(token)), "its report directory is gone after the outcome is on file"
     next_run(box)
     return box
 
 
 @case
-def one_step_before_the_deadline_nothing_happens():
-    box = Box("boundary")
+def ignored_term_gets_one_kill_on_the_grace_boundary():
+    box = Box("escalate")
     client, token, cid = bound(box)
-    box.at(100, -1)
-    box.passes("A")
-    assert box.sent() == [] and box.run_data()["graceful"] is None
-    box.works(cid)
+    box.ignore(cid)
     box.at(100)
-    client.end(88, "CANCELLED", "free")
-    box.stops = [["TERM", cid]]
-    assert box.run_data()["graceful"]["runtime"] == 100 * SEC
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
+    until("TERM", box.signals)
+    box.at(110, -1)
+    box.judged(cid)
+    assert box.signals() == [f"TERM-{cid}-1"] and box.supervisor(token)["forced"] is None
+    box.works(cid)
+    box.at(110)
+    client.end(88, "CANCELLED", "free", "stop=forced command-exit=137")
+    box.marks = [f"TERM-{cid}-1", f"KILL-{cid}-1"]
+    box.calls("A", to_work(box, token, cid), finish(cid))
+    assert box.run_data()["forced"]["elapsed"] - box.run_data()["graceful"]["elapsed"] == 10 * SEC
+    next_run(box)
+    return box
+
+
+@case
+def ignored_term_is_left_to_a_person():
+    box = Box("leave")
+    client, token, cid = bound(box, args=LEAVE)
+    box.ignore(cid)
+    box.marks = [f"TERM-{cid}-1"]
+    box.at(100)
+    until("TERM", box.signals)
+    box.at(109)
+    box.passes("A")
+    assert client.process.poll() is None
+    box.at(110)
+    client.end(82, "RUNNING", "held", "It ignored that, its grace is over", "a person decides")
+    box.at(FAR)
+    box.judged(cid)
+    box.recheck(82, "RUNNING", "held", "a person decides", wait="300", client="B")
+    box.calls("B", look(cid))
+    box.works(cid)
+    box.finish(cid)
+    box.recheck(88, "CANCELLED", "free", "stop=graceful command-exit=0", "cannot be told whether", client="C")
+    box.calls("C", finish(cid))
+    box.checked.append("A")
+    next_run(box)
+    return box
+
+
+@case
+def the_supervisor_acts_without_any_client():
+    box = Box("alone")
+    token, cid = left(box)
+    box.at(100)
+    box.ended(cid)
+    assert box.supervisor(token)["end"] == 143 and box.slot()["phase"] == "running"
+    box.recheck(88, "CANCELLED", "free", "stop=graceful command-exit=143")
+    box.marks = [f"TERM-{cid}-1"]
+    box.calls("R", finish(cid))
+    next_run(box)
+    return box
+
+
+@case
+def interrupted_clients_stop_nothing_and_the_deadline_stays():
+    box = Box("interrupt")
+    launcher, token, cid = bound(box)
+    clients = {name: box.start(name, "recheck", "--wait", "60") for name in ("HUP", "TERM", "group")}
+    clients["INT"] = launcher
+    for name in clients:
+        until(f"{name} looks", lambda name=name: box.count("A" if name == "INT" else name, facts(cid)[0]) >= 2)
+    os.killpg(clients["group"].process.pid, signal.SIGTERM)  # as T3 does with a tool call
+    for name in ("INT", "TERM", "HUP"):
+        clients[name].process.send_signal(getattr(signal, f"SIG{name}"))
+    for name, code in (("INT", 130), ("TERM", 143), ("HUP", 129), ("group", 143)):
+        clients[name].end(code, "INTERRUPTED", "held", token, "The interruption itself stops nothing",
+                          "its own supervisor keeps the deadline without any client")  # fmt: skip
+    box.checked += ["A", "HUP", "TERM", "group"]
+    box.judged(cid)
+    box.works(cid)
+    assert box.signals() == [] and box.slot()["phase"] == "running"
+    box.at(100)
+    box.ended(cid)
+    box.marks = [f"TERM-{cid}-1"]
+    box.recheck(88, "CANCELLED", "free", "stop=graceful command-exit=143")
+    box.calls("R", finish(cid))
     return box
 
 
@@ -273,28 +546,35 @@ def work_that_ends_just_before_the_deadline_is_finished():
     box = Box("just-before")
     client, token, cid = bound(box)
     box.at(100, -1)
+    box.judged(cid)
+    box.change(exit=7)
     box.finish(cid)
     box.at(FAR)
-    client.end(0, "FINISHED", "free", "command-exit=0")
-    box.calls("A", to_work(box, token, cid), old.finish(cid))
-    assert box.run_data()["graceful"] is None and box.run_data()["outcome"]["word"] == "FINISHED"
+    client.end(7, "FINISHED", "free", "command-exit=7")
+    box.calls("A", to_work(box, token, cid), finish(cid))
+    assert box.run_data()["graceful"] is None and box.run_data()["outcome"] == {"word": "FINISHED", "exitCode": 7}
     return box
 
 
 @case
-def work_that_ends_between_the_check_and_the_request():
-    box = Box("between")
+def a_hung_supervisor_gets_one_warning_only():
+    box = Box("hung")
     client, token, cid = bound(box)
-    box.plan(kill={"ended": True})
-    box.at(100)
-    done = client.end(0, "FINISHED", "free", "command-exit=0", "is not running", "So it did not end the run")
-    assert "CANCELLED" not in done.text
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
-    run = box.run_data()
-    assert run["graceful"]["reply"] == "refused" and "is not running" in run["graceful"]["error"]
-    assert run["outcome"] == {"word": "FINISHED", "exitCode": 0}
-    next_run(box)
+    box.touch("hung")
+    time.sleep(0.3)  # its last step may still run
+    box.at(140 - 1)
+    box.passes("A")
+    assert "WARNING" not in read(client.file + ".err")
+    box.at(140)
+    client.says("WARNING the time of this run is over by the wall clock, but its supervisor has not acted")
+    box.passes("A")
+    assert read(client.file + ".err").count("WARNING") == 1 and client.process.poll() is None
+    box.works(cid)
+    os.unlink(box.engine.path("hung"))
+    client.end(88, "CANCELLED", "free", "stop=graceful")
+    box.marks = [f"TERM-{cid}-1"]
+    box.calls("A", to_work(box, token, cid), finish(cid))
+    assert box.run_data()["graceful"]["elapsed"] == 140 * SEC
     return box
 
 
@@ -314,102 +594,34 @@ def waiting_setup_and_a_late_start_are_not_runtime():
     client.says("LOST-REPLY `start`")
     box.at(30000)
     box.passes("A")
-    assert box.run_data()["start"] is None
+    assert box.run_data()["startedAt"] is None
     assert box.engine.land("start") is None
-    run = until("the start is bound", lambda: box.run_data()["start"] and box.run_data())
-    assert run["start"]["mark"] == T0 + 30000 * SEC
+    run = until("the start is bound", lambda: box.run_data()["startedAt"] and box.run_data())
+    box.judged(run["id"])
     box.at(30100, -1)
-    box.passes("A")
-    assert box.sent() == []
+    box.judged(run["id"])
+    assert box.signals() == []
     box.at(30100)
     client.end(88, "CANCELLED", "free")
-    box.stops = [["TERM", run["id"]]]
-    box.calls("A", to_work(box, run["token"], run["id"]), stop("TERM", run["id"]), old.finish(run["id"]))
+    box.marks = [f"TERM-{run['id']}-1"]
+    box.calls("A", old.preflight(box), create(box, run["token"]), facts(run["id"]), old.start(run["id"]), old.look(run["id"]),
+              finish(run["id"]))  # fmt: skip
     return box
 
 
 @case
-def waiting_for_the_slot_is_not_runtime():
-    box = Box("slot-wait")
-    first, token, cid = bound(box, args=("--max-runtime", "600000"))
-    waiter = box.start("B", "run", "--wait", "30")
-    waiter.says("WAITING BUSY")
-    box.at(50000)
-    box.finish(cid)
-    first.end(0, "FINISHED", "free")
-    run = until("the waiter is bound", lambda: box.run_data()["token"] != token and box.run_data()["start"] and box.run_data())
-    assert run["start"]["mark"] == T0 + 50000 * SEC
-    box.passes("B")
-    box.works(run["id"])
-    box.finish(run["id"])
-    waiter.end(0, "FINISHED", "free")
-    box.calls("A", to_work(box, token, cid), old.finish(cid))
-    box.calls("B", to_work(box, run["token"], run["id"]), old.finish(run["id"]))
-    return box
-
-
-@case
-def after_the_follow_time_only_a_later_recheck_acts():
-    box = Box("follow")
-    token, cid = left(box)
-    box.at(99)
-    box.recheck(82, "RUNNING", "held", "It has run 99.0 s", client="B")
-    box.at(500)
-    time.sleep(0.3)  # nobody is there to act
-    assert box.sent() == []
-    box.start("C", "withdraw", "--wait", "0.2", "--token", token).end(82, "RUNNING", "held")
-    assert box.sent() == [], "`withdraw` never stops a run"
-    box.recheck(88, "CANCELLED", "free", "stop=graceful stop-reply=accepted command-exit=143", client="D", wait="20")
-    box.stops = [["TERM", cid]]
-    box.calls("B", old.look(cid))
-    box.calls("C", old.look(cid))
-    box.calls("D", stop("TERM", cid), old.finish(cid))
-    next_run(box)
-    return box
-
-
-@case
-def unbound_start_is_never_stopped():
-    box = Box("unbound")
-    box.hold()
+def work_that_ended_before_the_first_look_is_bound():
+    box = Box("quick")
     box.plan(start={"reply": "gate"})
     client = box.start("A", "run")
-    until("the start", lambda: box.data()["started"])
-    client.kill()  # after the start took effect, before its answer
+    cid = until("the start", lambda: box.data()["started"])[0]
+    box.ended(cid)
+    assert box.run_data()["startedAt"] is None
     box.open("start")
-    cid, = box.own()
-    assert box.slot()["phase"] == "starting" and box.run_data()["start"] is None
-    box.at(FAR)
-    seen = box.recheck(82, "RUNNING", "held", "never bound to the contract", wait="0.6")
-    assert seen.text.count("WARNING") == 1, seen.text
-    box.works(cid)
-    assert box.run_data()["start"] is None, "a later client does not adopt the start"
-    box.finish(cid)
-    box.recheck(0, "FINISHED", "free", "command-exit=0", client="S")
-    box.calls("R", old.look(cid))
-    box.calls("S", old.finish(cid))
-    next_run(box)
-    return box
-
-
-@case
-def stale_start_is_never_stopped():
-    box = Box("stale")
-    token, cid = left(box)
-    box.at(500)
-    write(box.file("boot"), "boot-2\n")
-    box.recheck(82, "RUNNING", "held", "from another boot")
-    write(box.file("boot"), "boot-1\n")
-    write(box.file("run-id"), "run-2\n")
-    box.recheck(82, "RUNNING", "held", "from another boot, another run of this Box")
-    write(box.file("run-id"), "run-1\n")
-    box.at(0, -1)
-    box.recheck(82, "RUNNING", "held", "or the future")
-    box.works(cid)
-    box.calls("R", old.look(cid))
-    box.at(500)  # only that was in the way
-    box.recheck(88, "CANCELLED", "free", client="S", wait="20")
-    box.stops = [["TERM", cid]]
+    client.end(0, "FINISHED", "free", "work output", "command-exit=0")
+    run = box.run_data()
+    assert run["startedAt"].startswith("2026-12-28T10:00:00.") and run["outcome"]["word"] == "FINISHED"
+    box.calls("A", to_work(box, run["token"], cid), finish(cid))
     return box
 
 
@@ -421,9 +633,11 @@ def plain_run_of_08_is_never_stopped():
     client.end(0, "FINISHED", "free")
     box.start("A", "run", "--follow", "0.2", plain=True).end(82, "RUNNING", "held")
     cid = box.slot()["id"]
+    create_call = next(args for args in box.log("A") if args[1] == "create")
+    assert create_call[-3:] == ["img:1", "make", "test"] and "--volume" not in create_call
     box.at(FAR)
     seen = box.recheck(82, "RUNNING", "held")
-    assert "contract" not in seen.text and "deadline" not in seen.text, seen.text
+    assert "contract" not in seen.text and "supervisor" not in seen.text, seen.text
     box.works(cid)
     box.start("S", "status").end(75, "BUSY", "held", "the run that holds the slot has none")
     box.finish(cid)
@@ -433,15 +647,36 @@ def plain_run_of_08_is_never_stopped():
 
 
 @case
-def the_contract_has_no_defaults():
+def the_contract_has_no_defaults_and_the_same_bounds_everywhere():
     box = Box("usage")
     for name in ("--max-runtime", "--grace", "--after-grace"):
         cut = CONTRACT.index(name)
-        box.start("A", "run", contract=CONTRACT[:cut] + CONTRACT[cut + 2 :]).end(2, "USAGE", "unchanged", name)
-    for name, value in (("--max-runtime", "0"), ("--grace", "0.5"), ("--after-grace", "stop")):
-        box.start("A", "run", name, value).end(2, "USAGE", "unchanged", name)
-    box.calls("A")
+        box.start("U", "run", contract=CONTRACT[:cut] + CONTRACT[cut + 2 :]).end(2, "USAGE", "unchanged", name)
+    for name, value in (("--max-runtime", "0"), ("--max-runtime", "604801"), ("--grace", "0"), ("--grace", "0.5"), ("--grace", "3601"),
+                        ("--after-grace", "stop")):  # fmt: skip
+        box.start("U", "run", name, value).end(2, "USAGE", "unchanged", name)
+    box.calls("U")
     assert not os.path.exists(box.slot_path)
+    client, token, cid = bound(box, args=("--max-runtime", "604800", "--grace", "3600"))
+    contract = {"maxRuntime": 604800, "grace": 3600, "afterGrace": "kill"}
+    assert box.run_data()["contract"] == contract == box.supervisor(token)["contract"]
+    data, report = box.file_data(), box.supervisor(token)
+    box.finish(cid)
+    client.end(0, "FINISHED", "free")
+    words = ["--max-runtime", "604800", "--grace", "3600", "--after-grace", "kill", "--", "x"]
+    assert limit.arguments(words)[0] == contract
+    assert enrolled.check(data) and limit.check(report, contract)
+    for field, index in (("maxRuntime", 1), ("grace", 3)):
+        over = {**contract, field: contract[field] + 1}
+        for check, args in ((enrolled.check, ({**data, "run": {**data["run"], "contract": over}},)),
+                            (limit.check, ({**report, "contract": over}, over)),
+                            (limit.arguments, ([*words[:index], str(over[field]), *words[index + 1 :]],))):  # fmt: skip
+            try:
+                check(*args)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {args}")
+    box.checked.append("A")
     return box
 
 
@@ -459,66 +694,230 @@ def no_start_without_a_stored_contract_and_a_verified_target():
     box.calls("A", old.preflight(box))
     assert box.run_data() is None
     box.plan(inspect={"reply": "down"})
-    box.start("B", "run").end(83, "NOT-STARTED", "free", "no verified target", "Cannot connect")
+    box.start("B", "run").end(80, "UNCERTAIN", "held", "no verified target: no answer to `inspect`")
+    assert "rm" not in box.verbs("B"), "what cannot be verified is not removed either"
+    box.plan()
+    box.recheck(0, "NOT-STARTED", "free", client="B2")
     box.plan(create={"reply": "gate"})
     client = box.start("C", "run")
     cid = until("the container", lambda: next(iter(box.own()), None))
-    with box.engine.state() as data:
-        data["containers"][cid]["startedAt"] = "2026-12-28T09:00:00Z"
+    box.alter(cid, startedAt="2026-12-28T09:00:00Z")
     box.open("create")
-    client.end(83, "NOT-STARTED", "free", "no verified target", "started at 2026-12-28T09:00:00Z")
-    assert box.data()["started"] == [] and box.run_data()["outcome"] == {"word": "NOT-STARTED", "exitCode": None}
-    box.checked += ["B", "C"]
+    client.end(80, "UNCERTAIN", "held", "no verified target", "one that has been started", *HELD)
+    assert "rm" not in box.verbs("C")
+    box.person_removes(cid)
+    box.recheck(86, "RESULT-UNKNOWN", "free", client="C2")
+    assert box.data()["started"] == []
+    box.checked += ["B", "B2", "C", "C2"]
     next_run(box)
     return box
 
 
-# --------------------------------------------------------------------- identity
+# ------------------------------------------------------- identity of one start
+
+
+@case
+def second_start_before_the_first_look_is_not_adopted():
+    """A1 of the review: the reply to `start` is late, and the container was started again."""
+    box = Box("a1")
+    box.hold()
+    box.plan(start={"reply": "gate"})
+    client = box.start("A", "run", timeout=20)
+    cid = until("the start", lambda: box.data()["started"])[0]
+    token = box.run_data()["token"]
+    until("the first start works", lambda: box.worked())
+    box.restart(cid)
+    until("the second start leaves its marker", lambda: os.path.exists(os.path.join(box.folder(token), "again")))
+    box.ended(cid)
+    assert box.data()["containers"][cid]["exit"] == 125 and box.worked() == [[cid, 1]], "the second start did no work"
+    box.at(100)
+    box.open("start")
+    done = client.end(80, "UNCERTAIN", "held", "another start", *HELD)
+    assert "work output" not in done.text and "command-exit" not in done.text, done.text
+    box.calls("A", to_work(box, token, cid))
+    stays_held(box, cid, token, "another start")
+    next_run(box)
+    return box
+
+
+@case
+def second_start_without_a_marker_is_not_adopted_either():
+    box = Box("a1-no-marker")
+    box.hold()
+    box.plan(start={"reply": "gate"})
+    client = box.start("A", "run", timeout=20)
+    cid = until("the start", lambda: box.data()["started"])[0]
+    token = box.run_data()["token"]
+    until("the first start works", lambda: box.worked())
+    box.finish(cid)
+    os.chmod(box.folder(token), 0o500)
+    box.restart(cid)
+    until("the second start ends", lambda: box.data()["containers"][cid].get("exit") == 125)
+    assert os.listdir(box.folder(token)) == ["report.json"] and box.worked() == [[cid, 1]]
+    os.chmod(box.folder(token), 0o700)
+    box.open("start")
+    done = client.end(80, "UNCERTAIN", "held", "another start", *HELD)
+    assert "work output" not in done.text, done.text
+    box.calls("A", to_work(box, token, cid))
+    stays_held(box, cid, token, "another start")
+    return box
+
+
+@case
+def second_start_gets_no_signal_of_the_first_contract():
+    """A2 of the review in this design: nothing of start 1 can reach start 2."""
+    box = Box("a2")
+    token, cid = left(box)
+    box.at(50)
+    box.judged(cid)
+    box.restart(cid, plain=True)  # so that there is work which a late signal could hit
+    until("the second start works", lambda: box.worked() == [[cid, 1], [cid, 2]])
+    for seconds in (100, 110, FAR):
+        box.at(seconds)
+        box.recheck(80, "UNCERTAIN", "held", "another start", *HELD, client=f"R{seconds}")
+        box.checked.append(f"R{seconds}")
+    box.works(cid)
+    assert box.signals() == []
+    stays_held(box, cid, token, "another start")
+    return box
+
+
+@case
+def result_of_a_second_start_is_not_taken_over():
+    """A3 of the review, with both clients: the look at the working and at the ended second start."""
+    for name, early in (("a3", True), ("a3-late", False)):
+        box = Box(name)
+        token, cid = left(box)
+        box.restart(cid, plain=True)
+        until("the second start works", lambda box=box: len(box.worked()) == 2)
+        box.at(FAR)
+        if early:
+            box.recheck(80, "UNCERTAIN", "held", "another start", *HELD, client="E", wait="300")
+            box.calls("E", look(cid))
+        box.change(exit=29, output="SECOND-START-ONLY\n")
+        box.finish(cid)
+        assert box.data()["containers"][cid]["exit"] == 29
+        done = box.recheck(80, "UNCERTAIN", "held", "another start", *HELD)
+        assert "SECOND-START-ONLY" not in done.text and "command-exit" not in done.last, done.text
+        box.calls("R", old.look(cid) if early else look(cid))
+        stays_held(box, cid, token, "another start")
+        if early:
+            assert box.close() == set()
+    box.change(exit=0, output="work output\n")
+    os.unlink(box.engine.path("unsupervised"))
+    next_run(box)
+    return box
+
+
+@case
+def start_that_changes_between_the_result_and_the_removal():
+    box = Box("window")
+    token, cid = left(box)
+    box.finish(cid)
+    box.plan(**{"B:logs": {"reply": "gate"}})
+    client = box.start("B", "recheck", "--wait", "20", timeout=20)
+    until("the output is read", lambda: box.verbs("B")[-1:] == ["logs"])
+    time.sleep(0.3)  # the call is on file just before the fake takes the output
+    box.restart(cid, plain=True)
+    until("the second start works", lambda: len(box.worked()) == 2)
+    box.change(exit=29, output="SECOND-START-ONLY\n")
+    box.finish(cid)
+    box.open("logs")
+    done = client.end(80, "UNCERTAIN", "held", "work output", "another start", "the output that was shown and the exit code on record "
+                      "cannot be trusted", *HELD)  # fmt: skip
+    assert "command-exit" not in done.last and "SECOND-START-ONLY" not in done.text, done.text
+    box.calls("B", finish(cid)[:-3])
+    assert box.slot()["exitCode"] == 0 and box.run_data()["startChanged"] is True
+    stays_held(box, cid, token, "cannot be trusted")
+    return box
+
+
+@case
+def unbound_start_is_not_taken_over():
+    box = Box("unbound")
+    box.hold()
+    box.plan(start={"reply": "gate"})
+    client = box.start("A", "run")
+    until("the start", lambda: box.data()["started"])
+    client.kill()  # after the start took effect, before its answer
+    box.open("start")
+    cid, = box.own()
+    token = box.run_data()["token"]
+    assert box.slot()["phase"] == "starting" and box.run_data()["startedAt"] is None
+    seen = box.recheck(82, "RUNNING", "held", "never bound to the contract", wait="0.6")
+    assert seen.text.count("WARNING") == 1, seen.text
+    box.calls("R", look(cid))
+    box.finish(cid)
+    done = box.recheck(80, "UNCERTAIN", "held", "never bound to the contract", *HELD, client="S", wait="300")
+    assert "work output" not in done.text and box.run_data()["startedAt"] is None, done.text
+    box.calls("S", look(cid))
+    box.checked.append("A")
+    stays_held(box, cid, token, "never bound")
+    next_run(box)
+    return box
+
+
+@case
+def unusable_times_bind_and_start_nothing():
+    for index, bad in enumerate(("0001-01-01T00:00:00.000000000Z", "2026-02-31T12:00:00Z")):
+        box = Box(f"started-{index}")
+        box.hold()
+        box.plan(start={"reply": "gate"})
+        client = box.start("A", "run", timeout=20)
+        cid = until("the start", lambda box=box: box.data()["started"])[0]
+        until("it works", box.worked)
+        box.alter(cid, startedAt=bad)
+        box.open("start")
+        done = client.end(80, "UNCERTAIN", "held", "its start could not be verified")
+        assert bad not in done.text and box.run_data()["startedAt"] is None, done.text
+        box.calls("A", to_work(box, box.run_data()["token"], cid))
+        assert box.close() == set()
+
+        box = Box(f"created-{index}")
+        box.plan(create={"reply": "gate"})
+        client = box.start("A", "run")
+        cid = until("the container", lambda box=box: next(iter(box.own()), None))
+        real = box.data()["containers"][cid]["created"]
+        box.alter(cid, created=bad)
+        box.open("create")
+        client.end(80, "UNCERTAIN", "held", "no start was requested")
+        assert box.data()["started"] == [] and "rm" not in box.verbs("A")
+        box.alter(cid, created=real, startedAt="0001-01-01T01:00:00.000+01:00")  # never started, said in another way
+        box.recheck(0, "NOT-STARTED", "free")
+        box.calls("R", look(cid), old.remove(cid), old.look(cid))
+        box.checked.append("A")
+        if index == 0:
+            assert box.close() == set()
+    return box
 
 
 @case
 def changed_target_gets_nothing():
     box = Box("target")
     token, cid = left(box)
-    box.at(FAR)
     box.state(cid, "paused")
-    box.recheck(82, "RUNNING", "held", "is paused, nothing is sent")
+    box.recheck(82, "RUNNING", "held", "is paused")
     box.state(cid, "running")
+    box.calls("R", look(cid))
     box.label(cid, "token", "0" * 32)
-    box.recheck(80, "UNCERTAIN", "held", "not the recorded target")
+    box.recheck(80, "UNCERTAIN", "held", "not the recorded target", client="L")
     box.label(cid, "token", token)
     box.change(id="engine-2")
-    box.recheck(80, "UNCERTAIN", "held", "engine is 'engine-2'")
+    box.recheck(80, "UNCERTAIN", "held", "engine is 'engine-2'", client="L")
     box.change(id="engine-1")
-    box.calls("R", old.look(cid))
-    created = box.data()["containers"][cid]["created"]
-    with box.engine.state() as data:
-        data["containers"][cid]["created"] = "2026-12-28T11:00:00Z"
-    box.recheck(80, "UNCERTAIN", "held", "created at 2026-12-28T11:00:00Z", client="S")
-    box.calls("S", old.look(cid), facts(cid))
+    box.calls("L", old.look(cid))
+    box.finish(cid)
+    box.alter(cid, created="2026-12-28T11:00:00Z")
+    done = box.recheck(80, "UNCERTAIN", "held", "another identity", *HELD, client="S")
+    assert "work output" not in done.text
+    box.calls("S", look(cid))
     other = "ab" * 32  # another container under the same name
     with box.engine.state() as data:
-        data["containers"][cid]["created"] = created
         data["containers"][other] = data["containers"].pop(cid)
     box.neighbours = [other]
-    box.recheck(0, "FINISHED", "free", "is gone", "command-exit=unknown", client="T")
+    box.recheck(86, "RESULT-UNKNOWN", "free", "is gone", "command-exit=unknown", client="T")
     box.calls("T", old.look(cid))
-    box.works(other)
-    return box
-
-
-@case
-def second_start_of_the_same_container_is_another_run():
-    box = Box("restarted")
-    token, cid = left(box)
-    box.restart(cid)
-    box.at(FAR)
-    seen = box.recheck(82, "RUNNING", "held", "That is another run", wait="0.6")
-    assert seen.text.count("WARNING") == 1, seen.text
-    box.calls("R", old.look(cid), facts(cid))
-    box.works(cid)
-    box.finish(cid)
-    box.recheck(0, "FINISHED", "free", client="S")
+    assert other in box.own()
     return box
 
 
@@ -537,269 +936,248 @@ def launcher_pid_of_an_unrelated_process():
     finally:
         stranger.kill()
         stranger.wait()
-    box.stops = [["TERM", cid]]
-    box.calls("R", stop("TERM", cid), old.finish(cid))
+    box.marks = [f"TERM-{cid}-1"]
+    box.calls("R", finish(cid))
     box.checked.append("A")
     return box
 
 
+# ------------------------------------------------- reports and files that lie
+
+
 @case
-def two_controllers_send_each_stage_once():
-    box = Box("two")
-    launcher, token, cid = bound(box)
+def a_forged_report_grants_no_stop():
+    box = Box("forged")
+    token, cid = left(box)
     box.ignore(cid)
-    clients = {"A": launcher, "B": box.start("B", "recheck", "--wait", "60")}
-    box.passes("B")
-    for stage, name, seconds in (("graceful", "TERM", 100), ("forced", "KILL", 110)):
-        box.shut("inspect", "kill")
-        box.plan(inspect={"reply": "gate"}, kill={"effect": "pending", "reply": "gate"})
-        before = {who: box.count(who, facts(cid)[0]) for who in clients}
-        box.at(seconds)
-        until("both verify", lambda: all(box.count(who, facts(cid)[0]) > before[who] for who in clients))
-        box.open("inspect")
-        box.stops.append([name, cid])
-        until("one request", lambda: box.sent() == box.stops)
-        loser = "A" if box.sent("B")[-1:] == [[name, cid]] and [name, cid] not in box.sent("A") else "B"
-        box.passes(loser)
-        assert box.sent() == box.stops and box.run_data()[stage]["reply"] is None
-        box.open("kill")
-        until("the reply", lambda: box.run_data()[stage]["reply"] == "accepted")
-        assert box.engine.land("kill") is None
-    ends = {client.wait(): client for client in clients.values()}
-    assert 88 in ends and set(ends) <= {80, 88}, [client.text for client in clients.values()]
-    assert any("outcome=CANCELLED slot=free" in client.last for client in clients.values())
-    box.checked += ["A", "B"]
+    path = os.path.join(box.folder(token), "report.json")
+    box.at(50)
+    box.judged(cid)
+    true = box.supervisor(token)
+    # Valid in itself, and it claims both stages long ago. The clock says 50 s.
+    stage = {"elapsed": 100 * SEC, "at": WALL - 1000}
+    write(path, json.dumps({**true, "graceful": stage, "forced": {**stage, "elapsed": 110 * SEC}}))
+    box.recheck(82, "RUNNING", "held", "It still works, a person decides", wait="300", client="F")
+    write(path, json.dumps({**true, "graceful": stage}))
+    box.at(100, -1)
+    box.judged(cid)
+    assert box.signals() == []
+    box.at(100)
+    until("TERM", box.signals)
+    box.marks = [f"TERM-{cid}-1"]
+    true = box.supervisor(token)
+    # The tampering of the review: at the same time the TERM looks 12 s older.
+    write(path, json.dumps({**true, "graceful": {**true["graceful"], "elapsed": 88 * SEC}}))
+    files = (read(box.slot_path), read(box.contract_path))
+    box.recheck(84, "STATE", "held", "graceful.elapsed", "nothing is read, removed or released", client="F")
+    box.at(110, -1)
+    box.judged(cid)
+    assert box.signals() == box.marks, "12 s in a file are not a grace"
+    good, contract = {**true, "forced": {"elapsed": 110 * SEC, "at": WALL}}, true["contract"]
+    assert limit.check(good, contract)
+    bad = [{**good, "forced": {**good["forced"], "elapsed": 110 * SEC - 1}}, {**good, "graceful": None}, {**good, "version": True},
+           {**good, "graceful": {**good["graceful"], "elapsed": 100 * SEC - 1}}, {**good, "fault": "x"}, {**good, "end": 256},
+           {**good, "contract": {**contract, "grace": 9}}, {**good, "MARK": 1}, {**good, "contract": {**contract, "afterGrace": "leave"}},
+           {key: value for key, value in good.items() if key != "end"}, [], None]  # fmt: skip
+    for data in bad:
+        try:
+            limit.check(data, contract)
+        except ValueError as exc:
+            assert "MARK" not in str(exc)
+            continue
+        raise AssertionError(f"accepted {data}")
+    box.touch("hung")  # the files below must stay as they are
+    time.sleep(0.3)
+    write(box.engine.path(f"finish-{cid}"), "")
+    for text in (json.dumps(bad[0]), json.dumps(bad[6]), '{"MARK', " " * 5000, None):
+        if text is None:
+            os.unlink(path)
+            os.mkfifo(path)
+        else:
+            write(path, text)
+        done = box.recheck(84, "STATE", "held", "is not usable", client="F")
+        assert "MARK" not in done.text, done.text
+    assert files == (read(box.slot_path), read(box.contract_path)) and set(box.verbs("F")) == {"ls", "info", "inspect"}
+    os.unlink(path)
+    os.unlink(box.engine.path("hung"))
+    box.ended(cid)  # its supervisor writes what it knows itself
+    box.recheck(88, "CANCELLED", "free", "stop=graceful command-exit=0", client="G")
+    box.calls("G", finish(cid))
+    box.checked.append("F")
+    return box
+
+
+@case
+def unusable_report_of_a_container_that_is_gone():
+    box = Box("no-report")
+    token, cid = left(box)
+    box.finish(cid)
+    write(os.path.join(box.folder(token), "report.json"), "{")
+    box.recheck(84, "STATE", "held", "is not usable")
+    box.calls("R", look(cid))
+    box.person_removes(cid)
+    box.recheck(86, "RESULT-UNKNOWN", "free", "the result is not known", client="S")
+    box.calls("S", old.look(cid))
     next_run(box)
     return box
 
 
-# ----------------------------------------------------------------------- stages
+@case
+def lost_removal_reply_keeps_the_proven_result():
+    box = Box("rm-lost")
+    token, cid = left(box)
+    box.at(100)
+    box.ended(cid)
+    box.marks = [f"TERM-{cid}-1"]
+    box.plan(rm={"effect": "pending", "reply": "eof"})
+    box.recheck(80, "UNCERTAIN", "held", "is in progress", "command-exit=143")
+    box.calls("R", finish(cid))
+    assert box.engine.land("rm") is None
+    box.recheck(88, "CANCELLED", "free", "stop=graceful command-exit=143", client="S")
+    box.calls("S", old.look(cid))
+    next_run(box)
+    return box
 
 
 @case
-def ignored_term_is_left_to_a_person():
-    box = Box("leave")
-    client, token, cid = bound(box, args=LEAVE)
-    box.ignore(cid)
+def container_that_vanished_has_an_unknown_result():
+    """No client verified its start at the end, so not even a requested stop makes it CANCELLED."""
+    box = Box("vanished")
+    token, cid = left(box)
     box.at(100)
-    until("the reply", lambda: (box.run_data()["graceful"] or {}).get("reply") == "accepted")
-    box.at(110, -1)
-    box.passes("A")
-    assert client.process.poll() is None
-    box.at(110)
-    client.end(82, "RUNNING", "held", "stop=graceful stop-reply=accepted", "ignored the graceful stop", "a person decides")
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.look(cid), facts(cid))
+    box.ended(cid)
+    box.marks = [f"TERM-{cid}-1"]
+    box.person_removes(cid)
+    box.recheck(86, "RESULT-UNKNOWN", "free", "requested a graceful stop", "command-exit=unknown")
+    box.calls("R", old.look(cid))
+    assert box.run_data()["graceful"]["elapsed"] == 100 * SEC
+    next_run(box)
+    return box
+
+
+@case
+def clock_fault_is_one_warning_and_no_stop():
+    box = Box("fault")
+    client, token, cid = bound(box)
+    write(box.clock, f"x {WALL}\n")
+    client.says("WARNING the supervisor of this run cannot read its clock")
     box.at(FAR)
-    box.recheck(82, "RUNNING", "held", "a person decides", wait="300", client="B")
-    box.calls("B", old.look(cid), facts(cid))
+    box.judged(cid)
+    box.passes("A")
     box.works(cid)
+    assert box.supervisor(token)["fault"] == "clock" and box.signals() == []
     box.finish(cid)
-    box.recheck(88, "CANCELLED", "free", "command-exit=0", "cannot be told from here", client="C")
-    box.calls("C", old.finish(cid))
+    done = client.end(0, "FINISHED", "free", "command-exit=0")
+    assert done.text.count("WARNING") == 1, done.text
+    box.calls("A", to_work(box, token, cid), finish(cid))
+    return box
+
+
+@case
+def a_start_that_cannot_write_its_report_does_no_work():
+    box = Box("no-record")
+    box.plan(create={"reply": "gate"})
+    client = box.start("A", "run")
+    until("the container", box.own)
+    os.chmod(box.folder(box.run_data()["token"]), 0o500)
+    box.open("create")
+    client.end(125, "FINISHED", "free", "With the exit code 125 the command did not run", "command-exit=125")
+    assert box.worked() == [] and len(box.data()["started"]) == 1
+    box.checked.append("A")
     next_run(box)
     return box
 
 
 @case
-def ignored_term_is_escalated_once_after_the_grace():
-    box = Box("escalate")
-    client, token, cid = bound(box)
-    box.ignore(cid)
-    box.at(100)
-    until("the reply", lambda: (box.run_data()["graceful"] or {}).get("reply") == "accepted")
-    box.at(110, -1)
-    box.passes("A")
-    assert box.sent() == [["TERM", cid]] and box.run_data()["forced"] is None
-    box.works(cid)
-    box.at(110)
-    client.end(88, "CANCELLED", "free", "stop=forced stop-reply=accepted command-exit=137")
-    box.stops = [["TERM", cid], ["KILL", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), stop("KILL", cid), old.finish(cid))
-    assert box.run_data()["forced"]["sinceGraceMark"] == 10 * SEC
-    next_run(box)
+def text_of_the_engine_stays_out_of_09():
+    box = Box("engine-text")
+    marks = ("MARK-fixture", "/sample/unused", "MARK-run-arg")
+    refusal = {"reply": "refuse", "text": " ".join(marks)}
+
+    def clean(*texts):
+        for root, _, files in os.walk(os.path.dirname(box.slot_path)):
+            texts += tuple(read(os.path.join(root, name)) for name in files)
+        assert not [mark for mark in marks for text in texts if mark in text], texts
+
+    box.plan(inspect=refusal)
+    first = box.start("B", "run").end(80, "UNCERTAIN", "held", "the engine refused `inspect`")
+    clean(first.text)
+    box.plan()
+    box.recheck(0, "NOT-STARTED", "free", client="C")
+    token, cid = left(box)
+    for state in ("working", "ended"):
+        box.plan(inspect=refusal)
+        seen = box.recheck(80, "UNCERTAIN", "held", "the engine refused `inspect`")
+        clean(seen.text, box.start("S", "status").end(75, "BUSY", "held", token).text)
+        if state == "working":
+            box.change(output="MARK-output of the run\n")
+            box.finish(cid)
+    box.calls("R", look(cid))
+    box.plan()
+    done = box.recheck(0, "FINISHED", "free", "MARK-output of the run", client="D")  # replayed on purpose
+    box.calls("D", finish(cid))
+    clean(done.text, box.start("S", "status").end(0, "FREE", "free", "FINISHED, exit code 0").text)
+    box.checked += ["B", "C"]
     return box
 
 
 @case
-def start_that_changes_before_the_kill():
-    box = Box("late-change")
-    client, token, cid = bound(box)
-    box.ignore(cid)
-    box.at(100)
-    until("the reply", lambda: (box.run_data()["graceful"] or {}).get("reply") == "accepted")
-    box.plan(**{"A:info": {"reply": "gate"}})
-    calls = [0, 0.0]
-
-    def blocked():
-        if len(box.log("A")) != calls[0]:
-            calls[:] = [len(box.log("A")), time.monotonic()]
-        return box.log("A")[-1] == INFO and time.monotonic() - calls[1] > 0.4
-
-    until("the last look before the forced stop is on its way", blocked)
-    box.at(110)
-    with box.engine.state() as data:  # after the listing, before the verification of the start
-        data["containers"][cid]["startedAt"] = "2026-12-28T12:00:00Z"
-    box.open("info")
-    client.says("started again at 2026-12-28T12:00:00Z")
-    box.passes("A")
-    box.stops = [["TERM", cid]]
-    assert box.sent() == box.stops and box.run_data()["forced"] is None
-    box.works(cid)
-    box.finish(cid)
-    client.end(88, "CANCELLED", "free", "stop=graceful")
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.look(cid), facts(cid), old.finish(cid))
+def a_late_client_repeats_the_outcome_on_file():
+    for name, code, word in (("late-cancelled", 143, "CANCELLED"), ("late-finished", 7, "FINISHED")):
+        box = Box(name)
+        launcher, token, cid = bound(box)
+        box.plan(**{"X:info": {"reply": "gate"}, "Z:inspect": {"reply": "gate"}})
+        late = [box.start("X", "recheck", "--wait", "60", timeout=30), box.start("Z", "recheck", "--wait", "0", timeout=30)]
+        until("the listing is done and the look is held", lambda box=box: box.log("X") == old.look(cid))
+        until("the verification is held", lambda box=box: box.log("Z") == look(cid))
+        if word == "CANCELLED":
+            box.at(100)
+            box.marks = [f"TERM-{cid}-1"]
+            launcher.end(88, word, "free", f"command-exit={code}")
+        else:
+            box.change(exit=code)
+            box.finish(cid)
+            launcher.end(code, word, "free", f"command-exit={code}")
+        files = (read(box.slot_path), read(box.contract_path))
+        assert box.run_data()["outcome"] == {"word": word, "exitCode": code}
+        box.open("info")
+        box.open("inspect")
+        for client in late:
+            client.end(88 if word == "CANCELLED" else 0, word, "unchanged", token, f"command-exit={code}")
+        assert ("stop=graceful" in late[0].last) == (word == "CANCELLED") and late[0].last == late[1].last
+        box.start("S", "status").end(0, "FREE", "free", f"run {token}: {word}, exit code {code}")
+        assert files == (read(box.slot_path), read(box.contract_path))
+        assert not {"rm", "logs"} & {*box.verbs("X"), *box.verbs("Z")}
+        box.checked += ["A", "X", "Z"]
+        if word == "CANCELLED":
+            assert box.close() == set()
     return box
 
 
 @case
-def old_look_at_a_run_that_moved_to_the_last_decision():
+def a_late_client_leaves_a_newer_run_alone():
     box = Box("moved")
     launcher, token, cid = bound(box)
     box.plan(**{"W:info": {"reply": "gate"}})
     watcher = box.start("W", "recheck", "--wait", "60", timeout=30)
     until("the listing is done and its look is held", lambda: box.log("W") == old.look(cid))
-    box.works(cid)  # so the listing said `running`
     box.at(100)
-    launcher.end(88, "CANCELLED", "free", "stop=graceful stop-reply=accepted command-exit=143")
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
+    launcher.end(88, "CANCELLED", "free", "command-exit=143")
+    box.marks = [f"TERM-{cid}-1"]
     newer = box.start("B", "run")
-    run = until("the start of the newer run is bound", lambda: box.run_data()["token"] != token and box.run_data()["start"]
+    run = until("the newer run is bound", lambda: box.run_data()["token"] != token and box.run_data()["startedAt"]
                 and box.run_data())  # fmt: skip
     data = box.file_data()
-    assert data["lastDecision"]["token"] == token and "start" not in data["lastDecision"], data
-    assert box.slot()["token"] == run["token"] and watcher.process.poll() is None and box.log("W") == old.look(cid)
+    assert data["lastStop"]["token"] == token and data["lastStop"]["outcome"]["word"] == "CANCELLED", data
     box.open("info")
-    watcher.end(80, "UNCERTAIN", "unknown", f"token={token} stop=graceful stop-reply=accepted",
-                "the record no longer carries this run")  # fmt: skip
-    assert "Traceback" not in watcher.text, watcher.text
-    assert box.sent("W") == [] and box.sent() == [["TERM", cid]]
+    watcher.end(88, "CANCELLED", "unchanged", f"token={token}", "stop=graceful command-exit=143")
     box.calls("W", old.look(cid))
     box.passes("B")
     box.works(run["id"])
     assert box.file_data() == data, "the watcher changed nothing on file"
     box.finish(run["id"])
     newer.end(0, "FINISHED", "free", "work output", "command-exit=0")
-    box.calls("B", to_work(box, run["token"], run["id"]), old.finish(run["id"]))
-    return box
-
-
-def lost_term(name, step, late):
-    """The answer to TERM is lost although the contract allows the KILL."""
-    box = Box(name)
-    token, cid = left(box)
-    box.stops = [["TERM", cid]]
-    box.at(100)
-    box.plan(kill=step)
-    box.recheck(80, "UNCERTAIN", "held", "stop=graceful stop-reply=unanswered", "control is lost",
-                "enrolled.py recheck --wait", client="B", wait="0", timeout=1.5)  # fmt: skip
-    box.calls("B", stop("TERM", cid))
-    box.works(cid)
-    if not late:  # nothing of the engine answers for a while
-        box.plan(ls={"reply": "down"})
-        box.recheck(80, "UNCERTAIN", "held", "Cannot connect", "stop-reply=unanswered", client="E")
-    box.plan()
-    box.at(FAR)
-    box.recheck(80, "UNCERTAIN", "held", "Nothing is sent again", client="C")
-    box.calls("C", old.look(cid))
-    if late:
-        assert box.engine.land("kill") is None
-        box.ended(cid)
-    else:
-        box.finish(cid)
-    code = 143 if late else 0
-    box.recheck(88, "CANCELLED", "free", f"stop-reply=unanswered command-exit={code}", client="D")
-    box.calls("D", old.finish(cid))
-    box.checked.append("E")
-    next_run(box)
-    return box
-
-
-@case
-def lost_term_reply_without_an_answer():
-    return lost_term("term-silent", {"effect": "pending", "reply": "silent"}, True)
-
-
-@case
-def lost_term_reply_with_a_cut_connection():
-    return lost_term("term-eof", {"effect": "pending", "reply": "eof"}, True)
-
-
-@case
-def lost_term_reply_with_the_engine_down():
-    return lost_term("term-down", {"reply": "down"}, False)
-
-
-@case
-def lost_kill_reply_is_never_repeated():
-    box = Box("kill-lost")
-    token, cid = left(box)
-    box.ignore(cid)
-    box.at(100)
-    box.recheck(82, "RUNNING", "held", "stop=graceful stop-reply=accepted", client="B", wait="0")
-    box.at(200)
-    box.plan(kill={"effect": "pending", "reply": "eof"})
-    box.recheck(80, "UNCERTAIN", "held", "stop=forced stop-reply=unanswered", client="C", wait="0")
-    box.stops = [["TERM", cid], ["KILL", cid]]
-    box.plan()
-    box.at(FAR)
-    box.recheck(80, "UNCERTAIN", "held", "Nothing is sent again", client="D")
-    box.calls("B", stop("TERM", cid))
-    box.calls("C", stop("KILL", cid))
-    box.calls("D", old.look(cid))
-    box.works(cid)
-    assert box.engine.land("kill") is None
-    box.ended(cid)
-    box.recheck(88, "CANCELLED", "free", "stop=forced stop-reply=unanswered command-exit=137", client="E")
-    box.calls("E", old.finish(cid))
-    next_run(box)
-    return box
-
-
-@case
-def refused_term_is_not_asked_again():
-    box = Box("refused")
-    client, token, cid = bound(box)
-    box.plan(kill={"reply": "refuse", "text": "the runtime says \"no\" \u00e9 " + "x" * 500})
-    box.at(100)
-    client.end(82, "RUNNING", "held", "stop=graceful stop-reply=refused", "It is not asked again", "a person decides")
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.look(cid))
-    error = box.run_data()["graceful"]["error"]
-    assert len(error) == 200 and error.startswith("Error response from daemon: the runtime says ?no? ?"), error
-    box.plan()
-    box.at(FAR)
-    box.recheck(82, "RUNNING", "held", "a person decides", wait="300", client="B")
-    box.calls("B", old.look(cid))
-    box.works(cid)
-    box.finish(cid)
-    box.recheck(0, "FINISHED", "free", "So it did not end the run", client="C")
-    box.calls("C", old.finish(cid))
-    assert box.run_data()["outcome"] == {"word": "FINISHED", "exitCode": 0}
-    return box
-
-
-@case
-def launcher_killed_between_the_record_and_the_request():
-    box = Box("intent")
-    client, token, cid = bound(box)
-    box.plan(kill={"hold": True})
-    box.at(100)
-    until("the intent is on file and the request is not sent", lambda: os.path.exists(box.engine.path("held")))
-    client.kill()
-    os.kill(int(read(box.engine.path("held"))), signal.SIGKILL)  # the fake client itself, before it called the engine
-    box.plan()
-    assert box.run_data()["graceful"]["reply"] is None and box.sent() == []
-    box.at(FAR)
-    box.recheck(80, "UNCERTAIN", "held", "stop-reply=unanswered", client="B")
-    box.calls("B", old.look(cid))
-    box.works(cid)
-    box.finish(cid)
-    box.recheck(88, "CANCELLED", "free", "command-exit=0", "cannot be told", client="C")
-    box.calls("C", old.finish(cid))
-    box.checked.append("A")
-    next_run(box)
+    box.checked += ["A", "B"]
     return box
 
 
@@ -825,7 +1203,7 @@ def pressure_warns_once_and_refuses_new_work():
     box.finish(cid)
     done = client.end(0, "FINISHED", "free")
     assert done.text.count("WARNING") == 1 and done.text.count("CALM") == 1, done.text
-    box.calls("A", to_work(box, token, cid), old.finish(cid))
+    box.calls("A", to_work(box, token, cid), finish(cid))
     box.memory("cgroup", 10 * G, 10 * G, 0)
     box.start("B", "run").end(76, "NO-CAPACITY", "unchanged")
     box.calls("B")
@@ -852,54 +1230,30 @@ def unusable_reading_warns_and_stops_nothing():
     box.finish(cid)
     done = client.end(0, "FINISHED", "free")
     assert done.text.count("WARNING") == 3 and "in use" not in done.text, done.text
-    box.calls("A", to_work(box, token, cid), old.finish(cid))
+    box.calls("A", to_work(box, token, cid), finish(cid))
     return box
 
 
 @case
-def interrupted_clients_stop_nothing():
-    box = Box("interrupt")
-    launcher, token, cid = bound(box)
-    clients = {name: box.start(name, "recheck", "--wait", "60") for name in ("INT", "HUP", "group")}
-    clients["TERM"] = launcher
-    for name in clients:
-        until(f"{name} looks", lambda name=name: box.count("A" if name == "TERM" else name, INFO) >= 2)
-    os.killpg(clients["group"].process.pid, signal.SIGTERM)  # as T3 does with a tool call
-    for name in ("INT", "TERM", "HUP"):
-        clients[name].process.send_signal(getattr(signal, f"SIG{name}"))
-    for name, code in (("INT", 130), ("TERM", 143), ("HUP", 129), ("group", 143)):
-        clients[name].end(code, "INTERRUPTED", "held", token)
-    box.works(cid)
-    assert box.slot()["phase"] == "running" and box.run_data()["graceful"] is None
-    box.recheck(82, "RUNNING", "held", "It has run 0.0 s")
-    for name in ("INT", "HUP", "group", "R"):
-        assert box.sent(name) == []
-        box.checked.append(name)
-    box.checked.append("A")
-    box.finish(cid)
-    box.recheck(0, "FINISHED", "free", client="Z")
-    box.calls("Z", old.finish(cid))
-    return box
-
-
-@case
-def silent_engine_stops_nothing():
+def silent_engine_changes_nothing():
     box = Box("engine")
     token, cid = left(box)
     box.plan(ls={"reply": "down"})
     box.recheck(80, "UNCERTAIN", "held", "Cannot connect")
-    box.at(FAR)
-    box.recheck(80, "UNCERTAIN", "held", "Cannot connect")
     box.calls("R", old.look(cid)[:1])
-    box.plan(inspect={"reply": "down"})
-    box.recheck(80, "UNCERTAIN", "held", "could not be verified, so no stop was sent", client="S")
-    box.calls("S", old.look(cid), facts(cid))
-    box.plan()
+    box.plan(inspect={"reply": "silent"})
+    box.recheck(80, "UNCERTAIN", "held", "could not be verified: no answer to `inspect`", client="S", wait="0", timeout=1.5)
+    box.calls("S", look(cid))
     box.works(cid)
-    assert box.run_data()["graceful"] is None
-    box.recheck(88, "CANCELLED", "free", client="T", wait="20")  # nothing was sent before, so this is the first
-    box.stops = [["TERM", cid]]
-    box.calls("T", stop("TERM", cid), old.finish(cid))
+    box.at(100)  # the supervisor needs no engine
+    box.ended(cid)
+    box.recheck(80, "UNCERTAIN", "held", client="S2", wait="0", timeout=1.5)
+    box.calls("S2", look(cid))
+    box.plan()
+    box.recheck(88, "CANCELLED", "free", client="T")
+    box.marks = [f"TERM-{cid}-1"]
+    box.calls("T", finish(cid))
+    next_run(box)
     return box
 
 
@@ -916,27 +1270,28 @@ def bystanders_survive_a_valid_cancellation():
           json.dumps({"state": "running", "pid": job.pid}))  # fmt: skip
     box.jobs = other.jobs = box.jobs_snapshot()
     try:
-        neighbour, other_token, other_id = bound(other, "B")
+        neighbour, other_token, other_id = bound(other, "B", args=("--max-runtime", "600000"))
         client, token, cid = bound(box)
         box.neighbours = [shared]
         before = box.data()["containers"]
         box.memory("cgroup", 10 * G, 10 * G, 0)
         client.says("WARNING the reserve of this Project is in use")
         box.passes("A")
-        assert box.sent() == [], "the reserve is no trigger"
+        assert box.signals() == [], "the reserve is no trigger"
         box.at(100)
         client.end(88, "CANCELLED", "free")
-        box.stops = other.stops = [["TERM", cid]]
+        box.marks = other.marks = [f"TERM-{cid}-1"]
         after = box.data()["containers"]
         assert {key: after[key] for key in (shared, SERVICE, other_id)} == {
             key: before[key] for key in (shared, SERVICE, other_id)}  # fmt: skip
+        other.judged(other_id)
         other.works(other_id)
         assert eater.poll() is None and job.poll() is None
-        assert other.slot()["phase"] == "running" and other.run_data()["graceful"] is None
+        assert other.slot()["phase"] == "running" and other.supervisor(other_token)["graceful"] is None
         other.finish(other_id)
         neighbour.end(0, "FINISHED", "free")
-        box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
-        box.calls("B", to_work(other, other_token, other_id), old.finish(other_id))
+        box.calls("A", to_work(box, token, cid), finish(cid))
+        box.checked.append("B")
     finally:
         for process in (eater, job):
             process.kill()
@@ -945,11 +1300,11 @@ def bystanders_survive_a_valid_cancellation():
     return box
 
 
-# ------------------------------------------------------------------- diagnostic
+# ------------------------------------------------------------------- the files
 
 
 @case
-def the_file_is_closed_bounded_and_without_content():
+def the_files_are_closed_bounded_and_without_content():
     box = Box("diagnostic")
     os.mkdir(box.file("MARK-bind"))
     box.change(output="MARK-output\n", errors="MARK-errors\n")
@@ -958,152 +1313,76 @@ def the_file_is_closed_bounded_and_without_content():
                                           "--workdir", "/MARK-workdir"), command=("MARK-command", "MARK-argument"), env=secret)  # fmt: skip
     box.ignore(cid)
     box.at(100)
-    until("the reply", lambda: (box.run_data()["graceful"] or {}).get("reply") == "accepted")
+    until("TERM", box.signals)
+    report = read(os.path.join(box.folder(token), "report.json"))
+    assert os.listdir(box.folder(token)) == ["report.json"] and os.stat(box.folder(token)).st_mode & 0o777 == 0o700
+    assert set(json.loads(report)) == {"version", "contract", "began", "graceful", "forced", "fault", "end"}
     box.at(110)
     client.end(88, "CANCELLED", "free", "MARK-output", "MARK-errors")
-    box.stops = [["TERM", cid], ["KILL", cid]]
+    box.marks = [f"TERM-{cid}-1", f"KILL-{cid}-1"]
     text = read(box.contract_path)
-    assert "mark-" not in text.lower() and "mark_" not in text.lower() and box.base not in text, text
+    for content in (text, report):
+        assert "mark-" not in content.lower() and "mark_" not in content.lower() and box.base not in content, content
     assert os.stat(box.contract_path).st_mode & 0o777 == 0o600
     data = json.loads(text)
-    stops = {"reason", "at", "clock", "boot", "runtime", "reply", "error"}
-    assert set(data) == {"version", "run", "lastDecision"} and data["lastDecision"] is None
-    assert set(data["run"]) == {"token", "project", "generation", "engine", "id", "created", "contract", "start",
+    assert set(data) == {"version", "run", "lastStop"} and data["lastStop"] is None
+    assert set(data["run"]) == {"token", "project", "generation", "engine", "id", "created", "contract", "startedAt", "startChanged",
                                 "graceful", "forced", "outcome"}  # fmt: skip
-    assert set(data["run"]["graceful"]) == stops | {"graceMark"} and set(data["run"]["forced"]) == stops | {"sinceGraceMark"}
     box.checked.append("A")
-    box.start("S", "status").end(0, "FREE", "free", "an earlier run", "at most 100 s, then TERM", "One forced stop",
-                                 "Outcome: CANCELLED, exit code 137")  # fmt: skip
+    box.start("S", "status").end(0, "FREE", "free", "an earlier run", "at most 100 s, then TERM", "requested a forced stop",
+                                 "CANCELLED, exit code 137")  # fmt: skip
     box.change(output="work output\n", errors="")
-    for name in ("next-1", "next-2"):  # only the last decision survives, however many runs follow
+    for name in ("next-1", "next-2"):  # only the last stop survives, however many runs follow
         next_run(box, name)
         data = box.file_data()
-        assert data["lastDecision"]["token"] == token and data["run"]["graceful"] is None
-        assert set(data["lastDecision"]) == {"token", "contract", "graceful", "forced", "outcome"}
+        assert data["lastStop"]["token"] == token and data["run"]["graceful"] is None
+        assert set(data["lastStop"]) == {"token", "contract", "graceful", "forced", "outcome"}
         assert len(read(box.contract_path)) < 4096
-    seen = box.start("S", "status").end(0, "FREE", "free", "LAST-DECISION run " + token)
+    box.start("S", "status").end(0, "FREE", "free", f"LAST-STOP run {token}: CANCELLED, exit code 137")
     box.calls("S")
-    assert "STOP" not in seen.text.replace("STATUS", ""), seen.text
+    assert sorted(os.listdir(os.path.dirname(box.contract_path))) == ["enrolled.json", "lock", "slot.json"]
     return box
 
 
 @case
 def shapes_of_the_contract_file():
-    top, boot = (1 << 63) - 1, "b" * 64
+    top, word = 1 << 63, "b" * 64
     stamp = "2026-12-28T10:00:00.123456789+01:00"
-    contract = {"maxRuntime": 604800, "grace": 604800, "afterGrace": "kill"}
-    start = top - 2 * 604800 * SEC
-    mark = start + 604800 * SEC
-    stage = {"reason": "deadline", "at": 1 << 40, "clock": mark, "boot": boot, "runtime": mark - start, "reply": "accepted",
-             "error": None}  # fmt: skip
-    graceful = {**stage, "graceMark": mark}
-    forced = {**stage, "clock": top, "runtime": top - start, "sinceGraceMark": top - mark, "reply": "refused", "error": "x" * 200}
-    outcome = {"word": "RESULT-UNKNOWN", "exitCode": 255}
-    last = {"token": "a" * 32, "contract": contract, "graceful": graceful, "forced": forced, "outcome": outcome}
-    run = {**last, "project": boot, "generation": boot, "engine": boot, "id": "c" * 64, "created": stamp,
-           "start": {"startedAt": stamp, "mark": start, "boot": boot}}  # fmt: skip
-    largest = {"version": 1, "run": run, "lastDecision": last}
+    contract = {"maxRuntime": 604800, "grace": 3600, "afterGrace": "kill"}
+    graceful, forced = {"elapsed": top - 3600 * SEC, "at": 1 << 40}, {"elapsed": top, "at": 1 << 40}
+    unknown = {"word": "RESULT-UNKNOWN", "exitCode": None}
+    last = {"token": "a" * 32, "contract": contract, "graceful": graceful, "forced": forced,
+            "outcome": {"word": "CANCELLED", "exitCode": 255}}  # fmt: skip
+    run = {**last, "project": word, "generation": word, "engine": word, "id": "c" * 64, "created": stamp, "startedAt": stamp,
+           "startChanged": False}  # fmt: skip
+    largest = {"version": 2, "run": run, "lastStop": last}
     assert enrolled.check(copy.deepcopy(largest)) == largest
-    assert len(json.dumps(largest, indent=1)) < enrolled.FILE_LIMIT == 4096, len(json.dumps(largest, indent=1))
-    bare = {**run, "engine": None, "id": None, "created": None, "start": None, "graceful": None, "forced": None, "outcome": None}
-    small = {"version": 1, "run": bare, "lastDecision": None}
+    assert len(json.dumps(largest, indent=1)) < limit.FILE_LIMIT == 4096
+    bare = {**run, **dict.fromkeys(("engine", "id", "created", "startedAt", "graceful", "forced", "outcome"))}
+    small = {"version": 2, "run": bare, "lastStop": None}
     assert enrolled.check(small) == small
 
     def with_run(**fields):
         return {**largest, "run": {**run, **fields}}
 
-    leave = {**contract, "afterGrace": "leave"}
-    bad = [None, [], "x", {}, {**largest, "version": True}, {**largest, "more": 1}, {**largest, "run": []}]
+    assert enrolled.check(with_run(startChanged=True, outcome=unknown))
+    bad = [None, [], "x", {}, {**largest, "version": True}, {**largest, "version": 1}, {**largest, "more": 1}, {**largest, "run": []}]
     bad += [{**largest, "run": {key: value for key, value in run.items() if key != name}} for name in run]
     bad += [with_run(**fields) for fields in (
-        {"command": "make"}, {"token": "A" * 32}, {"id": "c" * 12}, {"id": None}, {"engine": None}, {"created": enrolled.NEVER},
-        {"start": None}, {"start": {**run["start"], "mark": -1}}, {"start": {**run["start"], "mark": 1.5}},
-        {"start": {**run["start"], "mark": start - 1}}, {"start": {**run["start"], "boot": "other"}},
-        {"start": {**run["start"], "startedAt": enrolled.NEVER}}, {"contract": leave}, {"contract": {**contract, "grace": 0}},
-        {"contract": {**contract, "maxRuntime": True}}, {"graceful": None}, {"graceful": {**graceful, "reason": "pressure"}},
-        {"graceful": {**graceful, "graceMark": None}}, {"graceful": {**graceful, "reply": None}},
-        {"graceful": {**graceful, "reply": "refused", "graceMark": None, "error": "no"}},
-        {"graceful": {**graceful, "error": "x"}}, {"graceful": {**graceful, "runtime": mark - start - 1}},
-        {"forced": {**forced, "error": None}}, {"forced": {**forced, "error": "x" * 201}},
-        {"forced": {**forced, "error": "say \"x\""}}, {"forced": {**forced, "sinceGraceMark": 1}},
-        {"forced": {**forced, "reply": "maybe"}}, {"outcome": {"word": "STOPPED", "exitCode": 1}},
-        {"outcome": {"word": "FINISHED", "exitCode": 256}}, {"outcome": {"word": "FINISHED"}})]  # fmt: skip
+        {"command": "make"}, {"token": "A" * 32}, {"id": "c" * 12}, {"id": None}, {"engine": None}, {"startChanged": 1},
+        {"created": "0001-01-01T00:00:00Z"}, {"created": "2026-02-31T12:00:00Z"}, {"startedAt": "0001-01-01T00:00:00.000Z"},
+        {"startedAt": "2026-02-31T12:00:00Z"}, {"startChanged": True}, {"contract": {**contract, "afterGrace": "leave"}},
+        {"contract": {**contract, "grace": 3601}}, {"contract": {**contract, "maxRuntime": True}}, {"graceful": None},
+        {"graceful": {**graceful, "elapsed": 604800 * SEC - 1}}, {"graceful": {**graceful, "elapsed": top - 3600 * SEC + 1}},
+        {"graceful": {**graceful, "elapsed": 1.5}}, {"forced": {**forced, "error": "x"}}, {"outcome": {"word": "FINISHED"}},
+        {"outcome": {"word": "STOPPED", "exitCode": 1}}, {"outcome": {"word": "FINISHED", "exitCode": 256}},
+        {"outcome": {**unknown, "exitCode": 0}}, {"graceful": None, "forced": None})]  # fmt: skip
     for data in bad:
         try:
             enrolled.check(data)
         except ValueError:
             continue
         raise AssertionError(f"accepted {data}")
-    for text in ("a" * 199 + " b", " x\n\ty ", "\u00e9\\\"\x1b[0m", ""):
-        assert enrolled.plain(enrolled.plain(text)) == enrolled.plain(text) and len(enrolled.plain(text)) <= 200
-
-
-@case
-def intent_that_cannot_be_written_sends_nothing():
-    box = Box("no-intent")
-    client, token, cid = bound(box)
-    folder = os.path.dirname(box.contract_path)
-    with box.locked():
-        box.at(100)
-        client.says("in use by another client")
-        os.chmod(folder, 0o500)
-    client.says("cannot write")
-    box.passes("A")
-    assert box.sent() == [] and box.run_data()["graceful"] is None
-    box.works(cid)
-    box.recheck(82, "RUNNING", "held", "NOT-SENT", "is due but was not sent")
-    box.calls("R", old.look(cid), facts(cid))
-    os.chmod(folder, 0o700)
-    client.end(88, "CANCELLED", "free")
-    box.stops = [["TERM", cid]]
-    box.calls("A", to_work(box, token, cid), stop("TERM", cid), old.finish(cid))
-    return box
-
-
-@case
-def answer_that_cannot_be_written_is_still_told():
-    box = Box("no-answer")
-    token, cid = left(box)
-    box.ignore(cid)
-    box.at(100)
-    box.plan(kill={"reply": "gate"})
-    client = box.start("B", "recheck", "--wait", "0")
-    until("the request", box.sent)
-    os.chmod(os.path.dirname(box.contract_path), 0o500)
-    box.open("kill")
-    client.end(82, "RUNNING", "held", "NOT-RECORDED", "stop=graceful stop-reply=accepted",
-               "the contract file lacks the answer to the graceful stop, it was: accepted")  # fmt: skip
-    box.stops = [["TERM", cid]]
-    box.calls("B", stop("TERM", cid))
-    os.chmod(os.path.dirname(box.contract_path), 0o700)
-    assert box.run_data()["graceful"]["reply"] is None
-    box.at(FAR)
-    box.recheck(80, "UNCERTAIN", "held", "stop-reply=unanswered")  # for everybody else, so no KILL either
-    box.calls("R", old.look(cid))
-    box.works(cid)
-    return box
-
-
-@case
-def answer_that_cannot_be_written_while_the_work_ends():
-    box = Box("no-end")
-    token, cid = left(box)
-    box.at(100)
-    box.plan(kill={"reply": "gate"})
-    client = box.start("B", "recheck", "--wait", "20")
-    until("the request", box.sent)
-    box.ended(cid)
-    os.chmod(os.path.dirname(box.contract_path), 0o500)
-    box.open("kill")
-    client.end(84, "STATE", "unknown", token, "one graceful stop (TERM)", "NOT-RECORDED", "is accepted", "cannot write")
-    box.stops = [["TERM", cid]]
-    box.calls("B", stop("TERM", cid), old.collect(cid)[:-2])
-    os.chmod(os.path.dirname(box.contract_path), 0o700)
-    assert box.slot()["phase"] == "running" and box.run_data()["graceful"]["reply"] is None
-    box.recheck(88, "CANCELLED", "free", "stop=graceful stop-reply=unanswered command-exit=143")
-    box.calls("R", old.finish(cid))
-    next_run(box)
-    return box
 
 
 @case
@@ -1116,24 +1395,22 @@ def damaged_contract_file_stops_every_client():
     box.passes("W")
     write(box.contract_path, "{")
     client.end(84, "STATE", "held", "is not usable")
-    box.at(FAR)
+    box.finish(cid)
     run = data["run"]
-    for text in ("{", "[]", json.dumps({**data, "run": {**run, "more": 1}}), json.dumps({**data, "run": {**run, "id": None}}),
-                 json.dumps({**data, "run": {**run, "start": {**run["start"], "mark": "0"}}})):  # fmt: skip
+    for text in ("{", "[]", json.dumps({**data, "run": {**run, "more": 1}}), json.dumps({**data, "run": {**run, "id": None}})):
         write(box.contract_path, text)
-        box.recheck(84, "STATE", "held", "is not usable", "nothing is sent")
+        box.recheck(84, "STATE", "held", "is not usable", "nothing is read, removed or released")
     for verb, args in (("status", ()), ("withdraw", ("--token", token)), ("run", ())):
         box.start("R", verb, *args).end(84, "STATE", "held")
+    box.calls("R")
     # A file that fits its shape but not the slot record.
     write(box.contract_path, json.dumps({**data, "run": {**run, "engine": "engine-9"}}))
     box.recheck(84, "STATE", "held", "differ in engine", client="S")
-    box.calls("R")
-    box.calls("S", old.look(cid), facts(cid))
-    assert box.slot()["phase"] == "running"
-    box.works(cid)
+    box.calls("S", old.look(cid))
+    assert box.slot()["phase"] == "running" and cid in box.own()
     write(box.contract_path, good)
-    box.recheck(88, "CANCELLED", "free", client="T", wait="20")
-    box.stops = [["TERM", cid]]
+    box.recheck(0, "FINISHED", "free", "work output", client="T")
+    box.calls("T", finish(cid))
     write(box.contract_path, "{")
     box.start("U", "run").end(84, "STATE", "unchanged")
     box.calls("U")

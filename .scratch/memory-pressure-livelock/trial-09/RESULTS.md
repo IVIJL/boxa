@@ -4,259 +4,244 @@
 
 A prototype under `.scratch/`. Nothing is installed or shipped, and no existing
 command, Job, service or T3 file uses it. It was tested **only against a fake
-engine**. It has never stopped a container on a real one.
+engine**. The current design is described first. The first design, its runs and the
+review that refuted it are in [History](#history-the-first-design).
 
 ## Decision
 
 | Question | Answer |
 | --- | --- |
-| Can one enrolled run be stopped under a contract agreed before its start, and nothing else? | Yes, against the fake engine. The only trigger is that the agreed maximum runtime of this run has passed. The only target is its own container, verified right before each request. |
-| Can memory pressure, high CPU, a lost sample, an ended launcher or an interrupted client stop work? | Not in the tested cases, and there is no path for it in the program. One function decides, and it gets the contract, the bound start and the clock. |
-| Can an uncertain answer lead to a second or a harder stop? | Not in the tested cases. Each stage is recorded before it is sent and is sent at most once per run, by anybody. Without an answer nothing more is sent. |
-| Is the deadline enforced when nobody looks? | **No.** There is no permanent watcher. Only a client that is running can act: the launcher during `--follow`, or a later `enrolled.py recheck`. |
-| Does it protect the memory or the machine? | No. A deadline says nothing about memory. The warning only warns. The only enforced limit is the Memory limit of the Box. |
-| Ready to ship? | No. The rules rest on how Docker answers, and that needs the real engine (H7) first. |
+| May a client stop an enrolled run with a request for its container ID? | **NO-GO.** The engine resolves the ID when the request lands. No check before it and no lock among our clients binds it to one start, and a request whose reply was lost cannot be recalled. The review showed a TERM and a KILL that hit a second start. `enrolled.py` has no such request any more. |
+| What may end the run instead? | Only a supervisor that is part of this one start from its creation, by its own clock. It is a **model**: the decision is real code (`limit.py`), the processes are simulated. |
+| Does that work on a real system today? | **No.** No image has the supervisor and Docker offers nothing that replaces it. That no client sends a stop is a safe refusal. It is no proof of a working authorised cancellation. |
+| What does the client do? | It observes, warns, and reads the result and cleans up for a start that it can prove. Without that proof it holds the slot and leaves the rest to a person. |
+| Can memory pressure, CPU, a lost sample, a dead launcher or an interrupted client stop work? | Not in the tested cases, and nothing of it reaches the decision function. |
+| Does it protect the memory or the machine? | No. A deadline says nothing about memory. The only enforced limit is the Memory limit of the Box. |
+
+Whether a criterion of the issue is met is not decided here.
+
+## The supervisor model
+
+The contract reaches the start at `create`, and nothing can add it later:
+
+```
+docker container create <options of 08> --volume <report directory>:/run/boxa-limit IMAGE \
+    /usr/local/libexec/boxa-limit --max-runtime S --grace S --after-grace kill|leave -- COMMAND...
+```
+
+A run of `admit.py` gets none of this and is never stopped. `--init` of the first design is
+gone, in the model the supervisor is the first process.
+
+- **Clock.** The runtime counts in this one process, on its own monotonic clock, from its own
+  beginning. Waiting, setup, a late start, `--follow` and `--wait` are not runtime.
+- **TERM** for its own child once, when `elapsed >= max-runtime`. One nanosecond earlier nothing.
+- **KILL** once, when the child still lives at `elapsed since its TERM >= grace` and the contract
+  says `kill`. With `leave` never anything harder.
+- **Clock fault.** An unreadable reading, or one lower than an earlier one, ends every decision for
+  the rest of this start. It writes `fault: clock` if it can.
+- **Record first.** The intent is in the report, synced, before the signal. If it cannot be written,
+  nothing is signalled, and a later step may try again.
+- **No file decides.** It reads no file, also not its own report.
+- **One contract, one start.** The report is created exclusively. If it exists, an earlier start used the contract:
+  the command does not run, a file `again` is left (best effort), the exit code is 125. If the report
+  cannot be created for another reason, the command does not run either, also 125.
+- An ended child gets nothing, whatever the clock says.
+
+### Why its authority would end with the start
+
+Reasoning, **not proven by this trial**, each point:
+
+- It signals only its own child. The kernel does not give the PID of a child to another process before
+  the parent has reaped it, so the signal cannot reach a stranger.
+- It is the first process of the container. When it ends, the kernel ends all other processes of that
+  start. No part of start 1 is left that could act on start 2.
+- A new start gets new processes, with a new clock beginning and nothing in memory.
+- No request crosses from outside, so no late or lost one can arrive at a later start.
+
+### Simulated assumption and today's Docker
+
+| The model assumes | Docker today |
+| --- | --- |
+| A runtime limit bound to one start | It has none. `docker stop --time` is the grace of a stop sent by ID |
+| A stop that is conditional on the start | It has none. `kill` and `stop` take an ID or a name. The fake got no such condition |
+| A program at `/usr/local/libexec/boxa-limit` in every image | No image has it. It would have to come from the image or a read-only bind, and neither exists. A real `start` would fail |
+| The supervisor is the first process | Only without an `ENTRYPOINT` in the image. With one, Docker would hand it the supervisor as arguments. A real version would have to set `--entrypoint`, and then decide what happens to that of the image |
+| It starts, reaps and signals the child, forwards its output and exit code | Not written. In the fake the worker of a start plays it, TERM and KILL are files |
+| The child is the whole work | TERM and KILL go to one process. Whatever that leaves running is ended only when the first process ends |
+| The report directory can be written inside and read outside | Untested: user IDs, the mode 0700, hard links and `fsync` on the bind, macOS file sharing |
+| The report is honest | It is written inside the run, so the run could falsify it. That can only change the words and the cleanup of its own run. No stop comes from it |
+
+## The report
+
+One directory per run beside the slot record, named after the token, made by the client before `create`.
+`report.json` has a closed shape and less than 4096 bytes: version, contract, wall time of the beginning,
+`graceful` and `forced` (nanoseconds on the clock of the supervisor, and wall time), `fault`, `end`.
+No command, image, path, environment, output or text of the engine.
+
+The client follows no link and waits for no pipe there. It checks the shape, that the contract is the enrolled one,
+`graceful >= max-runtime`, `forced` only after `graceful`, only with `kill` and only after the grace. A report that does not
+fit is `STATE slot=held` and nothing is removed. After the outcome is on file the directory is deleted. It stays
+when the outcome could not be stored, or when `admit.py` finished the run.
+
+## What the client proves before it reads or removes
+
+One start is: token, Project, Container run id, engine ID, full container ID, `.Created`, the `.State.StartedAt` that the
+launcher bound, and no file `again`. Only the launcher binds, at its first verified look after its own `start`, also after a lost
+reply and also when the work has already ended. Nobody else ever does.
+
+A fresh `inspect` checks this at each look at working or ended work, so before the output and the exit code are read, and once more
+right before `rm`. Times of the engine must be real calendar times from 1970 on and are compared with all nine digits. The zero time, in any
+spelling, means "never started" and is accepted only for a container in the state `created`. If the report has an exit code and the
+engine shows another one, the report is not about this start.
+
+| What the client finds | Result |
+| --- | --- |
+| Another start, `again`, another `.Created` or ID, another exit code than the report | `UNCERTAIN slot=held`. No output, no exit code, no `rm`, no release. A flag in `enrolled.json` keeps it so for this token |
+| The same, but the result was already read | The same, and the text says that the output just shown and the exit code on record cannot be trusted. `status` does not show that code either |
+| An ended run whose start was never bound | The same without the flag |
+| No answer, a refusal or an unusable time from `inspect` | `UNCERTAIN slot=held`, a later look may succeed |
+| The container is gone, but no client had requested its removal after a check | `RESULT-UNKNOWN slot=free command-exit=unknown` |
+
+`recheck` and `withdraw` repeat the answer and change nothing, with one exception by reading, not tested: on a run that is still in the phase `starting`
+without the flag, `withdraw` first writes its fence of 08 into `slot.json`. The answer stays the same and nothing is released. The hints give one read-only `docker container inspect` line, the
+values to compare, and say that this trial has no built-in way out. When a person has removed the container, `recheck` gives the slot
+back with `RESULT-UNKNOWN`.
+
+**The window that remains** lies between the last check and `rm`. The removal goes by ID and without force, so the engine refuses it for a working
+container and it cannot end work. A second start that began *and* ended inside that window would lose its evidence.
 
 ## Use
 
-It is the admission of trial 08 plus a contract. Everything in its
-[RESULTS.md](../trial-08/RESULTS.md) about the slot, the capacity, the identity and the
-time limits of single calls holds here too. Run it inside the Box, as its normal account.
-
 ```bash
-E=.scratch/memory-pressure-livelock/trial-09/enrolled.py
-$E run --demand 3G --image golang:1.22 --bind "$PWD:/src" --workdir /src \
-   --max-runtime 1200 --grace 30 --after-grace kill -- go test ./...
-$E status                # the slot, the contract and the last decision, no engine call
-$E recheck --wait 500    # ask the engine, follow the contract
+E=.scratch/memory-pressure-livelock/trial-09/enrolled.py     # against the fake only, see above
+$E run --demand 3G --image IMAGE --max-runtime 1200 --grace 30 --after-grace kill -- COMMAND...
+$E status                # the slot, the contract, the last outcome and the last stop, no engine call
+$E recheck --wait 500    # ask the engine, clean up a proven end
 $E withdraw --token <at least 12 characters>   # as in 08, never stops a run
 ```
 
-- `--max-runtime`, `--grace` and `--after-grace kill|leave` are required and have no
-  defaults. Without one of them the answer is `USAGE`. They are whole seconds, at least 1,
-  at most 7 days and 1 hour.
-- **Enroll only disposable work.** Whoever adds these options agrees that the run may be
-  ended in the middle. A running agent, a shared stack or a Compose service does not belong here.
-- A run of `trial-08/admit.py` has no contract. `enrolled.py recheck` treats it as 08 does
-  and never stops it.
-- For an enrolled run use `enrolled.py recheck`. `admit.py recheck` still works on it, but
-  it does not know the contract: it stops nothing, and it calls a cancelled run `FINISHED`.
-- `measure` of 08 is there too, unchanged.
+The three options are required and have no defaults: `--max-runtime` 1 to 604800 whole seconds, `--grace` 1 to 3600, `--after-grace`
+`kill` or `leave`. `limit.py` defines these bounds once for the command line, `enrolled.json`, the arguments of the supervisor and the report.
 
-## The contract and the only trigger
+**Enroll only disposable work.** A running agent, a shared stack, a Compose service or a Job does not belong here.
 
-The contract is stored right before `create` is allowed. If that write fails, the run ends as
-`NOT-STARTED`. The engine ID, the full container ID and its time of creation are added
-before the start, and the container must show at that moment that it never started.
-
-The only trigger: `now - mark >= max-runtime` for the bound start of this run. At exactly the
-agreed time it acts, one step of the clock earlier it does not. `decide` is the only
-function that can say so. The memory reading has no way to reach it and comes after it in
-each look. CPU and PSI are not read at all.
-
-| Situation | What happens |
-| --- | --- |
-| The agreed runtime of the bound start has passed | one graceful stop, then what `--after-grace` allows |
-| The reserve is in use, raw usage at the limit, pressure or CPU high | one warning, new heavy runs are refused by the admission |
-| A cgroup value is missing, contradicts itself or there is no limit | one warning |
-| The engine does not answer, before or after the deadline | `UNCERTAIN`, nothing is sent, because nothing can be verified |
-| The launcher is dead, its PID belongs to another process | the run goes on. A later `recheck` follows the contract |
-| T3 or a person interrupts the client | only the client ends |
-| The start is not bound, or stale | one warning, this trial never stops the run in that state |
-| The container was started a second time | one warning. That is another run, the contract does not cover it |
-| The container is paused, has another label, name or creation, or another engine answers | nothing is sent |
-
-## Time
-
-Runtime counts from a mark on the monotonic clock. The mark is taken when the launcher sees
-the work running for the first time, after that answer has arrived. So it is later than
-the real start and the run is not stopped early. The mark is stored with the boot ID of the
-kernel, because the number means nothing after a reboot. It is stale, and nothing is stopped, when
-the boot ID or the Container run id differs or the mark lies in the future.
-
-Not runtime: `--wait` for the slot or the capacity, the setup, the time after a lost answer
-to `start`, `--follow`, `recheck --wait` and the limit of a single engine call. None of them
-moves the mark. A suspended machine does not count either, the clock stands still then.
-
-`--follow` (500 s) can end before the deadline. The client then says `RUNNING slot=held` and
-stops nothing. **From then on nobody enforces the deadline** until somebody runs `recheck`.
-That one acts when it finds the deadline passed. So a run can go on far beyond its time.
-
-## Identity
-
-| What | How |
-| --- | --- |
-| The run | random token, in the slot record, the contract and a label |
-| The container | full ID, engine ID, name and the three labels of 08, and `.Created` |
-| One start of it | `.State.StartedAt`. A second start of the same ID gives another value |
-| This Box | Container run id and boot ID |
-
-Only the launcher that sent the `start` binds it, also when the answer was lost and
-the start turned out to have worked. No later client adopts a start. When the launcher dies
-between the two, the runtime is not known, the run is never stopped by this trial, and it holds the
-slot until it ends by itself.
-
-Right before each request, the first and the harder one:
-
-1. The look of 08 by full ID says that it is this container and `running`.
-2. A fresh `inspect` shows the same ID, creation and start as the contract.
-3. Under the lock of the slot: the slot and the contract carry the same token, generation,
-   engine and ID, the trigger still holds on the clock read now, and this stage has no entry.
-   The intent is written.
-4. One request is sent.
-
-Between 1 and 4 there is a short gap that no client can close. When the work ends in it, the
-engine refuses the request and the result is `FINISHED`.
-
-## The two stages
-
-1. **Graceful:** `docker container kill --signal TERM <full ID>`. Not `docker stop`, because
-   that sends KILL by itself. The container is created with `--init`, so that TERM reaches the
-   command and is not ignored by PID 1. That is the only difference to the `create` of 08.
-2. **Forced:** `docker container kill --signal KILL <full ID>`, only with
-   `--after-grace kill`, only after TERM was accepted and the grace, counted from that answer, is over.
-
-| Answer | What follows |
-| --- | --- |
-| TERM accepted, the run ends in the grace | the cleanup of 08, `CANCELLED` |
-| TERM accepted and ignored, `leave` | nothing. `RUNNING slot=held` at once, a person decides |
-| TERM accepted and ignored, `kill` | everything is verified again, then one KILL |
-| No answer to TERM or KILL | control is lost. `UNCERTAIN slot=held`. Never repeated, nothing harder, also with `kill` |
-| The engine refuses, the run has ended | the request had no effect, `FINISHED` |
-| The engine refuses, the run goes on | `RUNNING slot=held`, final. Not asked again, nothing harder |
-
-Two clients at the same deadline end with one request: the one that wrote the intent sends it,
-the other watches. An intent without an answer counts as an unanswered request for
-everybody, also when the client died before it sent anything. When the intent cannot be written,
-nothing is sent (`NOT-SENT`), and a later look may try again.
-
-`--after-grace leave` is final for later clients too: `recheck --wait 500` answers at once and
-does not wait for the end.
-
-The program signals no PID. The only process it ever ends is its own `docker` client that
-did not answer in time, as in 08. It never calls `docker stop` or a forced removal.
-
-## What a person and an agent see
-
-Read only the last line on stderr, as in 08. The words and codes are those of 08, and one more:
-
-| `outcome=` | Exit | `slot=` | Meaning |
-| --- | --- | --- | --- |
-| `CANCELLED` | 88 | `free`, `unchanged` | the run ended, its removal is confirmed, and a stop of this contract may have caused it |
-
-`recheck` returns 88 for it too. `RUNNING`, `UNCERTAIN` and `CANCELLED` have two more fields once a
-stop was requested: `stop=graceful|forced` and `stop-reply=accepted|unanswered|refused`.
+The last line on stderr is the result, with the words and codes of 08 and one more. `CANCELLED` (exit 88, also from `recheck`) has
+`stop=graceful` or `stop=forced`. It means: the run ended, its start is proven, its removal is confirmed, and its supervisor recorded a stop. It
+cannot be told whether the command had finished by itself.
 
 ```
-admit: RESULT outcome=CANCELLED slot=free token=83b0… container=cccc… stop=graceful stop-reply=accepted command-exit=143
+admit: RESULT outcome=CANCELLED slot=free token=83b0... container=cccc... stop=graceful command-exit=143
 ```
 
-`CANCELLED` does not prove that the stop ended the work. It cannot be told from here whether the command had
-finished by itself. When every request was refused, or there was none, the result is `FINISHED`.
+## When the run ends and when there is only a warning
 
-| What happened | Last line | Is the run stopped? |
+"Ends" always means: in the simulation.
+
+| Situation | The run | What a person or an agent sees |
 | --- | --- | --- |
-| `--max-runtime 1200`, after 1200 s the tests still run | `CANCELLED slot=free stop=graceful` | yes |
-| The same, the tests ignore TERM, `kill`, 30 s later | `CANCELLED slot=free stop=forced command-exit=137` | yes |
-| The same, `leave` | `RUNNING slot=held stop=graceful stop-reply=accepted` | asked, it goes on |
-| The Project is full after 300 s, raw usage at the limit | none yet, one line `WARNING the reserve of this Project is in use` | no, also when this run is the cause |
-| Another agent wants a heavy run meanwhile | `BUSY`, or `NO-CAPACITY` when the slot is free | no |
-| The memory is free again | none, one line `CALM` | no |
-| T3 cuts the tool call | `INTERRUPTED slot=held` | no |
-| After 500 s of `--follow`, deadline at 1200 s | `RUNNING slot=held` | no, and nobody watches the deadline |
-| Docker hangs at the deadline | `UNCERTAIN slot=held` | no |
+| `--max-runtime` is over | ends by TERM of its supervisor | `CANCELLED slot=free stop=graceful` |
+| It ignores TERM, `kill`, the grace is over | ends by one KILL | `CANCELLED slot=free stop=forced` |
+| It ignores TERM, `leave` | goes on | `RUNNING slot=held` at once, a person decides |
+| KILL was recorded, no end 30 s later | goes on | `RUNNING slot=held` at once, a person decides |
+| No client is there (`--follow` over, launcher dead) | ends at its deadline all the same | the next `recheck` tells it |
+| T3 or a person interrupts the client | goes on, and still ends at its deadline | `INTERRUPTED slot=held`. The text says that the interruption stops nothing and the deadline stays |
+| Overload: the reserve is in use, raw usage at the limit, high CPU | goes on, also when this run is the cause | one `WARNING`, one `CALM` afterwards. New heavy runs get `BUSY` or `NO-CAPACITY` |
+| A cgroup value is missing, contradicts itself, or there is no limit | goes on | one `WARNING` per kind |
+| The supervisor hangs, or its report shows no stop 30 s after the time | goes on | one `WARNING` that it has not acted and nothing is sent from here |
+| Its clock is faulty | goes on without a deadline | one `WARNING` |
+| The engine is silent | not affected, the supervisor needs no engine | `UNCERTAIN slot=held` |
+| The container was started a second time | the second start does no work and ends with 125 | `UNCERTAIN slot=held` |
+| A plain run of `admit.py` | is never stopped | as in 08 |
 
-The warning speaks about the whole Project. It cannot say which process uses the memory (ADR 0020), so
-it is not evidence against this run. It is printed when it begins and once when it is over. There
-is no timer, no count of samples and no louder second level, because
-[trial 07](../trial-07/RESULTS.md) refuted those.
+The warnings use the wall time of the client. They decide nothing. The memory warning speaks about the whole Project and cannot say which process it is
+(ADR 0020). It has no timer and no second level, [trial 07](../trial-07/RESULTS.md) refuted those.
 
-## The file
+## The contract file
 
-`enrolled.json` lies beside the slot record, mode 0600, and is written in one step under the lock of the
-slot. The slot record keeps its shape of 08. The file is contract and diagnostic in one:
+`enrolled.json`, mode 0600, under 4 KiB, closed shape, written under the lock of the slot: the latest enrolled run (contract, identity, bound
+start, the flag, stops copied from the report at the end, outcome) and `lastStop`, the last earlier run that had a stop. Nothing in
+it can permit a stop. A damaged file, or one that contradicts the slot record, is `STATE` for every verb but `measure`.
 
-- the latest enrolled run: token, hash of the Project, Container run id, engine ID, container ID, creation,
-  contract, bound start, at most one graceful and one forced entry, outcome with exit code
-- `lastDecision`: of the runs before it, only the last one that had a stop decision
+No text of the engine is in a file of 09 or in a line that 09 writes. A failed `inspect` has three fixed descriptions. The **messages and the slot record
+of 08 are unchanged** and still quote the engine:
 
-A client that still watches a run that moved to `lastDecision` stops nothing and ends as `UNCERTAIN slot=unknown`
-at its next look. If its `--wait` is over before that look, it still says `RUNNING slot=held` from the old one,
-which follows from the code of 08 and was not tested.
+- `UNCERTAIN` after a failed `ls` or `info`, or after an answer with another identity
+- `NOT-STARTED` after a refused `create` or `start`, `LOST-REPLY`, `ENGINE-UNAVAILABLE`
+- a refused `rm`: its text is in the last line before the result, and up to 300 characters of it are in `removal.refused` of `slot.json`
 
-An entry has the reason (`deadline`), the time, the clock, the boot ID, the runtime, the answer and
-for a refusal the first 200 characters of the text of the engine, with container IDs cut to 12 characters.
-It is written **before** the request. The command, image, binds, working directory, environment, prompt
-and output are never in it. The largest possible content has about 3 KB, and 4 KiB is refused.
+The output of a proven run is replayed on purpose.
 
-Every read and write checks a closed shape, and that the fields agree with each other. A file that does
-not fit is `STATE` for every verb except `measure`: nothing is sent, nothing is removed, the slot stays as it is.
-There is no repair. When an answer cannot be written after the request, the client says
-`NOT-RECORDED` with the true answer and tries again at each look. For all others it is unanswered until then.
-If the same fault also blocks the slot record while the run ends, the last line is
-`STATE slot=unknown` without the `stop` fields, and the lines before it say what was sent.
+**Two clients at the end.** The client that gives the slot back stores the outcome. Another one with an old look reports that same word and
+exit code with `slot=unchanged`, also when a newer run has moved it to `lastStop`. It waits up to 0.5 s for an outcome that is just being written.
+If the file has nothing for its token, the answer of 08 stands.
 
-## After a dead launcher
+## Limits of a plain client of 08
 
-The slot, the contract, the bound start, the decisions and the run itself survive. First
-`status`, then `recheck`.
-
-| Launcher died | `recheck` |
-| --- | --- |
-| before the start was sent | as in 08, `withdraw` gives it up |
-| after the start, before it was bound | warns, never stops. Frees the slot when the run has ended |
-| later, before the deadline | follows the contract from then on |
-| between the intent and the request, or before the answer | `UNCERTAIN`. Never sends that stage again |
-| in the grace | sends the KILL if the contract allows it and the grace is over |
-| in the cleanup | as in 08 |
-
-After an engine that was gone comes back, `recheck` verifies the run, cleans up one that has ended and
-frees the slot. The next run is admitted then. It never repeats a stop.
+`admit.py recheck` knows no contract and no start identity. On an enrolled run it reads, attributes and removes after a restart, so it
+shows the output and the exit code of the second start under the old token. It calls a cancelled run `FINISHED`, and it leaves the report
+directory and an open entry in `enrolled.json`. Its files were not changed for 09. Use `enrolled.py` for enrolled runs.
 
 ## Limits of recovery inside the same cgroup
 
-The client, `docker`, the Inner engine and the run share one Memory limit. When the Project stalls, they stall
-together:
+Client, `docker`, engine, supervisor and command share one Memory limit and stall together. A stalled supervisor acts late or never, and then
+there is at most a warning. A stop frees memory only if this run used it, and KILL cannot help a process that is stuck in the kernel. This is no way out of
+a livelock. The way out from outside is `boxa stop`, which a person decides.
 
-- The client may not get to run at the deadline, `docker` may not start, the engine may not answer. The
-  result is late or `UNCERTAIN`. The run goes on.
-- A read of a cgroup file that never returns holds the client, as in 08. The contract is judged first in
-  each look, but the next look never comes. Then nobody enforces the deadline.
-- A stop frees memory only if this run used it. If something else fills the Project, the stop does not help.
-- KILL cannot help a process that is stuck in the kernel.
+## Tests of this revision
 
-So this is a time limit for one disposable run, made with best effort. It is no way out of a livelock.
-The way out from outside is `boxa stop`, which a person decides.
+`run.sh [CASE...]` starts one offline container `memp0-09-*` with `--rm`, without a Docker CLI and socket. `docker` in it is `fake_docker.py`. It has no
+`kill`, `stop`, `restart`, `pause` or `update`, and `close()` asserts for every case that no client sent one. It also compares the complete list of
+TERM and KILL files, the unrelated service and the Jobs store. Most clients have their whole list of engine calls compared.
 
-## What stays outside
+```
+RUN all: exit 0, wall 22.2 s
+RUN lost_removal_reply_keeps_the_proven_result container_that_vanished_has_an_unknown_result clock_fault_is_one_warning_and_no_stop a_start_that_cannot_write_its_report_does_no_work: exit 0, wall 2.8 s
+```
 
-- Everything that is not enrolled: agents, terminals, language servers, builds, Jobs, Compose services, other Inner
-  containers and other Projects. They get a warning at most.
-- Jobs. No Job can be enrolled here, and no Job record is read. Work that an enrolled container starts
-  elsewhere, for example with `--network` in a service, is not part of the run.
-- Deadlines for a single task by pressure or a memory budget. That needs evidence about one run,
-  which this topology does not give.
-- The host, the outer Container and T3. Nothing here stops or restarts them.
+| Run | Cases | Result |
+| --- | --- | --- |
+| 1 | the whole suite as it was then | 39 of 39 |
+| 2 | only the four cases added after run 1 | 4 of 4 |
 
-## Tests
+No case failed, so there is no first failure to record. `enrolled.py`, `limit.py` and `fake_docker.py` did not change between or after the runs. **Run 1 has all of its 39 cases
+green together. No single run has all 43 cases of the present suite**, the four new ones ran alone.
 
-`run.sh [CASE...]` starts one offline container `memp0-09-*` with `--rm`, without a Docker CLI and socket, as in
-08. `docker` in it is `fake_docker.py`, the fake of 08 plus `kill`, times of creation and start, and work
-that ends on a signal or ignores it. Signals are files, the fake signals no process. The harness of 08 is imported.
-`enrolled_under_test.py` replaces what the one of 08 replaces, and the contract clock and the boot ID. Never start the
-tests in the shell of the Box.
+The cases were written together with the program by the same agent and **none of them ran against a program without its fix**, neither the program of `90acc07` nor a version of this one
+with a rule taken out. The proof that the old program failed is that of the review below. The suite of 08 was not run, its files did not change.
 
-Every case names the complete list of stop requests that the engine may get, and it is compared at the end
-together with an unrelated Compose service and the Jobs store. Most clients have their whole list of engine
-calls compared.
-
-| Criterion | Cases in `enrolled_test.py` that exercise it |
+| Subject | Cases in `enrolled_test.py` |
 | --- | --- |
-| 1 Contract | `the_decision_uses_only_contract_start_and_clock`, `valid_cancellation_and_the_next_run`, `one_step_before_the_deadline_nothing_happens`, `work_that_ends_*` (2), `waiting_*` (2), `after_the_follow_time_only_a_later_recheck_acts`, `the_contract_has_no_defaults`, `plain_run_of_08_is_never_stopped`, `pressure_warns_once_and_refuses_new_work`, `unusable_reading_warns_and_stops_nothing` |
-| 2 Target and stages | `no_start_without_a_stored_contract_and_a_verified_target`, `unbound_start_is_never_stopped`, `stale_start_is_never_stopped`, `changed_target_gets_nothing`, `second_start_of_the_same_container_is_another_run`, `start_that_changes_before_the_kill`, `ignored_term_*` (2), `two_controllers_send_each_stage_once` |
-| 3 Diagnostic and lost control | `the_file_is_closed_bounded_and_without_content`, `shapes_of_the_contract_file`, `intent_that_cannot_be_written_sends_nothing`, `answer_that_cannot_be_written_*` (2), `damaged_contract_file_stops_every_client`, `lost_term_reply_*` (3), `lost_kill_reply_is_never_repeated`, `refused_term_is_not_asked_again`, `launcher_killed_between_the_record_and_the_request`, `old_look_at_a_run_that_moved_to_the_last_decision` |
-| 4 Bystanders | `bystanders_survive_a_valid_cancellation`, `launcher_pid_of_an_unrelated_process`, `interrupted_clients_stop_nothing`, `silent_engine_stops_nothing`, and the above |
-| 5 Documentation | this file |
+| The supervisor alone | `decision_table_of_the_supervisor`, `supervisor_records_first_and_signals_each_stage_once`, `clock_fault_ends_every_decision`, `one_report_permits_one_start`, `arguments_of_the_supervisor_are_strict` |
+| Contract and time | `cancellation_on_the_exact_boundary_and_the_next_run`, `ignored_term_*` (2), `the_supervisor_acts_without_any_client`, `work_that_ends_just_before_the_deadline_is_finished`, `waiting_setup_and_a_late_start_are_not_runtime`, `a_hung_supervisor_gets_one_warning_only`, `clock_fault_is_one_warning_and_no_stop`, `plain_run_of_08_is_never_stopped` |
+| A, one start | `second_start_*` (3), `result_of_a_second_start_is_not_taken_over`, `start_that_changes_between_the_result_and_the_removal`, `unbound_start_is_not_taken_over`, `work_that_ended_before_the_first_look_is_bound`, `changed_target_gets_nothing`, `container_that_vanished_has_an_unknown_result`, `lost_removal_reply_keeps_the_proven_result`, `a_start_that_cannot_write_its_report_does_no_work`, `no_start_without_a_stored_contract_and_a_verified_target` |
+| B, times and bounds | `the_contract_has_no_defaults_and_the_same_bounds_everywhere`, `a_forged_report_grants_no_stop`, `times_of_the_engine`, `unusable_times_bind_and_start_nothing`, `unusable_report_of_a_container_that_is_gone` |
+| C, content | `text_of_the_engine_stays_out_of_09`, `the_files_are_closed_bounded_and_without_content`, `shapes_of_the_contract_file`, `damaged_contract_file_stops_every_client` |
+| D, late and interrupted clients | `a_late_client_*` (2), `interrupted_clients_stop_nothing_and_the_deadline_stays` |
+| Warn only, bystanders | `pressure_warns_once_and_refuses_new_work`, `unusable_reading_warns_and_stops_nothing`, `silent_engine_changes_nothing`, `launcher_pid_of_an_unrelated_process`, `bystanders_survive_a_valid_cancellation` |
+
+## Not proven
+
+All evidence is synthetic.
+
+- Everything on a real engine: the whole table of assumptions above, `.State.StartedAt` and `.Created` as identities, their format, that every start changes the
+  first one, the zero time of a container that never started, and the words that tell a refusal from a lost answer.
+- That a real supervisor behaves like the model. There is none.
+- A second start that replaced the first one before the launcher looked, left no `again`, and whose first start wrote no exit code. The launcher would
+  bind it. In the model it did no work and its exit code is 125.
+- A failed write of the outcome alone, right after the slot was given back. The program has a line for it, no case reaches it. Also untested: a client that dies
+  in that moment, which leaves the outcome out of the file.
+- Real T3, real memory pressure, a suspended or rebooted machine, macOS, native Linux, the real image.
+- **H7 was not run.**
+
+## History: the first design
+
+Commit `90acc07`. The client counted the runtime from the first look of the launcher and sent `docker container kill --signal TERM <full ID>`, after the grace one
+`--signal KILL`. Before each request it verified the ID, `.Created` and `.State.StartedAt`, wrote the intent under the lock, and sent each stage at most once. Its full
+description is in `RESULTS.md` of that commit.
+
+### Its three runs
+
+24.7 s together. They say nothing about the present program.
 
 | Run | Result | Wall |
 | --- | --- | --- |
@@ -283,27 +268,37 @@ not run against the program without the guard. The other 37 cases were not repea
 repeated, on purpose. The suite of 08 was not run, its files did not change. The cases were
 written together with the program, by the same agent. They are not an independent check.
 
-## Not proven
+### The check by Codex on `90acc07`
 
-All evidence above is synthetic. Whether a criterion of the issue is met is not decided here.
+The whole suite once, 38 of 38 in 21.94 s, and fourteen own scenarios in four runs, 42.36 s together with the suite, in disposable offline containers against the fake. **These are results
+of `90acc07`, not of this revision.** What it found, with the steps:
 
-- How Docker answers `kill` for TERM and for KILL, and for a container that is not running. The words
-  `Error response from daemon` tell a refusal from a lost answer here, as in 08.
-- Whether `kill --signal KILL` answers before or after the end of the container.
-- `--init` on the Inner engine, and that TERM reaches the command through it. A command that starts
-  children may leave them until the container ends.
-- `.State.StartedAt` and `.Created` as identities, their format, that a second start always changes the first one,
-  and that a container that never started shows `0001-01-01T00:00:00Z`.
-- A start by hand between the `start` of the launcher and its first look. The launcher would bind that one.
-- The gap between the verification and the request. A second start inside it would get the signal.
-- A failed write of the outcome alone, in the moment after the slot was given back. The program has a line for it
-  (`the contract file lacks the outcome`), no case reaches it.
-- A refused KILL, and a KILL without any answer (`silent`) or with the engine down. Only a cut connection was tested for
-  KILL. All of them share the code of TERM.
-- The waiting client was tested against capacity and against another run, not together with a real slow engine.
-- Real T3. An interruption is a signal to the client or its process group.
-- Behaviour under real memory pressure, when `docker` itself hardly runs.
-- A suspended or rebooted machine. The boot ID and the clock were files of the test.
-- macOS, native Linux and the real image with the user `node`. The tests run as user 65534 with a replaced
-  account home.
-- H7 was not run.
+**Counterexamples against a stop that is sent by ID**
+
+- **A1, before the first look.** `hold`, `plan(start={'reply': 'gate'})`, `run`. The start has taken effect and nothing is bound yet. Restart the container in the fake, then open the gate. The first
+  start was `.000000002Z`, the second `.000000003Z`. The launcher bound the second one and sent it TERM at 100 s: `TERM-<id>-2`, result 88, `command-exit=143`.
+- **A2, after the check and the request.** `left(box)`, TERM ignored at 100 s, its reply accepted. At 110 s `plan(kill={'effect': 'pending', 'reply': 'eof'})` and `recheck --wait 0`, correctly
+  `UNCERTAIN slot=held`. Restart the container in the fake, see the second start work, and only then `engine.land('kill')`. The request that was already on its way made `KILL-<id>-2` and ended the second
+  work with 137. No client had sent anything twice.
+
+These two decided the NO-GO. The first is a wrong binding. The second is no fault of an order of checks: the client had done everything right.
+
+**The other findings**
+
+- **A3, after the end.** `left(box)`, restart, far past the deadline. `recheck` warned about another run. Then exit code 29 and the output `SECOND-START-ONLY` for the second start, `finish`, `recheck`:
+  `FINISHED slot=free command-exit=29` under the original token, the output replayed, `rm --volumes` sent. Two cases of the first suite even expected that cleanup.
+- **B, times.** TERM accepted at 1100 s, grace 10 s. With only `graceful.graceMark` in the file set to `graceful.clock` minus 12 s, a `recheck` at the same time sent KILL. `StartedAt`
+  `0001-01-01T00:00:00.000000000Z` and `2026-02-31T12:00:00Z` were bound, and TERM followed at 100 s. The grace was at most 3600 s on the command line and 604800 s in the file.
+- **C, content.** A TERM refused with the text `MARK-fixture /sample/unused MARK-run-arg` put that text into `enrolled.json`, the output and a later `status`.
+- **D1, late reply.** X waited for the reply to TERM (`ended`, `gate`), the work had ended by itself, Y finished the cleanup as `CANCELLED`, unanswered, `command-exit=0`. X then got the refusal and said
+  `FINISHED slot=unchanged command-exit=unknown`, while `status` still said `CANCELLED`.
+- **D2, interruption.** TERM with `reply='gate'`, the work ended with 143 before the reply. SIGINT to the client gave `only this client ended`, although its earlier request had already worked.
+
+| Finding | In this revision |
+| --- | --- |
+| A1, A2 | no stop by ID. A second start does no work, or is seen and held |
+| A3 | the start is verified before the result is read and again before the removal |
+| B | no time in a file permits a stop. Reports, contract and engine times are checked, one source for the bounds |
+| C | fixed descriptions only |
+| D1 | a late client repeats the outcome on file |
+| D2 | the text tells the interruption from the deadline that stays |

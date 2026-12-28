@@ -1,8 +1,8 @@
 """Starts enrolled.py for the tests of issue 09. Never use it for a real run.
 
-It replaces what `admit_under_test.py` of issue 08 replaces, and the two readings of
-the contract clock, which come from files that the test writes. The deadlines of 08
-keep the real clock. With ENROLLED_TEST_PLAIN it starts the unchanged admit.py.
+It replaces what `admit_under_test.py` of issue 08 replaces, and the wall time of 09,
+which comes from the clock file of the test. The deadlines of 08 keep the real clock.
+With ENROLLED_TEST_PLAIN it starts the unchanged admit.py.
 """
 
 import os
@@ -15,9 +15,9 @@ import admit_under_test  # noqa: E402
 import enrolled  # noqa: E402
 
 
-def value(name):
-    with open(os.environ[name], encoding="ascii") as fh:
-        return fh.read().strip()
+def wall():
+    with open(os.environ["ENROLLED_TEST_CLOCK"], encoding="ascii") as fh:
+        return int(fh.read().split()[1])
 
 
 if __name__ == "__main__":
@@ -26,6 +26,5 @@ if __name__ == "__main__":
     admit.FOREIGN_IDENTITY = ()
     if os.environ.get("ENROLLED_TEST_PLAIN"):
         sys.exit(admit.main())
-    enrolled.clock = lambda: int(value("ENROLLED_TEST_CLOCK"))
-    enrolled.boot_id = lambda: value("ENROLLED_TEST_BOOT")
+    enrolled.wall = wall
     sys.exit(enrolled.main())

@@ -1,20 +1,19 @@
 #!/usr/bin/env -S python3 -IB
-"""Trial of one cancellation contract for one enrolled disposable run (issue 09).
+"""Trial of one runtime contract for one enrolled disposable run (issue 09).
 
     enrolled.py run --demand 3G --image IMAGE --max-runtime S --grace S
                     --after-grace kill|leave [options of admit.py] -- COMMAND...
     enrolled.py status | recheck | withdraw --token TOKEN
 
-It is the admission of issue 08 (`admit.py`, imported and not changed) plus a
-contract that is stored before the container exists. The only trigger of a stop is
-that the agreed maximum runtime of this one run has passed. `decide` is the only
-function that says so, and it gets the contract, the bound start and the clock,
-nothing else. Memory, PSI, CPU, a lost sample, a lost connection, an ended launcher
-and an interrupted client never reach it. See RESULTS.md.
+It is the admission of issue 08 (`admit.py`, imported and not changed) plus a contract
+that reaches one start of the container at its creation. The only thing that may end the
+work is the supervisor inside that start, see `limit.py`. NO IMAGE HAS THAT SUPERVISOR,
+so this program works against the fake engine of the tests only.
 
-A stop is one `docker container kill --signal` for the full ID of the dedicated
-container of this run. No PID is ever signalled for it. It is a trial: not installed,
-no existing command, Job or service uses it.
+THIS CLIENT NEVER SENDS A STOP. A request with a container ID can reach another start of
+the container than the one that was verified. So it only observes the run, warns, and
+reads the result and cleans up for a start that it can prove. See RESULTS.md. It is a
+trial: not installed, no existing command, Job or service uses it.
 """
 
 from __future__ import annotations
@@ -28,83 +27,68 @@ import tempfile
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any, Iterator, NamedTuple, Optional
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "trial-08"))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "trial-08")]
 import admit  # noqa: E402
+import limit  # noqa: E402
 from admit import Contended, Lost, Record, Sample, Seen, StateError, Verdict  # noqa: E402
+from limit import SECOND, STAGES, count, one_of  # noqa: E402
 
 EXIT_CANCELLED = 88
-SECOND = 10**9
-STAGES = {"graceful": "TERM", "forced": "KILL"}
-NEVER = "0001-01-01T00:00:00Z"  # the start time of a container that never started
-FACTS = "{{.Id}}\t{{.Created}}\t{{.State.Status}}\t{{.State.StartedAt}}"
-FILE_LIMIT = 4096
-UNWATCHED = "After this client ends nobody watches the deadline until a later `enrolled.py recheck`"
-ERROR_LIMIT = 200
+FACTS = "{{.Id}}\t{{.Created}}\t{{.State.Status}}\t{{.State.StartedAt}}\t{{.State.ExitCode}}"
+LATE = 30  # seconds after which a missing act of the supervisor is worth a word
 base_say, base_parser = admit.say, admit.parser
+current: Optional["Enrolled"] = None  # the one client of this process
 
 
 def say(word: str, text: str = "") -> None:
     """The words of 08, but a hint must name the program that knows the contract."""
+    if word == "INTERRUPTED" and current and current.last:
+        text += (". The interruption itself stops nothing. If this run has started, its own supervisor keeps the deadline "
+                 "without any client, so the run can still be ended by its contract")  # fmt: skip
     base_say(word, text.replace("admit.py", "enrolled.py"))
 
 
-# ----------------------------------------------------------- the contract clock
-
-
-def clock() -> int:
-    """Nanoseconds on the monotonic clock. They mean nothing on another boot."""
-    return time.monotonic_ns()
-
-
-def boot_id() -> str:
-    try:
-        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
-            return fh.read().strip()
-    except OSError:
-        return ""
-
-
-class Now(NamedTuple):
-    clock: int
-    boot: str
-    generation: str
-
-
-def now() -> Now:
-    return Now(clock(), boot_id(), admit.identity.container_run_id())
+def wall() -> int:
+    """Seconds, for warnings only."""
+    return int(time.time())
 
 
 def seconds(nanoseconds: int) -> str:
     return f"{nanoseconds / SECOND:.1f} s"
 
 
-def decide(run: dict[str, Any], at: Now) -> str:
-    """What the contract allows at this moment. The only source of a stop.
+# ------------------------------------------------------------ times of the engine
 
-    `graceful` and `forced` mean that this one request may be sent. All other words
-    send nothing: unbound, stale, early, grace, ignored, ending, unanswered, refused.
-    """
-    contract, start, graceful, forced = run["contract"], run["start"], run["graceful"], run["forced"]
-    if start is None:
-        return "unbound"
-    last = forced or graceful
-    if last and last["reply"] != "accepted":
-        return last["reply"] or "unanswered"  # an intent without a reply may have been sent
-    if forced:
-        return "ending"
-    if at.boot != start["boot"] or at.generation != run["generation"] or at.clock < start["mark"]:
-        return "stale"
-    if graceful is None:
-        return "graceful" if at.clock - start["mark"] >= contract["maxRuntime"] * SECOND else "early"
-    if at.clock < graceful["graceMark"]:
-        return "stale"
-    if at.clock - graceful["graceMark"] < contract["grace"] * SECOND:
-        return "grace"
-    return "forced" if contract["afterGrace"] == "kill" else "ignored"
+
+class Moment(NamedTuple):
+    second: int  # since the zero time of the engine
+    fraction: str  # nine digits, as the engine gave them
+
+
+NEVER = Moment(0, "0" * 9)  # the start time of a container that never started
+YEAR_1970 = 62135596800
+
+
+def moment(text: Any) -> Optional[Moment]:
+    """A real calendar time from 1970 on, NEVER for the zero time, None for anything else."""
+    match = isinstance(text, str) and re.fullmatch(
+        r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(?:Z|([+-])(\d\d):(\d\d))", text, re.ASCII)  # fmt: skip
+    if not match or int(match[9] or 0) > 23 or int(match[10] or 0) > 59:
+        return None
+    try:
+        local = (datetime(*map(int, match.groups()[:6])) - datetime(1, 1, 1)) // timedelta(seconds=1)
+    except ValueError:
+        return None
+    offset = (int(match[9]) * 3600 + int(match[10]) * 60) * (-1 if match[8] == "-" else 1) if match[8] else 0
+    found = Moment(local - offset, (match[7] or "").ljust(9, "0"))
+    if found.fraction == NEVER.fraction and 0 in (local, found.second):
+        return NEVER
+    return found if found.second >= YEAR_1970 else None
 
 
 # ---------------------------------------------------------------- contract file
@@ -115,98 +99,55 @@ def _word(value: Any) -> bool:
 
 
 def _stamp(value: Any) -> bool:
-    return isinstance(value, str) and value != NEVER and bool(
-        re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)", value, re.ASCII))  # fmt: skip
+    return moment(value) not in (None, NEVER)
 
 
-def _error(value: Any) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"[ !#-\[\]-~]{0,%d}" % ERROR_LIMIT, value))
-
-
-def plain(text: str) -> str:
-    """The start of an error text of the engine, in characters that need no escape.
-
-    Docker repeats the full ID in it, which would push the reason out of the limit.
-    """
-    short = re.sub(r"\b[0-9a-f]{64}\b", lambda match: match[0][:12], " ".join(text.split()))
-    return re.sub(r"[^ !#-\[\]-~]", "?", short[:ERROR_LIMIT].strip())
-
-
-def _one_of(*words: str) -> Any:
-    return lambda value: isinstance(value, str) and value in words
-
-
-_ns, _seconds = admit._count(0), admit._count(1, 7 * 86400)
-# Closed shapes. A tuple means: this or null. Nothing else may be in the file.
-CONTRACT = {"maxRuntime": _seconds, "grace": _seconds, "afterGrace": _one_of("kill", "leave")}
-START = {"startedAt": _stamp, "mark": _ns, "boot": _word}
-STOP = {
-    "reason": _one_of("deadline"), "at": admit._count(0, 1 << 40), "clock": _ns, "boot": _word, "runtime": _ns,
-    "reply": (_one_of("accepted", "unanswered", "refused"),), "error": (_error,),
-}  # fmt: skip
-GRACEFUL = {**STOP, "graceMark": (_ns,)}
-FORCED = {**STOP, "sinceGraceMark": _ns}
 OUTCOME = {
-    "word": _one_of("CANCELLED", "FINISHED", "RESULT-UNKNOWN", "NOT-STARTED"), "exitCode": (admit._count(0, 255),),
+    "word": one_of("CANCELLED", "FINISHED", "RESULT-UNKNOWN", "NOT-STARTED"), "exitCode": (count(0, 255),),
 }  # fmt: skip
-LAST = {
-    "token": admit.CHECKS["token"], "contract": CONTRACT, "graceful": GRACEFUL, "forced": (FORCED,), "outcome": (OUTCOME,),
-}  # fmt: skip
+STOPS = {stage: (limit.STOP,) for stage in STAGES}  # copied from the report at the end
+LAST = {"token": admit.CHECKS["token"], "contract": limit.CONTRACT, **STOPS, "outcome": (OUTCOME,)}
 RUN = {
     **LAST, "project": _word, "generation": _word, "engine": (_word,), "id": (admit.CHECKS["id"],), "created": (_stamp,),
-    "start": (START,), "graceful": (GRACEFUL,),
+    "startedAt": (_stamp,), "startChanged": lambda value: type(value) is bool,
 }  # fmt: skip
-FILE = {"version": lambda value: type(value) is int and value == 1, "run": (RUN,), "lastDecision": (LAST,)}
-
-
-def wrong(value: Any, shape: Any, name: str) -> list[str]:
-    """The names of all fields that are missing, unknown or not allowed."""
-    if isinstance(shape, tuple):
-        return [] if value is None else wrong(value, shape[0], name)
-    if not isinstance(shape, dict):
-        return [] if shape(value) else [name]
-    if not isinstance(value, dict):
-        return [name]
-    found = [f"{name}.{key}" for key in sorted(set(value) ^ set(shape), key=str)]
-    return found + [bad for key in shape if key in value for bad in wrong(value[key], shape[key], f"{name}.{key}")]
+FILE = {"version": count(2, 2), "run": (RUN,), "lastStop": (LAST,)}
 
 
 def contradictions(run: dict[str, Any]) -> list[str]:
-    """Fields that are fine alone but not together. Such a file authorises nothing."""
-    contract, graceful, forced = run["contract"], run["graceful"], run["forced"]
-    found = []
-    if "start" in run:
-        start, known = run["start"], [run[key] is not None for key in ("engine", "id", "created")]
-        found += ["id"] if any(known) != all(known) else []
-        found += ["start"] if start and not all(known) else []
-        found += ["graceful"] if graceful and not start else []
-        if start and graceful and (graceful["boot"] != start["boot"] or (
-                graceful["runtime"] != graceful["clock"] - start["mark"])):  # fmt: skip
-            found.append("graceful.runtime")
-    if graceful:
-        found += ["graceful.runtime"] if graceful["runtime"] < contract["maxRuntime"] * SECOND else []
-        found += ["graceful.graceMark"] if (graceful["reply"] == "accepted") != (graceful["graceMark"] is not None) else []
-    if forced:
-        if not graceful or graceful["reply"] != "accepted" or contract["afterGrace"] != "kill":
-            found.append("forced")
-        elif graceful["graceMark"] is not None and (
-                forced["boot"] != graceful["boot"] or forced["sinceGraceMark"] < contract["grace"] * SECOND
-                or forced["sinceGraceMark"] != forced["clock"] - graceful["graceMark"]):  # fmt: skip
-            found.append("forced.sinceGraceMark")
-    for stage in STAGES:
-        if run[stage] and (run[stage]["error"] is not None) != (run[stage]["reply"] == "refused"):
-            found.append(f"{stage}.error")
+    """Fields that are fine alone but not together."""
+    found = limit.contradictions(run["contract"], run["graceful"], run["forced"])
+    outcome = run["outcome"]
+    if outcome and (outcome["word"] == "CANCELLED" and not run["graceful"]
+                    or outcome["word"] in ("RESULT-UNKNOWN", "NOT-STARTED") and outcome["exitCode"] is not None):  # fmt: skip
+        found.append("outcome")
     return found
 
 
 def check(data: Any) -> dict[str, Any]:
     """The same data, or ValueError. Used on every read and before every write."""
-    found = wrong(data, FILE, "file")
+    found = limit.wrong(data, FILE, "file")
     if not found:
-        found = [name for key in ("run", "lastDecision") if data[key] for name in contradictions(data[key])]
+        found = [name for key in ("run", "lastStop") if data[key] for name in contradictions(data[key])]
+        run = data["run"]
+        if run:
+            known = [run[key] is not None for key in ("engine", "id", "created")]
+            found += ["id"] if any(known) != all(known) or (run["startedAt"] and not all(known)) else []
+            if run["startChanged"] and run["outcome"] and run["outcome"]["word"] != "RESULT-UNKNOWN":
+                found.append("outcome")
     if found:
         raise ValueError(f"missing, wrong or contradicting fields: {', '.join(found)[:200]}")
     return data
+
+
+def active(data: dict[str, Any], token: Optional[str]) -> Optional[dict[str, Any]]:
+    """The latest enrolled run, if it is this one."""
+    return data["run"] if data["run"] and data["run"]["token"] == token else None
+
+
+def earlier(data: dict[str, Any], token: Optional[str]) -> Optional[dict[str, Any]]:
+    """The history entry, if it is about this run. That run is over."""
+    return data["lastStop"] if data["lastStop"] and data["lastStop"]["token"] == token else None
 
 
 class NotWritten(Contended):
@@ -216,8 +157,8 @@ class NotWritten(Contended):
 class Contracts:
     """`enrolled.json` beside the slot record. Every write is made under the lock of the slot.
 
-    It keeps the latest enrolled run and, of the runs before it, only the last one
-    that had a stop decision. The slot record keeps its shape of 08.
+    It keeps the latest enrolled run and, of the runs before it, only the last one with a
+    requested stop. Nothing in it can permit a stop. The slot record keeps its shape of 08.
     """
 
     def __init__(self, slot: admit.Slot) -> None:
@@ -229,16 +170,17 @@ class Contracts:
             with open(self.path, encoding="utf-8") as fh:
                 return check(json.load(fh))
         except FileNotFoundError:
-            return {"version": 1, "run": None, "lastDecision": None}
+            return {"version": 2, "run": None, "lastStop": None}
         except (OSError, ValueError, RecursionError) as exc:
             slot = "held" if self.slot.load() else "unchanged"
-            raise StateError(f"the contract file {self.path} is not usable ({exc}), so nothing is sent", slot) from exc
+            raise StateError(f"the contract file {self.path} is not usable ({exc}), so nothing is read, removed or released",
+                             slot) from exc  # fmt: skip
 
     def _store(self, data: dict[str, Any]) -> None:
         temporary = None
         try:
             text = json.dumps(check(data), indent=1)
-            if len(text) >= FILE_LIMIT:
+            if len(text) >= limit.FILE_LIMIT:
                 raise ValueError(f"it would have {len(text)} bytes")
             fd, temporary = tempfile.mkstemp(prefix="enrolled.", dir=self.slot.dir)  # mode 0600
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -256,90 +198,70 @@ class Contracts:
     def _lock(self) -> Any:
         return self.slot.lock(time.monotonic() + admit.QUICK)
 
+    def agree(self, record: Record, run: dict[str, Any]) -> None:
+        known = (("project", self.slot.project), ("generation", record.generation), ("engine", record.engine), ("id", record.id))
+        differs = [name for name, value in known if None not in (value, run[name]) and value != run[name]]
+        if differs:
+            raise StateError(f"{self.path} and the slot record differ in {', '.join(differs)}, so nothing is read, removed or "
+                             "released", "held")  # fmt: skip
+
     @contextmanager
-    def own(self, token: str) -> Iterator[tuple[Record, dict[str, Any], dict[str, Any]]]:
-        """Under the lock: the slot record and the contract, both of this run."""
+    def own(self, token: str) -> Iterator[tuple[Record, dict[str, Any]]]:
+        """Under the lock: the slot record and the contract, both of this run. Then the write."""
         with self._lock():
             record, data = self.slot._own(token), self.load()
-            run = data["run"]
-            if run is None or run["token"] != token:
+            run = active(data, token)
+            if run is None:
                 raise Lost("this run has no contract on file")
-            same = [("project", self.slot.project), ("generation", record.generation)]
-            if run["id"]:
-                same += [("engine", record.engine), ("id", record.id)]
-            differs = [name for name, value in same if run[name] != value]
-            if differs:
-                raise StateError(f"{self.path} and the slot record differ in {', '.join(differs)}, nothing is sent", "held")
-            yield record, data, run
+            self.agree(record, run)
+            yield record, run
+            self._store(data)
 
-    def enroll(self, token: str, contract: dict[str, Any]) -> None:
+    def enroll(self, token: str, contract: dict[str, Any]) -> dict[str, Any]:
         with self._lock():
             record, data = self.slot._own(token), self.load()
             if record.phase != "reserved":
                 raise Lost(f"the slot is now {record}")
             old = data["run"]
             if old and old["graceful"]:
-                data["lastDecision"] = {key: old[key] for key in LAST}
-            data["run"] = {**dict.fromkeys(RUN), "token": token, "project": self.slot.project,
+                data["lastStop"] = {key: old[key] for key in LAST}
+            data["run"] = {**dict.fromkeys(RUN), "token": token, "project": self.slot.project, "startChanged": False,
                            "generation": record.generation, "contract": contract}  # fmt: skip
             self._store(data)
+            return data["run"]
 
     def identify(self, token: str, cid: str, created: str) -> None:
         """Binds the contract to one container, before its start is allowed."""
-        with self.own(token) as (record, data, run):
+        with self.own(token) as (record, run):
             if record.phase != "created" or record.id != cid or run["id"]:
                 raise Lost(f"the slot is now {record}")
             run.update(engine=record.engine, id=record.id, created=created)
-            self._store(data)
 
-    def bind(self, token: str, start: dict[str, Any]) -> None:
-        with self.own(token) as (_, data, run):
-            if run["start"] is None:
-                run["start"] = start
-                self._store(data)
+    def bind(self, token: str, started: str) -> None:
+        with self.own(token) as (_, run):
+            run["startedAt"] = run["startedAt"] or started
 
-    def claim(self, token: str, stage: str) -> bool:
-        """Records the intent. Only the client that gets True may send this one request."""
-        with self.own(token) as (record, data, run):
-            at = now()
-            if record.phase != "running" or decide(run, at) != stage:
-                return False
-            entry = {"reason": "deadline", "at": int(time.time()), "clock": at.clock, "boot": at.boot,
-                     "runtime": at.clock - run["start"]["mark"], "reply": None, "error": None}  # fmt: skip
-            if stage == "graceful":
-                entry["graceMark"] = None
-            else:
-                entry["sinceGraceMark"] = at.clock - run["graceful"]["graceMark"]
-            run[stage] = entry
-            self._store(data)
-            return True
+    def mark_changed(self, token: str) -> None:
+        with self.own(token) as (_, run):
+            run["startChanged"] = True
 
-    def note_reply(self, token: str, stage: str, reply: dict[str, Any]) -> None:
-        with self.own(token) as (_, data, run):
-            if run[stage] and run[stage]["reply"] is None:
-                run[stage].update(reply)
-                self._store(data)
-
-    def note_outcome(self, token: str, word: str, exit_code: Optional[int]) -> None:
-        """After the slot was given back. A newer run may have moved this one already."""
+    def close(self, token: str, outcome: dict[str, Any], stops: dict[str, Any]) -> None:
+        """After the slot was given back. Only the client that did that comes here."""
         with self._lock():
             data = self.load()
-            run = find(data, token)
-            if run and run["outcome"] is None:
-                run["outcome"] = {"word": word, "exitCode": exit_code}
-                self._store(data)
+            run = active(data, token)
+            if run is None or run["outcome"]:
+                raise Lost("another run is on file already")
+            run.update(stops, outcome=outcome)
+            self._store(data)
 
 
-def find(data: dict[str, Any], token: Optional[str]) -> Optional[dict[str, Any]]:
-    return next((data[key] for key in ("run", "lastDecision") if data[key] and data[key]["token"] == token), None)
+def proven(record: Record, run: dict[str, Any]) -> bool:
+    """The result belongs to the bound start. A removal is requested only after that was verified."""
+    return bool(run["startedAt"] and not run["startChanged"] and record.removal)
 
 
-def may_have_worked(run: Optional[dict[str, Any]]) -> bool:
-    """A stop request that the engine did not refuse can have ended the run."""
-    return bool(run) and any(run[stage] and run[stage]["reply"] != "refused" for stage in STAGES)
-
-
-# ------------------------------------------------------------------- supervision
+# ------------------------------------------------------------------- observation
 
 
 class Facts(NamedTuple):
@@ -347,19 +269,23 @@ class Facts(NamedTuple):
     created: str
     state: str
     started: str
+    exit: int
 
 
 class Enrolled(admit.Admission):
     def __init__(self, options: argparse.Namespace) -> None:
+        global current
         super().__init__(options)
         self.contracts = Contracts(self.slot)
         self.last: Optional[dict[str, Any]] = None  # the contract of this run as last seen
         self.sent_start = False  # this client is the launcher and has sent the start
-        self.first_start: Optional[dict[str, Any]] = None  # its first verified look at the running work
-        self.unrecorded: dict[str, dict[str, Any]] = {}  # replies that the file does not have yet
-        self.outcome_missing = self.cancelled = False
+        self.first: Optional[str] = None  # the start that its first verified look showed
+        self.shown: Optional[dict[str, Any]] = None  # the report at the last verified look
+        self.mine: Optional[dict[str, Any]] = None  # stops and outcome of the run that this client gave back
+        self.word: Optional[str] = None  # the final outcome that was told
         self.told: set[str] = set()
-        self.eaten, self.blind = False, ""
+        self.pressed, self.blind = False, ""
+        current = self
 
     def once(self, key: str, word: str, text: str) -> None:
         if key not in self.told:
@@ -368,40 +294,38 @@ class Enrolled(admit.Admission):
 
     def contract(self) -> Optional[dict[str, Any]]:
         """The contract of the run of this client, None for a plain run of 08."""
-        for stage in list(self.unrecorded):
-            with suppress(Contended, Lost):
-                self.contracts.note_reply(self.token, stage, self.unrecorded[stage])
-                del self.unrecorded[stage]
-        run = find(self.contracts.load(), self.token)
-        for stage, reply in self.unrecorded.items():
-            if run and run[stage]:
-                run[stage].update(reply)
+        run = active(self.contracts.load(), self.token)
         self.last = run or self.last
         return run
 
+    def folder(self) -> str:
+        """The report directory of this run."""
+        return os.path.join(self.slot.dir, str(self.token))
+
     def facts(self, cid: str) -> tuple[Optional[Facts], str]:
+        """A fresh inspect, or a fixed word why not. The text of the engine goes nowhere."""
         answer = self.engine.call("container", "inspect", "--format", FACTS, cid)
         if not answer.ok:
-            return None, answer.reason
+            return None, "the engine refused `inspect`" if answer.refused else "no answer to `inspect`"
         parts = answer.out.strip().split("\t")
-        if len(parts) != 4 or not _stamp(parts[1]) or not (parts[3] == NEVER or _stamp(parts[3])):
-            return None, f"unexpected answer {answer.out[:200]!r}"
-        return Facts(*parts), ""
+        if (len(parts) != 5 or not admit.FULL_ID.fullmatch(parts[0]) or not _stamp(parts[1]) or parts[2] not in admit.STATES
+                or moment(parts[3]) is None or not re.fullmatch(r"[0-9]{1,3}", parts[4])):  # fmt: skip
+            return None, "the answer to `inspect` has an unusable time or an unexpected shape"
+        return Facts(*parts[:4], int(parts[4])), ""
 
     # ---------------------------------------------------- steps of the launcher
 
     def run(self) -> int:
         self.contracts.load()
-        if not _word(boot_id()):
-            raise StateError("the boot ID of the kernel cannot be read, so a runtime could not be counted", "unchanged")
         return super().run()
 
     def clear_to_create(self, engine: str) -> Record | int:
         options = self.options
         try:
-            self.contracts.enroll(self.token, {
+            self.last = self.contracts.enroll(self.token, {
                 "maxRuntime": options.max_runtime, "grace": options.grace, "afterGrace": options.after_grace})  # fmt: skip
-        except (Contended, Lost, StateError) as exc:
+            os.mkdir(self.folder(), 0o700)
+        except (Contended, Lost, StateError, OSError) as exc:
             return self.not_started(f"nothing was requested, the contract was not stored: {exc}")
         return super().clear_to_create(engine)
 
@@ -409,14 +333,15 @@ class Enrolled(admit.Admission):
         return self.back_out(Sample("NOT-STARTED", admit.EXIT_NOT_STARTED, text))
 
     def create_arguments(self, token: str, generation: str) -> list[str]:
-        """As in 08, and an init process, so that TERM reaches a command without a handler."""
-        verb, *rest = super().create_arguments(token, generation)[1:]
-        return ["container", verb, "--init", *rest]
+        """As in 08, plus the report directory and the supervisor before the command."""
+        arguments, command = super().create_arguments(token, generation), self.options.command
+        *options, image = arguments[: len(arguments) - len(command)]
+        return [*options, "--volume", f"{self.folder()}:{limit.TARGET}", image, *limit.invocation(self.last["contract"]), *command]
 
     def clear_to_start(self, record: Record) -> Optional[int]:
         facts, reason = self.facts(record.id)
-        if facts and (facts.id, facts.state, facts.started) != (record.id, "created", NEVER):
-            reason = f"the engine shows {facts.id[:64]} in the state {facts.state[:40]!r}, started at {facts.started}"
+        if facts and (facts.id, facts.state, moment(facts.started)) != (record.id, "created", NEVER):
+            reason = "the engine shows another container or one that has been started"
         if not reason:
             try:
                 self.contracts.identify(self.token, record.id, facts.created)
@@ -428,32 +353,119 @@ class Enrolled(admit.Admission):
         self.sent_start = ended is None
         return ended
 
-    def bind(self, record: Record, seen: Seen, run: dict[str, Any], verdict: Verdict) -> Verdict:
-        """Only here a start becomes the start of the contract. Only its own launcher comes here."""
-        if self.first_start is None:
-            if seen.state != "running":
-                return verdict
-            facts, reason = self.facts(record.id)
-            at = now()  # after the answer, so the mark is later than the real start
-            if facts and ((facts.id, facts.created, facts.state) != (record.id, run["created"], "running")
-                          or facts.started == NEVER):  # fmt: skip
-                reason = f"the engine shows {facts.state[:40]!r}, started at {facts.started}"
-            if reason or not _word(at.boot):
-                self.once("bind", "NOTE", f"the start is not bound to the contract yet: {reason or 'no boot ID'}")
-                return self.more(verdict, "Its start is not bound to the contract yet, so nothing can be stopped")
-            self.first_start = {"startedAt": facts.started, "mark": at.clock, "boot": at.boot}
-        try:
-            self.contracts.bind(record.token, self.first_start)
-        except Contended as exc:
-            self.once("bind-write", "NOTE", f"the start is not stored in the contract yet: {exc}")
-            return self.more(verdict, "Its start is not stored in the contract yet, so nothing can be stopped")
-        return self.more(verdict, f"{self.agreed(run)}. The runtime counts from now. {UNWATCHED}")
-
     # ---------------------------------------------------------- one verified look
 
-    @staticmethod
-    def more(verdict: Verdict, text: str, final: bool = False) -> Verdict:
-        return replace(verdict, text=f"{verdict.text}. {text}", final=final)
+    def _step(self, record: Record, withdraw: bool, deadline: float) -> Verdict:
+        run = self.contract()  # before the look, so that a late answer still finds out whose run it was
+        return super()._step(record, withdraw and not (run and run["startChanged"]), deadline)
+
+    def _judge(self, record: Record, seen: Seen, deadline: float) -> Verdict:
+        run = self.contract()
+        if run is None:  # a plain run of 08, or an enrolled one that has ended meanwhile
+            return self._lost() if self.last else super()._judge(record, seen, deadline)
+        self.contracts.agree(record, run)
+        # `_remove` verifies too, so what goes straight there needs no second question.
+        direct = seen.state in ("", "created", "removing") or (seen.state in admit.ENDED and record.phase == "cleaning")
+        held = None if direct else self.unproven(record, seen.state, run)
+        if held:
+            return held
+        verdict = super()._judge(record, seen, deadline)
+        if verdict.kind == "running" and seen.state in admit.WORKING:
+            verdict = self.watch(run, verdict)
+            self.look_at_memory(record)  # it decides nothing
+        return verdict
+
+    def _remove(self, record: Record, seen: Seen, deadline: float) -> Verdict:
+        run = self.contract()
+        if run is None:
+            return self._lost() if self.last else super()._remove(record, seen, deadline)
+        self.contracts.agree(record, run)
+        return self.unproven(record, seen.state, run) or super()._remove(record, seen, deadline)
+
+    def unproven(self, record: Record, state: str, run: dict[str, Any]) -> Optional[Verdict]:
+        """None when the container still shows the start of this contract, else why nothing follows.
+
+        A container in the state `created` must never have been started instead.
+        """
+        if run["startChanged"]:
+            return self.changed(record, run)
+        facts, reason = self.facts(record.id)
+        if facts is None:
+            return self.unverified(record, reason)
+        try:
+            self.shown, again = limit.read(self.folder(), run["contract"])
+        except ValueError as exc:
+            raise StateError(f"the report of the supervisor in {self.folder()} is not usable ({exc}), so nothing is read, removed "
+                             "or released", "held") from None  # fmt: skip
+        started, end = moment(facts.started), self.shown and self.shown["end"]
+        if again or facts.id != record.id or (run["created"] and moment(facts.created) != moment(run["created"])) or (
+                facts.state in admit.ENDED and end not in (None, facts.exit)):  # fmt: skip
+            return self.changed(record, run)  # the last one: the report is about a start with another end
+        if state == "created":
+            if facts.state != "created":
+                return self._held(record, "it has just changed its state, nothing was removed")
+            return self.changed(record, run) if started != NEVER or self.shown else None
+        if started == NEVER:
+            return self.unverified(record, "the engine shows no start time for a container that was started")
+        if run["startedAt"]:
+            if started != moment(run["startedAt"]):
+                return self.changed(record, run)
+        elif self.sent_start and self.refused is None:
+            # Only here a start becomes the start of the contract, also one that has ended.
+            self.first = self.first or facts.started
+            if started != moment(self.first):
+                return self.changed(record, run)
+            try:
+                self.contracts.bind(record.token, self.first)
+            except Contended as exc:
+                self.once("bind", "NOTE", f"the start is not stored in the contract yet: {exc}")
+                return self._held(record, "its start is not stored in the contract yet") if state in admit.ENDED else None
+            run["startedAt"] = self.first
+        elif state in admit.ENDED:
+            return self.by_person(record, "it has ended, but its start was never bound to the contract, so nobody can tell whose "
+                                  "result this is", "any start time, because no start was bound")  # fmt: skip
+        if state in admit.ENDED and facts.state not in admit.ENDED:
+            return self._held(record, "it has just changed its state, nothing was read or removed")
+        return None
+
+    def unverified(self, record: Record, reason: str) -> Verdict:
+        return self._held(record, f"its start could not be verified: {reason}. Nothing was read, removed or released",
+                          stuck=True, by_hand=True)  # fmt: skip
+
+    def changed(self, record: Record, run: dict[str, Any]) -> Verdict:
+        """The container no longer shows the start of this contract. That stays so for this token."""
+        if not run["startChanged"]:
+            run["startChanged"] = True  # `run` is also `self.last`
+            try:
+                self.contracts.mark_changed(record.token)
+            except (Contended, Lost) as exc:
+                say("NOTE", f"the contract file does not say yet that the start changed: {exc}")
+        text = "the container shows another start or another identity than the contract of this run"
+        if self.replayed or record.exitCode is not None:
+            text += (". It changed after the result was read, so the output that was shown and the exit code on record cannot be "
+                     "trusted")  # fmt: skip
+        return self.by_person(record, text, f"StartedAt {run['startedAt'] or 'not bound'}")
+
+    def by_person(self, record: Record, text: str, start: str) -> Verdict:
+        """Nothing more is possible from here, now and for later clients."""
+        created = self.last["created"] if self.last else None
+        shape = "{{.Id}} {{.Created}} {{.State.Status}} {{.State.StartedAt}} {{.State.ExitCode}}"
+        hints = (
+            f"look yourself, read only: docker container inspect --format '{shape}' {record.id}",
+            f"compare it with the contract: Created {created or 'not bound'}, {start}. A file `{limit.AGAIN}` in {self.folder()} "
+            "also means a second start",
+            "this trial has no built-in way out. A person decides what to keep. Once the container is gone, "
+            "`enrolled.py recheck` gives the slot back with an unknown result",
+        )
+        return Verdict("held", f"{text}. No output is read, no exit code is taken over, nothing is sent, removed or released",
+                       record.proof, "held", None, record.id, hints, final=True)  # fmt: skip
+
+    def _held(self, record: Record, *args: Any, **options: Any) -> Verdict:
+        """As in 08, but an exit code on record counts only for a proven start."""
+        verdict = super()._held(record, *args, **options)
+        return replace(verdict, exit_code=None) if self.last and not proven(record, self.last) else verdict
+
+    # ------------------------------------------------------------------ warnings
 
     @staticmethod
     def agreed(run: dict[str, Any]) -> str:
@@ -461,119 +473,44 @@ class Enrolled(admit.Admission):
         return (f"The contract: at most {contract['maxRuntime']} s, then TERM, then {contract['grace']} s of grace, then "
                 f"{'one KILL' if contract['afterGrace'] == 'kill' else 'nothing harder'}")  # fmt: skip
 
-    def _judge(self, record: Record, seen: Seen, deadline: float) -> Verdict:
-        run = self.contract()  # before anything is removed: a damaged file ends the client here
-        verdict = super()._judge(record, seen, deadline)
-        # `withdraw` keeps its promise of 08, it never stops a run. An entry without `start` is
-        # a `lastDecision`: that run is over and a newer one is on file, so 08 alone answers.
-        if run is None or "start" not in run or verdict.kind != "running" or (
-                seen.state not in admit.WORKING or self.options.verb == "withdraw"):  # fmt: skip
-            return verdict
-        verdict = self.supervise(record, seen, verdict, deadline)
-        if verdict.kind != "ended":
-            self.look_at_memory(record)  # after the contract, and it decides nothing
-        return verdict
+    @staticmethod
+    def requested(entry: dict[str, Any]) -> str:
+        return " ".join(
+            f"The supervisor of this start requested a {stage} stop ({name}) after {seconds(entry[stage]['elapsed'])}, at "
+            f"{admit.clock(entry[stage]['at'])}." for stage, name in STAGES.items() if entry[stage])  # fmt: skip
 
-    def supervise(self, record: Record, seen: Seen, verdict: Verdict, deadline: float) -> Verdict:
-        """The run works. Follows the contract, at most one request per call."""
-        run, at = self.contract(), now()
-        if run is None or "start" not in run:  # it may have moved since `_judge` read it
-            return verdict
-        word = decide(run, at)
-        if word == "unbound":
-            if self.sent_start and self.refused is None:
-                return self.bind(record, seen, run, verdict)
-            text = "Its start was never bound to the contract, so its runtime is not known and this trial never stops it"
-            self.once(word, "WARNING", f"{record.id}: {text}")
-            return self.more(verdict, text)
-        if word == "stale":
-            text = ("The bound start is from another boot, another run of this Box or the future, so its runtime is not "
-                    "known now and nothing is stopped")  # fmt: skip
-            self.once(word, "WARNING", f"{record.id}: {text}")
-            return self.more(verdict, text)
-        if word == "early":
-            return self.more(verdict, f"{self.agreed(run)}. It has run {seconds(at.clock - run['start']['mark'])}. "
-                             f"{UNWATCHED}")  # fmt: skip
-        if word == "grace":
-            return self.more(verdict, "It got the graceful stop and still has time to end")
-        if word == "ending":
-            return self.more(verdict, "The engine accepted the forced stop and the end is not verified yet")
-        if word == "refused":
-            return self.more(verdict, f"{self.requested(run)} It is not asked again and nothing harder follows, a person "
-                             "decides", final=True)  # fmt: skip
-        if word == "unanswered":
-            return self.lost_control(record, run)
+    def watch(self, run: dict[str, Any], verdict: Verdict) -> Verdict:
+        """The run works. Every line here is only a word, the wall time decides nothing."""
 
-        # `graceful`, `forced` or `ignored`. All three speak about the bound start, so
-        # it is verified now, right after the look that says `running`.
-        if seen.state != "running":
-            self.once("state", "WARNING", f"{record.id} is {seen.state}, nothing is sent to it")
-            return self.more(verdict, "Its time is over, but nothing is sent to a container in this state")
-        facts, reason = self.facts(record.id)
-        if facts is None:
-            return self._held(record, f"the start could not be verified, so no stop was sent: {reason}", stuck=True)
-        if (facts.id, facts.created) != (run["id"], run["created"]):
-            return self._held(record, f"no stop was sent. The engine shows {facts.id[:64]} created at {facts.created}, the "
-                              f"contract says {run['created']}", stuck=True, by_hand=True)  # fmt: skip
-        if facts.started != run["start"]["startedAt"]:
-            text = (f"It was started again at {facts.started}. That is another run, the contract covers only the start at "
-                    f"{run['start']['startedAt']}, so nothing is sent")  # fmt: skip
-            self.once("restart", "WARNING", f"{record.id}: {text}")
-            return self.more(verdict, text)
-        if facts.state != "running":
-            return self.more(verdict, "It has just changed its state, nothing was sent")
-        if word == "ignored":
-            return self.more(verdict, "It ignored the graceful stop and its grace is over. The contract allows nothing "
-                             "harder, a person decides", final=True)  # fmt: skip
-        return self.stop(record, word, verdict, deadline)
+        def more(text: str, final: bool = False) -> Verdict:
+            return replace(verdict, text=f"{verdict.text}. {text}", final=final)
 
-    def stop(self, record: Record, stage: str, verdict: Verdict, deadline: float) -> Verdict:
-        """The only place that sends a stop. The caller has just verified the target.
-
-        The intent is written first, one client wins that write and sends one
-        request. Nobody repeats it, whatever the answer is.
-        """
-        try:
-            mine = self.contracts.claim(record.token, stage)
-        except Contended as exc:
-            self.once(f"claim {type(exc).__name__}", "NOT-SENT",
-                      f"the {stage} stop is due, but its record cannot be written, so nothing was sent: {exc}")  # fmt: skip
-            return self.more(verdict, f"The {stage} stop is due but was not sent, its record cannot be written. A later look "
-                             "may try again")  # fmt: skip
-        if not mine:
-            return self.more(verdict, "Another client moved the contract on, this one only watches")
-        answer = self.engine.call("container", "kill", "--signal", STAGES[stage], record.id)
-        word = "accepted" if answer.ok else "refused" if answer.refused else "unanswered"
-        reply: dict[str, Any] = {"reply": word, "error": plain(answer.err) if answer.refused else None}
-        if stage == "graceful":
-            reply["graceMark"] = clock() if answer.ok else None
-        say("STOP", f"deadline: one {stage} stop ({STAGES[stage]}) for {record.id}, {word}{'' if answer.ok else ': '}"
-            f"{'' if answer.ok else answer.reason}")  # fmt: skip
-        try:
-            self.contracts.note_reply(record.token, stage, reply)
-        except (Contended, Lost, StateError) as exc:
-            self.unrecorded[stage] = reply
-            say("NOT-RECORDED", f"the {stage} stop was sent and is {word}, but the contract file lacks this answer: {exc}")
-        if answer.refused:  # the refusal means either an ended run or one that goes on
-            return self._judge(record, self.engine.look(record), deadline)
-        if not answer.ok:
-            return self.lost_control(record, self.contract())
-        return self.more(verdict, f"The engine accepted the {stage} stop and the end is not verified yet")
-
-    def requested(self, run: dict[str, Any]) -> str:
-        """One sentence per stop request on file."""
-        parts = []
-        for stage in STAGES:
-            entry = run[stage]
-            if entry:
-                error = f" ({entry['error']})" if entry["error"] else ""
-                parts.append(f"One {stage} stop was requested at {admit.clock(entry['at'])} after "
-                             f"{seconds(entry['runtime'])}, reply: {entry['reply'] or 'unanswered'}{error}.")  # fmt: skip
-        return " ".join(parts)
-
-    def lost_control(self, record: Record, run: Optional[dict[str, Any]]) -> Verdict:
-        text = f"control is lost. {self.requested(run) if run else ''} It may still take effect. Nothing is sent again and "
-        return self._held(record, text + "nothing harder follows", by_hand=True)
+        if run["startedAt"] is None:
+            if self.first:
+                return more("Its start is not stored in the contract yet")
+            text = "Its start was never bound to the contract, so its result cannot be told apart from that of a later start"
+            self.once("unbound", "WARNING", f"{verdict.container}: {text}")
+            return more(text)
+        report, contract, at = self.shown, run["contract"], wall()
+        graceful, forced = (report[stage] if report else None for stage in STAGES)
+        if forced and at >= forced["at"] + LATE:
+            return more(f"{self.requested(report)} It still works, a person decides", final=True)
+        if graceful and contract["afterGrace"] == "leave" and at >= graceful["at"] + contract["grace"]:
+            return more(f"{self.requested(report)} It ignored that, its grace is over and the contract allows nothing harder, a "
+                        "person decides", final=True)  # fmt: skip
+        if report and report["fault"]:
+            self.once("fault", "WARNING", "the supervisor of this run cannot read its clock, so it does not end the run any more. "
+                      "Nothing is sent from here")  # fmt: skip
+        elif not forced:
+            began = report["began"] if report else moment(run["startedAt"]).second - YEAR_1970
+            due = graceful["at"] if graceful else began + contract["maxRuntime"]
+            if at >= due + contract["grace"] + LATE:
+                self.once("late", "WARNING", "the time of this run is over by the wall clock, but its supervisor has not acted. "
+                          "Nothing is sent from here")  # fmt: skip
+        if graceful:
+            return more(f"{self.requested(report)} Its end is not verified yet")
+        return more(f"{self.agreed(run)}. The supervisor inside the run keeps that deadline, no client is needed for it and "
+                    "nothing is sent from here")  # fmt: skip
 
     def look_at_memory(self, record: Record) -> None:
         """Warns about the whole Project. Nothing here can reach a stop."""
@@ -586,92 +523,118 @@ class Enrolled(admit.Admission):
             return
         self.blind = ""
         reserve = admit.reserve_bytes(memory.limit, record.reservePercent)
-        eaten = memory.headroom < reserve
-        if eaten != self.eaten:
+        pressed = memory.headroom < reserve
+        if pressed != self.pressed:
             numbers = f"effective={memory.effective} headroom={memory.headroom} reserve={reserve} limit={memory.limit}"
-            if eaten:
+            if pressed:
                 say("WARNING", f"the reserve of this Project is in use: {numbers}. This is the whole Project, it cannot say "
                     "which process. Nothing is stopped for it, new heavy runs are refused meanwhile")  # fmt: skip
             else:
                 say("CALM", f"the reserve of this Project is free again: {numbers}")
-        self.eaten = eaten
+        self.pressed = pressed
 
     # --------------------------------------------------------- end and the result
 
     def _ended(self, record: Record, text: str, deadline: float) -> Verdict:
+        run = self.contract()
+        if run is None:
+            return super()._ended(record, text, deadline)
+        now = self.slot.load()  # another client may have requested the removal since the look
+        trusted = proven(now if now and now.token == record.token else record, run)
+        try:
+            report, again = limit.read(self.folder(), run["contract"])
+        except ValueError as exc:  # its container is gone, so it cannot hold the slot for ever
+            say("NOTE", f"the report of the supervisor is not usable ({exc}), so the result is not known")
+            report, again = None, True
         verdict = super()._ended(record, text, deadline)
-        if verdict.kind == "ended":
-            try:
-                self.contract()  # another client may have sent a stop since the look
-                word = ("NOT-STARTED" if verdict.proof == "never" else "CANCELLED" if may_have_worked(self.last)
-                        else "RESULT-UNKNOWN" if verdict.proof == "unknown" else "FINISHED")  # fmt: skip
-                self.contracts.note_outcome(record.token, word, verdict.exit_code)
-            except (Contended, StateError):
-                self.outcome_missing = True
+        if verdict.kind != "ended":
+            return verdict
+        if run["startChanged"] or verdict.proof != "never" and (again or not trusted):
+            verdict = replace(verdict, proof="unknown", exit_code=None)
+        if verdict.slot != "free":
+            return verdict  # the client that gave it back tells the outcome
+        stops = {stage: report[stage] if report else None for stage in STAGES}
+        word = ("NOT-STARTED" if verdict.proof == "never" else "RESULT-UNKNOWN" if verdict.proof == "unknown"
+                else "CANCELLED" if stops["graceful"] else "FINISHED")  # fmt: skip
+        if word == "FINISHED" and report is None:
+            say("NOTE", f"there is no report of its supervisor. With the exit code {limit.NOT_RUN} the command did not run")
+        self.mine = {**stops, "outcome": {"word": word, "exitCode": verdict.exit_code}}
+        try:
+            self.contracts.close(record.token, self.mine["outcome"], stops)
+        except (Contended, Lost, StateError) as exc:
+            say("NOTE", f"the contract file lacks the outcome of this run, the RESULT line has it: {exc}")
+        else:
+            limit.clean(self.folder())
         return verdict
 
-    def report(self, verdict: Verdict) -> int:
+    def filed(self) -> Optional[dict[str, Any]]:
+        """What the file says about this run. Its outcome follows right after the slot was given back."""
+        until = time.monotonic() + admit.QUICK
         with suppress(StateError):
-            self.contract()
-        run = self.last
-        stage = next((stage for stage in ("forced", "graceful") if run and run[stage]), None)
-        for name, reply in self.unrecorded.items():
-            say("NOTE", f"the contract file lacks the answer to the {name} stop, it was: {reply['reply']}")
-        if self.outcome_missing:
-            say("NOTE", "the contract file lacks the outcome of this run, the RESULT line has it")
-        if stage is None:
+            while True:
+                data = self.contracts.load()
+                entry = active(data, self.token) or earlier(data, self.token)
+                if entry is None or entry["outcome"] or time.monotonic() >= until:
+                    return entry
+                record = self.slot.load()
+                if record and record.token == self.token:
+                    return entry
+                time.sleep(0.02)
+        return None
+
+    def report(self, verdict: Verdict) -> int:
+        entry = self.mine or self.filed()
+        outcome = entry and entry["outcome"]
+        if not outcome:
             return super().report(verdict)
-        code = verdict.exit_code
-        details = {"token": self.token, "container": verdict.container, "stop": stage,
-                   "stop_reply": run[stage]["reply"] or "unanswered"}  # fmt: skip
-        if verdict.kind == "running":
-            say("RUNNING", f"{verdict.text}. The slot stays held, look again with: enrolled.py recheck --wait 500")
-            return admit.result("RUNNING", "held", admit.EXIT_RUNNING, **details)
-        if verdict.kind in ("held", "lost"):
-            say("UNCERTAIN", f"{verdict.text}. {'The slot stays held' if verdict.kind == 'held' else 'Nothing was released'}")
-            for hint in verdict.hints:
-                say("HINT", hint)
-            return admit.result("UNCERTAIN", verdict.slot, admit.EXIT_UNCERTAIN, **details, command_exit=code)
-        if not may_have_worked(run):
-            return super().report(replace(verdict, text=f"{verdict.text}. {self.requested(run)} So it did not end the run"))
-        self.cancelled = True
+        self.word, code = outcome["word"], outcome["exitCode"]
+        if not self.mine:  # an old look must not contradict what is on file
+            proof = {"NOT-STARTED": "never", "RESULT-UNKNOWN": "unknown"}.get(self.word, "ran")
+            verdict = Verdict("ended", "another client finished the cleanup", proof, "unchanged", code,
+                              verdict.container or (self.last or {}).get("id"))  # fmt: skip
+        if entry["graceful"]:
+            verdict = replace(verdict, text=f"{verdict.text}. {self.requested(entry)}")
+        if self.word != "CANCELLED":
+            return super().report(verdict)
         known = "unknown" if code is None else code
-        say("CANCELLED", f"exit code {known}, {verdict.text}. {self.requested(run)} It cannot be told from here whether the "
-            "command had finished by itself")  # fmt: skip
-        return admit.result("CANCELLED", verdict.slot, EXIT_CANCELLED, **details, command_exit=known)
+        say("CANCELLED", f"exit code {known}, {verdict.text} It cannot be told whether the command had finished by itself")
+        return admit.result("CANCELLED", verdict.slot, EXIT_CANCELLED, token=self.token, container=verdict.container,
+                            stop="forced" if entry["forced"] else "graceful", command_exit=known)  # fmt: skip
 
     # ------------------------------------------------------------------ recovery
 
     def recheck(self, withdraw: bool = False) -> int:
         self.contracts.load()
         code = super().recheck(withdraw)
-        return EXIT_CANCELLED if self.cancelled else code
+        return code if self.word is None else {"CANCELLED": EXIT_CANCELLED, "RESULT-UNKNOWN": admit.EXIT_RESULT_UNKNOWN}.get(
+            self.word, 0)  # fmt: skip
 
     def status(self) -> int:
         """The slot of 08 and the contract. No engine call, so it proves nothing about the run."""
         data, record = self.contracts.load(), self.slot.load()
-        run, last = data["run"], data["lastDecision"]
-        if run is None or (record and record.token != run["token"]):
-            say("CONTRACT", "the run that holds the slot has none, nothing stops it" if record else "none")
+        run = data["run"]
+        holds = active(data, record.token) if record else None
+        if not holds:
+            say("CONTRACT", "the run that holds the slot has none, nothing here ends it" if record else "none")
         if run:
-            holds = record is not None and record.token == run["token"]
-            say("CONTRACT", f"{'the run in the slot' if holds else 'an earlier run'} {run['token']}. {self.agreed(run)}")
-            start = run["start"]
-            if start:
-                ran = f", {seconds(now().clock - start['mark'])} ago" if holds and decide(run, now()) != "stale" else ""
-                say("CONTRACT", f"bound to the start at {start['startedAt']}{ran}")
-            else:
-                say("CONTRACT", "no start is bound, so nothing can be stopped")
-            self.decisions("STOP", run)
-        if last:
-            self.decisions("LAST-DECISION", last)
+            say("CONTRACT", f"{'the run in the slot' if holds else 'an earlier run'} {run['token']}. {self.agreed(run)}. "
+                f"{'Bound to the start at ' + run['startedAt'] if run['startedAt'] else 'No start is bound'}")  # fmt: skip
+            if run["startChanged"]:
+                say("CONTRACT", "its container showed another start or another identity, so its result is not known")
+            self.tell("OUTCOME", run)
+        if data["lastStop"]:
+            self.tell("LAST-STOP", data["lastStop"])
+        if holds and record.exitCode is not None and not proven(record, holds):
+            shown = replace(record, exitCode=None)  # not a proven one, so 08 does not get to show it
+            self.slot.load = lambda: shown
         return super().status()
 
-    def decisions(self, word: str, run: dict[str, Any]) -> None:
-        if run["graceful"]:
-            outcome = run["outcome"]
-            end = f"{outcome['word']}, exit code {outcome['exitCode']}" if outcome else "not on file"
-            say(word, f"run {run['token']}: {self.requested(run)} Reason: deadline. Outcome: {end}")
+    def tell(self, word: str, entry: dict[str, Any]) -> None:
+        outcome = entry["outcome"]
+        if outcome or entry["graceful"]:
+            code = "unknown" if not outcome or outcome["exitCode"] is None else outcome["exitCode"]
+            say(word, f"run {entry['token']}: {outcome['word'] if outcome else 'not on file'}, exit code {code}. "
+                f"{self.requested(entry)}")  # fmt: skip
 
 
 # --------------------------------------------------------------------------- CLI
@@ -686,10 +649,9 @@ def parser() -> argparse.ArgumentParser:
     run = verbs["run"]
     run.usage = ("enrolled.py run --demand SIZE --image IMAGE --max-runtime SECONDS --grace SECONDS "
                  "--after-grace kill|leave [options] -- COMMAND...")  # fmt: skip
-    run.add_argument("--max-runtime", type=admit.bounded(1, 7 * 86400, int), required=True,
-                     help="whole seconds from the verified start, then the run is stopped")  # fmt: skip
-    run.add_argument("--grace", type=admit.bounded(1, 3600, int), required=True, help="whole seconds between TERM and more")
-    run.add_argument("--after-grace", choices=("kill", "leave"), required=True, help="one KILL, or leave it to a person")
+    run.add_argument("--max-runtime", type=limit.runtime, required=True, help="whole seconds, then its supervisor ends the run")
+    run.add_argument("--grace", type=limit.grace, required=True, help="whole seconds between TERM and more")
+    run.add_argument("--after-grace", choices=limit.AFTER, required=True, help="one KILL, or leave it to a person")
     return top
 
 
