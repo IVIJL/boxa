@@ -1,6 +1,6 @@
 # 15 — Queue, Resume, /compact and side chat respect target and mode
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
