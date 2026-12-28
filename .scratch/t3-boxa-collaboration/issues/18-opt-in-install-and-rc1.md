@@ -1,6 +1,6 @@
 # 18 — Install RC1 by choice, return to today's Lab, protocol for the host
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
@@ -48,3 +48,5 @@ From issue 16: the Lab's real start must write `look` into the `boxa-lab` meta t
 So far only `scripts/t3-client/e2e/start.py` does. The browser step `panel` in
 `e2e/steps.sh` was simplified and has not run since.
 From issue 15: its host checks belong into `HOST-rc1.md`.
+From issue 17: the browser step `terminal` misses a thread changed while waiting and the
+drawer in a running Boxa. Its host checks belong into `HOST-rc1.md` too.
