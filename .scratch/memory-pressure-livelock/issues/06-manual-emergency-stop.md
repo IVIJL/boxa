@@ -1,6 +1,6 @@
 # 06 — Offer an explicit emergency stop for one verified Project
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -16,11 +16,11 @@ button in this issue.
 
 ## Acceptance criteria
 
-- [ ] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
-- [ ] Bypass unrelated sweeps, Inner discovery and exec before they can block. Require a fresh verified outer ID and start generation, recheck after confirmation, and target by ID. Fail closed on replacement, restart, unknown state or identity mismatch. Document the remaining race if the engine cannot atomically check the generation.
-- [ ] Use one bounded [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) with short explicit grace and an independent total client deadline including verification. Exclude the user's time at the prompt. No blind kill or retry on timeout. A blocked daemon returns an actionable, unverified outcome.
-- [ ] Preserve the stopped outer object and volumes. No rm, prune or implicit restart. Report skipped closeout, including Compose, network windows, Agent-browser and OOM capture. Explain how to inspect, reconcile and resume safely before ordinary cleanup.
-- [ ] Prove refusal, exact targeting, generation changes during confirmation, Docker timeout with late success, retained volumes and no cross-Project effects using fakes. A live trial requires the [separate host checks](../host-checks.md).
+- [x] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
+- [x] Bypass unrelated sweeps, Inner discovery and exec before they can block. Require a fresh verified outer ID and start generation, recheck after confirmation, and target by ID. Fail closed on replacement, restart, unknown state or identity mismatch. Document the remaining race if the engine cannot atomically check the generation.
+- [x] Use one bounded [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) with short explicit grace and an independent total client deadline including verification. Exclude the user's time at the prompt. No blind kill or retry on timeout. A blocked daemon returns an actionable, unverified outcome.
+- [x] Preserve the stopped outer object and volumes. No rm, prune or implicit restart. Report skipped closeout, including Compose, network windows, Agent-browser and OOM capture. Explain how to inspect, reconcile and resume safely before ordinary cleanup.
+- [x] Prove refusal, exact targeting, generation changes during confirmation, Docker timeout with late success, retained volumes and no cross-Project effects using fakes. A live trial requires the [separate host checks](../host-checks.md).
 
 ## Blocked by
 
@@ -109,3 +109,18 @@ Open, not part of this fix:
 - The same clash exists outside the emergency stop: the general help, the port 80 message, the listing of exited Containers, `README.md` and `docs/networking.md` advise `boxa <project>` or `boxa <name>`, which is a command for a Project named like one. Not changed here, for triage.
 - A zero time written with a `+00:00` offset is refused too, without a test of its own. A `created` Container with the zero time now gets "never started" as its reason, still a refusal.
 - H5 and H5a are not run. The host form of the binds and of the volume, the limit at a real stall, the kept volume and the start afterwards stay unverified.
+
+2026-12-28 — Targeted check by Codex of `3c3c101..2391f6a` in the original checkout: all four findings of the earlier check are fixed, no new blocking finding in the scope of 06, `git diff --check` clean. The issue is `done`. The five criteria are ticked for the proof that they ask for, which is fakes: a fake `docker` on a real pty in an offline container. Nothing here is a live emergency stop.
+
+Evidence of the check on `2391f6a`:
+
+- `tests/test_stop_force_pty.py` on a real Linux pty with the fake `docker` in an offline inner container, 32 of 32 in 24.906 s, with Ctrl-C at all three queries.
+- Ten more cases on a pty outside the suite. The zero time with `+00:00`, the zero fraction with `-00:00`, `created` with a zero fraction and `+00:00`, another folder, a missing `auto` and `auto true` were all refused after one inspect, with no question and no stop. For `uninstall`, `prune`, `foo-bar` from a folder `foo_bar`, and `App` with spaces, diacritics, quotes, `&` and a backslash in the parent path the calls were exactly the query by name, the query by ID, one simulated stop by ID, the last query by ID, and the advice was plain `boxa` in the verified folder. No printed command was run.
+- An eleventh case with a mock file directly at `/etc/boxa/identity.json` in an offline inner container, without both variables and with the unmodified path in the CLI: exit 1, no Docker call.
+- The final query template of `2391f6a` on Docker 29.10.2 inside the Box, against its own temporary offline inner object with `--rm`: the same answers by name and by ID, the exact bind and `auto true`, the object was gone afterwards. The `auto false` answer on an engine comes from the check of `3c3c101` with the extended template.
+
+Still open before a release, not part of this issue any more:
+
+- H4a, H5 and H5a in the [host checks](../host-checks.md). Missing: Docker Desktop on the host, the real form of the binds and of the named volume, that the volume stays and the Project starts again after the stop, macOS, and the behaviour at a real stall.
+- The short window between the second check and the stop stays, as documented.
+- The clash of a Project name with a command in the general help, the port 80 message, the listing of exited Containers, `README.md` and `docs/networking.md` needs its own triage before a release. The parser and the other commands were not changed in this batch.
