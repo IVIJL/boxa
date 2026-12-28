@@ -1,6 +1,6 @@
 # 16 — Projekty, Czech texts and the Lab's look in the new client
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
