@@ -173,24 +173,43 @@ call. For example:
 
 - Withdrawn from `reserved`: no request was allowed, so there is no engine, ID, refusal,
   removal or exit code.
-- A refused `create`: there is no container, so no ID, removal or exit code.
+- A refused `create`: it is only on record while no container of the run is known, so no
+  ID, removal or exit code.
 - Withdrawn from `creating` without a refusal: the engine is known. An ID can have been
   found late, and a removal needs that ID.
 
-Only the first two free the slot without a question to the engine, and only without an ID.
+Only the first one frees the slot without a question to the engine, and only without an ID.
 This finds a contradiction, not a record that somebody rewrote into another consistent one.
-When another client has already recorded the ID of a container, a later refusal of `create`
-is not recorded as a proof. Then the engine decides about that container.
+
+**A refused `create` does not prove on its own that there is no container.** The refusal is
+recorded, the run sends neither `start` nor a second `create`, and the run is withdrawn. Then
+one look by its token decides, with the same identity rules as always:
+
+- A verified empty listing: `NOT-STARTED slot=free`.
+- The container of this run exists: it goes the way of a late `create`, verify, record the
+  ID with the intent, one removal without force, look. The write of the ID drops the refusal,
+  because it proved nothing. This is the only case in which a field of a record may disappear.
+  The slot is free after the confirmed removal, not earlier.
+- No answer, another engine, a mismatch or an unsupported state: `UNCERTAIN slot=held`. The
+  token and the refusal stay on record, and a later `recheck` finishes it either way.
+
+When another client has already recorded the ID, a later refusal of `create` is not recorded.
+And when a client has an empty listing, but another one recorded an ID since, the empty
+listing is too old and frees nothing.
+
+After the refusal the launcher also lists the Project once. A container of another run there
+means `BUSY`, and it is not touched. When that listing fails, the launcher says that another
+container of this Project is possible.
 
 | Phase | Holds the slot until |
 | --- | --- |
 | `reserved` | its launcher goes on, or `withdraw`. No engine is needed, nothing was sent |
-| `creating`, also when withdrawn | the engine refused `create`, or the container appeared and its removal is confirmed |
+| `creating`, also when withdrawn | the engine refused `create` and then shows no container of this run, or the container appeared and its removal is confirmed |
 | `created` | the start, or `withdraw` and a confirmed removal |
 | `starting` | the engine shows the end and confirms the removal, or `withdraw` and a confirmed removal |
 | `running`, `cleaning` | the container ended and its removal is confirmed |
 
-Confirmed means: the engine with the recorded ID answers that this full ID does not
+A confirmed removal means: the engine with the recorded ID answers that this full ID does not
 exist. An ID never comes back. Never enough: the death of the launcher, a PID, a name, a
 free lock, passed time, a new Container run id, a Job record, or a missing record.
 
@@ -240,7 +259,7 @@ First `status`, then `recheck`. The slot is held in all these cases.
 | `starting` | still may start, or `RUNNING`, or `FINISHED` | `recheck` later, or `withdraw`, then `RESULT-UNKNOWN` |
 | `running` | `RUNNING`, or `FINISHED` and free | `recheck --wait` |
 | `cleaning` | the removal is not confirmed or was refused, or `FINISHED` and free | `recheck`, or see below |
-| `withdrawn` | finishes the withdrawal | `recheck` |
+| `withdrawn` | finishes the withdrawal, also after a refused `create` whose look failed | `recheck` |
 
 - `recheck` never gives up a run, so it is safe beside a live launcher. `withdraw`
   does, also for a healthy launcher that has not started yet. It acts only on the token
@@ -329,7 +348,7 @@ service, and the Jobs store must stay unchanged.
 | --- | --- |
 | 1 Capacity | `capacity_*` (2), `bad_readings_are_distinct`, `live_reading_in_this_container`, `a_slow_reading_is_not_used`, `limit_*` (5), `budget_*` (2) |
 | 2 Reservation | `race_*` (2), `two_records_still_meet_at_the_engine`, `different_home_and_xdg_meet_at_one_record`, `callers_without_a_usable_identity_are_refused`, `another_project_proceeds`, `terminal_and_agent_shell_share_the_decision`, `waiting_has_one_deadline`, `contended_record_is_answered_promptly`, `refused_arguments`, `stale_generation_and_unknown_run_id`, `changed_target_*` (2) |
-| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (5), `unresolved_create_holds_the_slot`, `withdrawal_beats_a_late_start`, `start_that_ran_and_ended_before_the_removal`, `late_start_beats_the_withdrawal`, `cleanup_in_progress`, `concurrent_clients_send_one_removal`, `refused_removal_*` (3), `refusal_ends_the_look_of_every_watcher`, `refused_create_beside_a_container_another_client_saw`, `unsupported_state_*` (2), `state_words_are_not_outcomes_of_the_look` |
+| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (5), `unresolved_create_holds_the_slot`, `withdrawal_beats_a_late_start`, `start_that_ran_and_ended_before_the_removal`, `late_start_beats_the_withdrawal`, `cleanup_in_progress`, `concurrent_clients_send_one_removal`, `refused_removal_*` (3), `refusal_ends_the_look_of_every_watcher`, `refused_create_*` (5), `an_old_empty_look_does_not_free_a_container_seen_since`, `unsupported_state_*` (2), `state_words_are_not_outcomes_of_the_look` |
 | 4 Races, old records, engine | the above, `old_holder_*` (3), `record_shapes`, `unusable_record_is_answered_without_the_engine`, `contradicting_record_frees_nothing`, `impossible_change_of_the_record_ends_the_look`, `an_old_look_is_judged_by_the_record_of_now`, `withdraw_acts_only_on_its_own_token`, `deleted_record_while_a_start_is_pending`, `absence_from_another_engine_is_no_proof`, `engine_*` (2), `refused_requests_give_the_slot_back`, `normal_end_permits_the_next_run` |
 | 5 Documentation | this file, `the_last_line_is_the_result_whatever_the_command_prints` |
 
@@ -375,11 +394,12 @@ reading from before slow engine answers or a wait for the lock, a contradicting 
 freed the slot without a question, the state text of a row read as an outcome of the look,
 and a client that kept looking for up to 500 s after a refused removal.
 
-### This version, after the second review
+### Third version, `1b1e069`, after the second review
 
 | Run | Result | Wall |
 | --- | --- | --- |
 | 5, all | 66 of 66 | 30.9 s |
+| Later independent run by Codex, 16 selected cases | 16 of 16 | 8.39 s |
 
 No case failed, so there was no corrective run. 11 cases are new, and
 `refused_removal_waits_for_a_later_recheck` became `refused_removal_ends_the_look_at_once`.
@@ -388,7 +408,39 @@ They were written together with the change, by the same agent, and were not run 
 of the review. The end of the watch after a refusal is shown by counting engine calls under
 the default `--follow` and `--wait 300`, not by waiting.
 
-The live reading came from the cgroup files visible inside the test container. They
+Codex also ran three sets of its own reproductions, 7.16, 2.77 and 0.98 s. With the 16
+cases that is 19.30 s in four offline containers. They confirmed the fixes of the second review and found one more
+fault: after a refused `create` the launcher freed the slot although the fake engine had made
+the container, so the only link to it was lost.
+
+### This version, after the confirmation
+
+| Run | Result | Wall |
+| --- | --- | --- |
+| 6, only the 20 cases below | 20 of 20 | 12.3 s |
+
+**The whole suite was not repeated, on purpose.** The other 51 of now 71 cases last ran on
+`1b1e069`, before this change.
+
+- New (5): `refused_create_removes_its_own_container`,
+  `refused_create_is_cleaned_up_by_a_later_recheck`,
+  `refused_create_without_proof_keeps_the_record`,
+  `refused_create_without_a_container_needs_one_verified_look`,
+  `an_old_empty_look_does_not_free_a_container_seen_since`.
+- Changed (3): `refused_requests_give_the_slot_back` and `two_records_still_meet_at_the_engine`
+  now expect the look by the token, `record_shapes` checks the one allowed change.
+- Unchanged (12): `refused_create_beside_a_container_another_client_saw`,
+  `killed_before_any_request`, `killed_during_create`, `lost_create_reply_found_in_time`,
+  `unresolved_create_holds_the_slot`, `old_holder_with_a_late_create`,
+  `old_holder_with_a_late_release`, `refused_removal_of_a_run_that_never_started`,
+  `engine_unavailable_or_silent`, `contradicting_record_frees_nothing`,
+  `impossible_change_of_the_record_ends_the_look`, `an_old_look_is_judged_by_the_record_of_now`.
+
+No case failed, so there is no first failure to quote. The new cases were written together
+with the change, by the same agent, and were not run against `1b1e069`. That it fails there is
+known from the reproductions of the review.
+
+The live reading of run 5 came from the cgroup files visible inside the test container. They
 show the limit of the outer Box: limit 10902528000, raw 1283600384, deductible
 956616264, effective 326984120.
 
@@ -401,6 +453,12 @@ All evidence above is synthetic. No criterion of the issue is claimed as met her
   `Error response from daemon` that tells a refusal from a lost reply, the state after a
   refused start, the states of `container ls` and that no other word appears there, a restart of the engine or of the Box,
   real timing.
+- An error answer to `create` together with an existing container. This comes from the
+  scenario of this prototype and its fake engine. Nothing here claims that a particular
+  version of Docker behaves so. That is a point for H7, which was not run.
+- That a refused `create` cannot make its container even later, after the verified empty
+  look. The slot is free then. By the rules for a container without a record, the next `run`
+  would answer `BUSY slot=unknown` and touch nothing.
 - That a client ends within the limit of a T3 shell call. `--follow` and `--wait` do not
   include the last engine calls, and no total time was measured against that limit.
 - Real T3. The agent entry is a shell without a terminal, the interruption is a

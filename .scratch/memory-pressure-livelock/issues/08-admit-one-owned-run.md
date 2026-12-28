@@ -93,3 +93,21 @@ Points for the reviewer:
 - The earlier point about looking until the deadline after a refused removal no longer describes the program. The points about engine calls past a deadline, slots held with no built-in way out, one account and the gap before a request still stand.
 
 Not proven: as above, plus that the engine never shows another state word in `container ls`, and that a client ends within the limit of a T3 shell call, because `--follow` and `--wait` do not include the last engine calls. H7 was not run.
+
+2026-12-28 — Confirmation by Codex on `1b1e069`: all four points of the second review are confirmed (its own reproductions 7.16 s, 16 selected cases 16 of 16 in 8.39 s, two race variants 2.77 and 0.98 s, 19.30 s over four offline containers, fake engine only, the whole suite not repeated). One finding is left in criterion 3: after an error answer to `create` the launcher freed the slot although the fake engine had made the container of this run, so the only link to it was lost. No work started and no two runs met. The owner asked for a fix of this finding only.
+
+2026-12-28 — Fix by a native Opus 5.6 agent at high effort, checked by the orchestrator, in [trial-08](../trial-08/RESULTS.md) only. The issue stays `in-progress` and its criteria stay open until Codex confirms this one case.
+
+- A refused `create` is recorded as before, but it no longer frees the slot without a question. The withdrawn run is looked up by its token with the usual identity rules. A verified empty listing gives `NOT-STARTED slot=free`. A container of this run goes the way of a late `create`: verify, record the ID with the intent, one removal without force, look, and the slot is free only after the confirmed removal. The write of the ID drops the recorded refusal, the one field of a record that may disappear. A failed listing, another engine, a mismatch or an unsupported state give `UNCERTAIN slot=held` and leave token and refusal on record, so a later `recheck` finishes it either way. The run sends no `start` and no second `create`.
+- Beyond the finding, needed by it: an empty look frees nothing when another client recorded an ID of this run since (`Slot.release` gets the ID the proof is about).
+- After the refusal the launcher still lists the Project once. A container of another run there is `BUSY` and is not touched. When that listing fails, the launcher says that another container of this Project is possible.
+- The control case stays: when another client recorded the ID first and its removal is unanswered, the launcher holds `UNCERTAIN slot=held`, a `recheck` does not repeat the removal and `run` stays `BUSY`.
+
+Proof: one targeted run, 20 of 20 in 12.3 s of the 720 s budget, in one offline container `memp0-08-*` without a Docker CLI or socket, against the fake engine only. No failure, no corrective run. 5 cases are new, 3 changed, 12 directly affected ones unchanged. The whole suite was not repeated on purpose, so the other 51 of 71 cases last ran on `1b1e069`. The new cases were written by the same agent together with the change and were not run against `1b1e069`. A Python syntax check and `git diff --check` are clean, `run.sh` and the fake did not change. The orchestrator read the whole diff and did not repeat the run.
+
+Points for the reviewer:
+
+- Two orders are not tested: the own look fails while another run's container is listed (the result is then `UNCERTAIN slot=held`, `BUSY` is only a progress line), and the Project listing fails while the own look then works (`NOT-STARTED slot=free` with the warning).
+- A refused `create` with a failed look and no container holds the slot until a `recheck` gets a verified empty listing from the recorded engine. With another engine ID it stays held, as before.
+
+Not proven: an error answer to `create` together with an existing container comes from the scenario of this prototype and its fake engine. Nothing claims that a version of Docker behaves so, that is a point for H7, which was not run. Also not proven: that a refused `create` cannot make its container after the verified empty look, when the slot is already free. The next `run` would then answer `BUSY slot=unknown` and touch nothing.

@@ -647,7 +647,7 @@ def two_records_still_meet_at_the_engine():
     assert boxes[loser].slot()["phase"] == "free" and list(box.own()) == [slot["id"]]
     boxes[loser].start(loser + "2", "recheck").end(80, "UNCERTAIN", "unknown", slot["id"], "It was not touched")
     boxes[loser].start(loser + "3", "run").end(75, "BUSY", "unknown", slot["id"])
-    box.calls(loser, preflight(box), create(box, token_of(lost)), listing(box))
+    box.calls(loser, preflight(box), create(box, token_of(lost)), listing(box), search(token_of(lost)))
     box.calls(loser + "2", listing(box))
     box.calls(loser + "3", preflight(box))
     box.finish(slot["id"])
@@ -1172,12 +1172,161 @@ def refused_create_beside_a_container_another_client_saw():
     return box
 
 
+def refused_create(box, landed=True):
+    """A run whose `create` gets an error as soon as the test opens `gate-create`."""
+    box.plan(create={"effect": "pending", "reply": "gate", "text": "network setup failed"})
+    client = box.start("A", "run", timeout=30)
+    token = box.phase("creating")["token"]
+    until("the request is accepted", lambda: box.data()["pending"])
+    if not landed:
+        return client, token, None
+    assert box.engine.land("create") is None
+    (cid, made), = box.own().items()
+    assert made["labels"]["boxa.admit.token"] == token and made["state"] == "created"
+    return client, token, cid
+
+
+def refused_without_a_listing(box, landed=True):
+    """The same, and the engine is down for every look of the launcher after it."""
+    client, token, cid = refused_create(box, landed)
+    box.plan(ls={"reply": "down"})
+    write(box.engine.path("gate-create"), "")
+    client.end(80, "UNCERTAIN", "held", "network setup failed", "another container of this Project is possible",
+               "Cannot connect", f"--filter label=boxa.admit.token={token}")  # fmt: skip
+    box.calls("A", preflight(box), create(box, token), listing(box), search(token)[:1])
+    slot = box.slot()
+    assert (slot["phase"], slot["fencedFrom"], slot["refused"]) == ("withdrawn", "creating", "create"), slot
+    assert slot["token"] == token and "id" not in slot
+    return token, cid, slot
+
+
+@case
+def refused_create_removes_its_own_container():
+    # The error says nothing about the container that the engine made all the same.
+    for watched in (False, True):
+        box = Box(f"create-refused-own-{watched}")
+        client, token, cid = refused_create(box)
+        if watched:
+            before = box.slot()
+            box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", f"{cid} exists and has not started")
+            box.calls("B", search(token))
+            assert box.slot() == before and "id" not in before
+        box.plan(rm={"effect": "pending", "reply": "gate"})
+        write(box.engine.path("gate-create"), "")
+        until("the removal is sent", lambda: any(request["verb"] == "rm" for request in box.data()["pending"]))
+        slot = box.slot()
+        assert client.process.poll() is None and slot["phase"] == "withdrawn", "held until the removal is confirmed"
+        assert slot["id"] == cid and slot["removal"]["number"] == 1 and "refused" not in slot, slot
+        assert box.engine.land("rm") is None
+        write(box.engine.path("gate-rm"), "")
+        client.end(83, "NOT-STARTED", "free", "network setup failed", "its Inner container is gone")
+        assert client.last.endswith(f" container={cid}")
+        box.calls("A", preflight(box), create(box, token), listing(box), search(token), remove(cid), look(cid))
+        assert box.data()["started"] == [] and box.own() == {}
+        next_run(box)
+        box.close()
+
+
+@case
+def refused_create_is_cleaned_up_by_a_later_recheck():
+    for lost in (False, True):
+        box = Box(f"create-refused-down-{lost}")
+        token, cid, _ = refused_without_a_listing(box)
+        box.start("D", "run").end(75, "BUSY", "unchanged", token, "phase withdrawn")
+        box.calls("D")
+        box.plan(**({"rm": {"effect": "none", "reply": "eof"}} if lost else {}))
+        recheck = box.start("B", "recheck", "--wait", "0.2")
+        if lost:
+            recheck.end(80, "UNCERTAIN", "held", "is not confirmed", "It is not sent again")
+            slot = box.slot()
+            assert slot["id"] == cid and slot["removal"]["number"] == 1 and "refused" not in slot, slot
+            box.plan()  # the engine would answer now, still nobody asks again
+            box.start("C", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "no reply is on record")
+            box.calls("C", look(cid))
+            box.start("D", "run").end(75, "BUSY", "unchanged", token)
+            assert removals(box) == remove(cid)
+            with box.engine.state() as data:  # a person looked and removed it
+                del data["containers"][cid]
+            box.start("E", "recheck").end(0, "NOT-STARTED", "free", "its Inner container is gone")
+            box.calls("E", look(cid))
+        else:
+            recheck.end(0, "NOT-STARTED", "free", "its Inner container is gone")
+        box.calls("B", search(token), remove(cid), look(cid))
+        assert box.data()["started"] == [] and box.own() == {}
+        next_run(box)
+        box.close()
+
+
+@case
+def refused_create_without_proof_keeps_the_record():
+    box = Box("create-refused-unproven")
+    token, cid, slot = refused_without_a_listing(box)
+    box.plan()
+    box.state(cid, "weird")
+    box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "'weird', which is not supported")
+    box.state(cid, "created")
+    box.label(cid, "generation", "run-0")
+    box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "generation label is 'run-0'")
+    box.label(cid, "generation", "run-1")
+    box.change(id="engine-2")
+    box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "engine is 'engine-2'")
+    box.change(id="engine-1")
+    assert box.slot() == slot and removals(box) == []
+    box.calls("B", search(token))
+    box.state(cid, "exited")  # somebody else started it by hand
+    box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("C", search(token), collect(cid)[2:], remove(cid), look(cid))
+    next_run(box)
+    return box
+
+
+@case
+def refused_create_without_a_container_needs_one_verified_look():
+    box = Box("create-refused-none")
+    token, _, slot = refused_without_a_listing(box, landed=False)
+    box.change(pending=[], id="engine-2")
+    box.plan()
+    box.start("B", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "engine is 'engine-2'")
+    assert box.slot() == slot, "an empty listing of another engine is no proof"
+    box.calls("B", search(token))
+    box.change(id="engine-1")
+    box.start("C", "recheck").end(0, "NOT-STARTED", "free", "shows no container of this run")
+    assert box.log("C") == search(token), "one look is enough"
+    box.calls("C", search(token))
+    next_run(box)
+    return box
+
+
+@case
+def an_old_empty_look_does_not_free_a_container_seen_since():
+    box = Box("create-refused-old-look")
+    token, _, _ = refused_without_a_listing(box, landed=False)
+    box.plan(**{"B:ls": {"reply": "gate"}, "rm": {"effect": "none", "reply": "eof"}})
+    # The fake replaces its file at the end of each call, so a new one means: listed.
+    listed = os.stat(box.engine.path("engine.json")).st_ino
+    old = box.start("B", "recheck", "--wait", "0", timeout=30)
+    until("B has an empty listing", lambda: os.stat(box.engine.path("engine.json")).st_ino != listed)
+    box.engine.land("create")
+    (cid,) = box.own()
+    box.start("C", "recheck", "--wait", "0").end(80, "UNCERTAIN", "held", "is not confirmed")
+    slot = box.slot()
+    assert slot["id"] == cid
+    write(box.engine.path("gate-ls"), "")
+    old.end(80, "UNCERTAIN", "held", "an empty look is too old")
+    assert box.slot() == slot and cid in box.own()
+    box.calls("B", search(token))
+    box.calls("C", search(token), remove(cid), look(cid))
+    return box
+
+
 @case
 def refused_requests_give_the_slot_back():
     box = Box("refused")
     box.plan(create={"reply": "refuse", "text": "No such image: img:1"})
-    client = box.start("A", "run").end(83, "NOT-STARTED", "free", "No such image")
-    box.calls("A", preflight(box), create(box, token_of(client)), listing(box))
+    client = box.start("A", "run").end(83, "NOT-STARTED", "free", "No such image", "shows no container of this run")
+    token = token_of(client)
+    box.calls("A", preflight(box), create(box, token), listing(box), search(token))
+    assert box.log("A")[-3:] == [*listing(box), *search(token)], "one look is enough"
     assert box.slot() == {"version": 1, "phase": "free"}
     box.plan(start={"reply": "refuse", "text": "exec: \"make\": not found"})
     client = box.start("B", "run").end(83, "NOT-STARTED", "free", "not found", "did not run")
@@ -1306,6 +1455,18 @@ def record_shapes():
         assert record.data() == data and record.proof == proof, data
     assert admit.Record.parse({**known, "phase": "withdrawn", "fencedFrom": "starting"}).proof == "unknown"
     assert admit.Record.parse({"version": 1, "phase": "free"}) is None
+    # A container that appears drops the refusal of its `create`. No other change does.
+    refused = admit.Record.parse({**good[8], "engine": "engine-1"})
+    bare = admit.Record.parse({**good[10], "engine": "engine-1"})
+    late, removing = admit.Record.parse(good[11]), admit.Record.parse(good[12])
+    assert refused.with_container("b" * 64) == late and refused.with_container("b" * 64, removal=removal) == removing
+    ran = refused.with_container("b" * 64, phase="running")
+    assert [new.broken_since(refused) for new in (refused, late, removing, ran)] == [""] * 4
+    assert bare.broken_since(refused) == "refused changed" and refused.broken_since(late) == "id changed"
+    assert admit.replace(late, engine="engine-2").broken_since(refused) == "engine changed"
+    start_refused = admit.Record.parse(good[9])
+    assert start_refused.with_container("b" * 64) == start_refused
+    assert admit.replace(start_refused, refused=None).broken_since(start_refused) == "refused changed"
     bad = [{**data, key: None} for data in good for key in data]
     bad += [{k: v for k, v in data.items() if k != key} for data in good[:6] for key in data]
     bad += [{**data, "leftovers": []} for data in good]

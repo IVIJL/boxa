@@ -285,7 +285,7 @@ class Record:
         denied: set[str] = set()
         if fenced == "reserved":  # no request was ever allowed
             denied = {"engine", "id", "refused", "removal", "exitCode"}
-        elif fields.get("refused") == "create":  # so there is no container
+        elif fields.get("refused") == "create":  # it counts only while no container is known
             denied = {"id", "removal", "exitCode"}
         elif phase == "running" and fenced is None:  # only a withdrawal removes before the end
             denied = {"removal"}
@@ -316,11 +316,17 @@ class Record:
             return "ran"
         return "never" if self.refused or (self.fencedFrom or self.phase) in BEFORE_START else "unknown"
 
+    def with_container(self, cid: str, **fields: Any) -> "Record":
+        """The engine showed the container. A refusal of its `create` proved nothing then."""
+        return replace(self, id=cid, refused=None if self.refused == "create" else self.refused, **fields)
+
     def broken_since(self, old: "Record") -> str:
         """How this record of the same run breaks the rules, seen after `old`."""
         if PHASES.index(self.phase) < PHASES.index(old.phase):
             return f"phase {self.phase} came after {old.phase}"
         for name in ("generation", "launcher", "engine", "id", "fencedFrom", "refused", "exitCode"):
+            if name == "refused" and old.refused == "create" and not self.refused and self.id and not old.id:
+                continue  # see `with_container`
             if getattr(old, name) not in (None, getattr(self, name)):
                 return f"{name} changed"
         if old.removal and (not self.removal or self.removal["number"] < old.removal["number"]):
@@ -456,7 +462,7 @@ class Slot:
         with self.lock(deadline):
             record = self._own(token)
             if PHASES.index(record.phase) < PHASES.index(phase):
-                record = replace(record, phase=phase, id=cid, **fields)
+                record = record.with_container(cid, phase=phase, **fields)
                 self._store(record)
             return record
 
@@ -473,7 +479,7 @@ class Slot:
                     last and (last["refused"] is None or last["number"] != refusal)):  # fmt: skip
                 return False, record
             removal = {"number": last["number"] + 1 if last else 1, "sentAt": int(time.time()), "refused": None}
-            record = replace(record, id=cid, removal=removal)
+            record = record.with_container(cid, removal=removal)
             self._store(record)
             return True, record
 
@@ -483,10 +489,15 @@ class Slot:
             if record.removal and record.removal["number"] == number:
                 self._store(replace(record, removal={**record.removal, "refused": reason}))
 
-    def release(self, token: str, deadline: float) -> Record:
-        """Gives the slot back and returns what the record said at that moment."""
+    def release(self, token: str, cid: Optional[str], deadline: float) -> Record:
+        """Gives the slot back and returns what the record said at that moment.
+
+        `cid` is the container that the proof is about, None when none was known.
+        """
         with self.lock(deadline):
             record = self._own(token)
+            if record.id and not cid:
+                raise Contended("another client saw a container of this run meanwhile, so an empty look is too old")
             self._store(None)
             return record
 
@@ -706,7 +717,7 @@ class Admission:
         """The end is proven, so the slot is given back. Only by its own token."""
         slot = "free"
         try:
-            record = self.slot.release(record.token, deadline)
+            record = self.slot.release(record.token, record.id, deadline)
         except Lost:
             # Another client gave it back first, a newer run may hold it. What this
             # client read earlier still counts, but not "no start yet" without a fence.
@@ -719,12 +730,10 @@ class Admission:
         """One look at the engine, judged against the record."""
         if withdraw and (record.phase in FENCEABLE or (self.refused and record.phase == "withdrawn" and not record.refused)):
             record = self.slot.fence(record.token, self.refused, deadline)
-        # The only two releases without a question to the engine. A known container
-        # rules both out, whatever else the record says.
+        # The only release without a question to the engine. A known container rules
+        # it out, whatever else the record says.
         if record.phase == "withdrawn" and record.fencedFrom == "reserved" and not record.id:
             return self._ended(record, "no request to the engine was allowed before the withdrawal", deadline)
-        if record.phase == "withdrawn" and record.refused == "create" and not record.id:
-            return self._ended(record, "the engine refused to create its Inner container", deadline)
         if record.phase == "reserved":
             return self._held(record, "no request to the engine was allowed yet, its launcher may still be preparing")
         return self._judge(record, self.engine.look(record), deadline)
@@ -735,6 +744,8 @@ class Admission:
         if seen.found == "absent":
             if record.id:  # an ID never comes back
                 return self._ended(record, "its Inner container is gone", deadline)
+            if record.phase == "withdrawn" and record.refused == "create":  # neither proves it alone
+                return self._ended(record, "the engine refused `create` and shows no container of this run", deadline)
             return self._held(record, "no answer to `create` is on record and the engine shows no container of this "
                               "run, a late one is possible", by_hand=True)  # fmt: skip
         if seen.state == "removing":
@@ -893,12 +904,16 @@ class Admission:
         if answer.refused:
             self.refused = "create"
             # The engine accepts the name of this Project once. The other container
-            # is not touched. Its token shows whose it is, not the error text.
-            rows, _ = self.engine.project_rows()
+            # is not touched. Its token shows whose it is, not the error text. A
+            # container of this run is found by the look of the withdrawal.
+            rows, reason = self.engine.project_rows()
             others = [row for row in rows or [] if row.token != token]
             if others:
                 return self.back_out(self.stranger(others[0]), orphan=True)
-            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, answer.reason))
+            text = answer.reason
+            if rows is None:
+                text += f". The listing after it failed, another container of this Project is possible: {reason}"
+            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, text))
         if not answer.ok or not FULL_ID.fullmatch(cid):
             say("LOST-REPLY", f"`create`: {answer.reason}. It is not sent again")
             found = self.await_container(record)
