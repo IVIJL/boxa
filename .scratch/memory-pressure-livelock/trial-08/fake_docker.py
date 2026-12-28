@@ -6,7 +6,11 @@ can lose the reply and let the effect land later, exactly when it says so.
 
     effect  now (default) | pending (the test calls `land`) | none
     reply   ok (default) | silent | gate (until the test opens it) | eof | refuse | down
-    first   land = an older pending request lands just before this one
+    first   an older pending request of this verb lands just before this one
+    until   after `first`, wait until its container is in this state
+
+A key `CLIENT:VERB` of the plan wins over the plain verb. Like the real engine it
+refuses a container name that is taken, at the moment the request takes effect.
 
 A started container is a real detached process. It ends when the test allows it.
 """
@@ -42,6 +46,10 @@ class FakeEngine:
                 json.dump(data, fh)
             os.replace(self.path("engine.new"), self.path("engine.json"))
 
+    def read(self):
+        with open(self.path("engine.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
     # ---- effects
 
     def apply(self, data, request):
@@ -49,6 +57,11 @@ class FakeEngine:
         verb, cid = request["verb"], request["id"]
         box = data["containers"].get(cid)
         if verb == "create":
+            name = request["container"]["name"]
+            for other, taken in data["containers"].items():
+                if taken["name"] == name:
+                    return (f'Conflict. The container name "/{name}" is already in use by container "{other}". '
+                            "You have to remove (or rename) that container to be able to reuse that name.")
             data["containers"][cid] = dict(request["container"], state="created", starts=0)
             return None
         if box is None:
@@ -111,7 +124,8 @@ def main():
         fh.write(json.dumps([os.environ.get("FAKE_CLIENT", ""), args]) + "\n")
     verb = words(args)
     with open(engine.path("plan"), encoding="utf-8") as fh:
-        step = json.load(fh).get(verb, {})
+        plan = json.load(fh)
+    step = plan.get(f"{os.environ.get('FAKE_CLIENT', '')}:{verb}", plan.get(verb, {}))
     effect, reply = step.get("effect", "now"), step.get("reply", "ok")
     if reply == "down":
         print("Cannot connect to the Docker daemon. Is the docker daemon running?", file=sys.stderr)
@@ -121,6 +135,8 @@ def main():
         return 1
     if step.get("first"):
         engine.land(step["first"])
+        while step.get("until") and engine.read()["containers"][args[-1]]["state"] != step["until"]:
+            time.sleep(0.02)
 
     out, error = "", None
     with engine.state() as data:
@@ -167,7 +183,10 @@ def main():
     if error:
         print("Error response from daemon: " + error, file=sys.stderr)
         return 1
-    if out:
+    if verb == "logs":
+        sys.stdout.write(out)  # as the command wrote it, also without an end of line
+        sys.stderr.write(data["errors"])
+    elif out:
         print(out.rstrip("\n"))
     return 0
 

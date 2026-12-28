@@ -5,9 +5,13 @@
     admit.py status | recheck | withdraw --token TOKEN | measure --demand 3G
 
 The slot of a Project is a small record on disk. It is held by one run, which is
-one dedicated disposable Inner container with a random run token. The record
-survives the launcher. Only an answer of the engine about that container, or a
-record that proves no start was ever allowed, frees the slot. See RESULTS.md.
+one dedicated disposable Inner container with a random run token. Its name is the
+same for every run of the Project, so the engine itself refuses a second one. The
+record survives the launcher. Only an answer of the engine about that container, or
+a record that proves no container can follow, frees the slot. See RESULTS.md.
+
+The last line on stderr is `admit: RESULT outcome=... slot=...`. Only that line is
+the result, every earlier word is progress.
 
 Nothing here stops, kills or force-removes anything. It is a trial: not installed,
 no existing command, Job or service uses it.
@@ -28,7 +32,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Iterator, Optional
 
 sys.dont_write_bytecode = True
@@ -36,8 +40,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "scripts"))
 from jobs import identity, procs  # noqa: E402
 
-# Exit codes of an admission outcome. A finished run returns the exit code of its
-# command, so the word on stderr is what decides, not the number alone.
+# Exit codes of an outcome. A finished run returns the exit code of its command,
+# which can be the same number, so the RESULT line decides, not the number.
+EXIT_USAGE = 2
 EXIT_BUSY = 75
 EXIT_NO_CAPACITY = 76
 EXIT_MISSING = 77
@@ -48,26 +53,59 @@ EXIT_ENGINE = 81
 EXIT_RUNNING = 82
 EXIT_NOT_STARTED = 83
 EXIT_STATE = 84
-EXIT_RESULT_UNKNOWN = 85
+EXIT_CODE_UNKNOWN = 85
+EXIT_RESULT_UNKNOWN = 86
+EXIT_NOT_HOLDER = 87
 
-STATE_DIR_ENV = "BOXA_ADMIT_STATE_DIR"  # tests only
-CGROUP_DIR_ENV = "BOXA_ADMIT_CGROUP_DIR"  # tests only
+CGROUP = "/sys/fs/cgroup"
+# Test overrides of the Jobs library. They would lead two callers to two records.
+FOREIGN_IDENTITY = (identity.PROJECT_KEY_ENV, identity.RUN_ID_PATH_ENV, "BOXA_MCP_IDENTITY_PATH")
 LABEL = "boxa.admit"
-LOCK_WAIT = 5.0
+QUICK = 0.5  # seconds one state change may retry a contended lock
+FRESH = 1.0  # seconds from the start of a reading to the step that relies on it
+UNMEASURED = "pressure=not-measured swap=not-measured later-growth=not-known"
 FULL_ID = re.compile(r"[0-9a-f]{64}")
+TOKEN = re.compile(r"[0-9a-f]{32}")
 ROW = "\t".join(
-    ["{{.ID}}", "{{.State}}", f'{{{{.Label "{LABEL}.token"}}}}', f'{{{{.Label "{LABEL}.project"}}}}', "{{.Names}}"]
+    ["{{.ID}}", "{{.State}}", "{{.Names}}"]
+    + [f'{{{{.Label "{LABEL}.{key}"}}}}' for key in ("token", "project", "generation")]
 )
 
-# A run passes these phases in this order. `withdrawn` is the fence: no launcher
-# can move a withdrawn run on, so it can never be started.
+# A run only moves forward in this list. `withdrawn` is the fence: no launcher can
+# move a withdrawn run on. Later phases say what the engine showed.
 BEFORE_START = ("reserved", "creating", "created")
 FENCEABLE = (*BEFORE_START, "starting")
+PHASES = (*FENCEABLE, "withdrawn", "running", "cleaning")
 ENDED = ("exited", "dead")
 
 
 def say(word: str, text: str = "") -> None:
     print(f"admit: {word}{' ' + text if text else ''}", file=sys.stderr, flush=True)
+
+
+def ignore_signals() -> None:
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_IGN)
+
+
+def result(outcome: str, slot: str, code: int, **details: Any) -> int:
+    """The one last line of every verb. Nothing may follow it."""
+    ignore_signals()
+    sys.stdout.flush()
+    fields = [f"{key.replace('_', '-')}={value}" for key, value in details.items() if value is not None]
+    say("RESULT", " ".join([f"outcome={outcome}", f"slot={slot}", *fields]))
+    return code
+
+
+def replay(stream: Any, text: str) -> None:
+    """Output of the command. It always ends its line, so no word of admit joins it."""
+    if text:
+        stream.write(text if text.endswith("\n") else text + "\n")
+        stream.flush()
+
+
+def clock(seconds: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 # ------------------------------------------------------------------ capacity
@@ -147,121 +185,292 @@ def parse_size(text: str) -> int:
     return size
 
 
-# ---------------------------------------------------------------------- slot
+# -------------------------------------------------------------------- record
 
 
 class StateError(Exception):
-    """The slot cannot be read or changed now. It is never read as free."""
+    """The slot cannot be read or changed. It is never read as free."""
+
+    def __init__(self, text: str, slot: str = "unknown") -> None:
+        super().__init__(text)
+        self.slot = slot
 
 
 class Lost(Exception):
-    """The slot no longer belongs to this run in the expected phase."""
+    """The record no longer carries this run in the expected phase."""
+
+
+class Contended(Exception):
+    """The step was not made now. Nothing was written."""
+
+
+def _count(low: int, high: int = 1 << 63) -> Any:
+    return lambda value: type(value) is int and low <= value <= high
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _launcher(value: Any) -> bool:
+    start = value.get("startTime") if isinstance(value, dict) else None
+    return isinstance(value, dict) and set(value) == {"pid", "startTime"} and _count(1)(value["pid"]) and (
+        start is None or _count(0)(start))  # fmt: skip
+
+
+def _removal(value: Any) -> bool:
+    return isinstance(value, dict) and set(value) == {"number", "sentAt", "refused"} and _count(1)(value["number"]) and (
+        _count(0, 1 << 40)(value["sentAt"]) and (value["refused"] is None or _text(value["refused"])))  # fmt: skip
+
+
+CHECKS = {
+    "token": lambda value: isinstance(value, str) and bool(TOKEN.fullmatch(value)),
+    "generation": _text, "launcher": _launcher, "reservedAt": _count(0, 1 << 40), "demand": _count(1),
+    "reservePercent": _count(1, 99), "engine": _text,
+    "id": lambda value: isinstance(value, str) and bool(FULL_ID.fullmatch(value)),
+    "fencedFrom": lambda value: value in FENCEABLE, "refused": lambda value: value in ("create", "start"),
+    "exitCode": _count(0, 255), "removal": _removal,
+}  # fmt: skip
+ALWAYS = {"token", "generation", "launcher", "reservedAt", "demand", "reservePercent"}
+# phase: the fields it must have, the fields it may have. Nothing else is accepted.
+SHAPE = {
+    "reserved": (ALWAYS, set()),
+    "creating": (ALWAYS | {"engine"}, set()),
+    "created": (ALWAYS | {"engine", "id"}, set()),
+    "starting": (ALWAYS | {"engine", "id"}, set()),
+    "withdrawn": (ALWAYS | {"fencedFrom"}, {"engine", "id", "refused", "removal"}),
+    "running": (ALWAYS | {"engine", "id"}, {"fencedFrom", "refused", "removal"}),
+    "cleaning": (ALWAYS | {"engine", "id"}, {"fencedFrom", "refused", "removal", "exitCode"}),
+}
+
+
+@dataclass(frozen=True)
+class Record:
+    """One run that holds the slot. The names are those of the file."""
+
+    phase: str
+    token: str
+    generation: str
+    launcher: dict[str, Any]
+    reservedAt: int
+    demand: int
+    reservePercent: int
+    engine: Optional[str] = None
+    id: Optional[str] = None
+    fencedFrom: Optional[str] = None
+    refused: Optional[str] = None  # the request that the engine itself refused
+    exitCode: Optional[int] = None
+    removal: Optional[dict[str, Any]] = None  # the last removal that was requested
+
+    @staticmethod
+    def parse(data: Any) -> Optional["Record"]:
+        """The record, or None for a free slot. ValueError for anything else."""
+        if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+            raise ValueError("it is not a record of version 1")
+        fields = {key: value for key, value in data.items() if key != "version"}
+        phase = fields.pop("phase", None)
+        if phase == "free" and not fields:
+            return None
+        if not isinstance(phase, str) or phase not in SHAPE:
+            raise ValueError(f"unknown phase {str(phase)[:40]!r}")
+        required, optional = SHAPE[phase]
+        if phase == "withdrawn" and fields.get("fencedFrom") != "reserved":
+            required = required | {"engine"} | ({"id"} if fields.get("fencedFrom") in ("created", "starting") else set())
+        wrong = sorted(required - set(fields)) + sorted(set(fields) - required - optional)
+        wrong += sorted(key for key in set(fields) & set(CHECKS) if not CHECKS[key](fields[key]))
+        if fields.get("refused") and fields.get("fencedFrom") != {"create": "creating", "start": "starting"}.get(
+                str(fields["refused"])):  # fmt: skip
+            wrong.append("refused")
+        if "removal" in fields and "id" not in fields:
+            wrong.append("removal")
+        if wrong:
+            raise ValueError(f"phase {phase} with missing or wrong fields: {', '.join(map(str, wrong))[:200]}")
+        return Record(phase=phase, **fields)
+
+    def data(self) -> dict[str, Any]:
+        return {"version": 1, **{key: value for key, value in asdict(self).items() if value is not None}}
+
+    @property
+    def proof(self) -> str:
+        """What the record proves about the command: never, ran or unknown.
+
+        Once the record allowed the start, only a refusal by the engine proves that
+        the command did not run. The removal of its container does not.
+        """
+        if self.phase in ("running", "cleaning"):
+            return "ran"
+        return "never" if self.refused or (self.fencedFrom or self.phase) in BEFORE_START else "unknown"
+
+    def broken_since(self, old: "Record") -> str:
+        """How this record of the same run breaks the rules, seen after `old`."""
+        if PHASES.index(self.phase) < PHASES.index(old.phase):
+            return f"phase {self.phase} came after {old.phase}"
+        for name in ("generation", "launcher", "engine", "id", "fencedFrom", "refused", "exitCode"):
+            if getattr(old, name) not in (None, getattr(self, name)):
+                return f"{name} changed"
+        if old.removal and (not self.removal or self.removal["number"] < old.removal["number"]):
+            return "a requested removal disappeared"
+        return ""
+
+    def __str__(self) -> str:
+        return f"held by run {self.token} in phase {self.phase}" + (f", Inner container {self.id}" if self.id else "")
 
 
 class Slot:
-    """The record of one Project. The lock protects one state change only."""
+    """The record of one Project. The lock covers one short state change only."""
 
     def __init__(self, project_key: str) -> None:
-        # The home of the user, not $HOME or $XDG_STATE_HOME: a terminal and an
+        # The home of the account, not $HOME or $XDG_STATE_HOME: a terminal and an
         # agent shell may differ in those and must still meet at one record.
-        root = os.environ.get(STATE_DIR_ENV) or os.path.join(
-            pwd.getpwuid(os.getuid()).pw_dir, ".local", "state", "boxa", "admit-trial"
-        )
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            raise StateError(f"the user ID {os.getuid()} has no account, so there is no place for the record") from None
+        if not os.path.isabs(home) or not os.path.isdir(home) or not os.access(home, os.W_OK | os.X_OK):
+            raise StateError(f"the home {home!r} of this account cannot be used, so there is no place for the record")
         self.project = identity.project_key_hash(project_key)
-        self.dir = os.path.join(root, self.project)
+        self.dir = os.path.join(home, ".local", "state", "boxa", "admit-trial", self.project)
         self.path = os.path.join(self.dir, "slot.json")
 
-    def load(self) -> dict[str, Any]:
+    def load(self) -> Optional[Record]:
+        """The run that holds the slot, None when it is free."""
         try:
             with open(self.path, encoding="utf-8") as fh:
-                slot = json.load(fh)
+                return Record.parse(json.load(fh))
         except FileNotFoundError:
-            return {"phase": "free", "leftovers": []}
-        except (OSError, ValueError) as exc:
-            raise StateError(f"the record {self.path} is not readable ({exc}), so the slot counts as held") from exc
-        if not isinstance(slot, dict) or slot.get("version") != 1 or not isinstance(slot.get("phase"), str):
-            raise StateError(f"the record {self.path} has an unknown shape, so the slot counts as held")
-        return slot
+            return None
+        except (OSError, ValueError, RecursionError) as exc:
+            raise StateError(f"the record {self.path} is not usable ({exc}), so the slot counts as held", "held") from exc
 
     @contextmanager
-    def lock(self) -> Iterator[None]:
+    def lock(self, deadline: float) -> Iterator[None]:
+        """One immediate attempt, then short retries up to QUICK or the deadline."""
         try:
             os.makedirs(self.dir, mode=0o700, exist_ok=True)
             fd = os.open(os.path.join(self.dir, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as exc:
             raise StateError(f"cannot use {self.dir}: {exc.strerror}") from exc
         try:
-            deadline = time.monotonic() + LOCK_WAIT
+            deadline = min(deadline, time.monotonic() + QUICK)
             while True:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise StateError(f"the lock in {self.dir} was not free in {LOCK_WAIT:.0f} s") from None
-                    time.sleep(0.02)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise Contended("the record is in use by another client right now") from None
+                    time.sleep(min(0.02, left))
             yield
         finally:
             os.close(fd)
 
-    def _store(self, slot: dict[str, Any]) -> None:
+    def _store(self, record: Optional[Record]) -> Optional[Record]:
+        data = record.data() if record else {"version": 1, "phase": "free"}
         temporary = None
         try:
+            Record.parse(data)
             fd, temporary = tempfile.mkstemp(prefix="slot.", dir=self.dir)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"version": 1, **slot}, fh, indent=1)
+                json.dump(data, fh, indent=1)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(temporary, self.path)
-        except OSError as exc:
+            temporary = None
+        except (OSError, ValueError) as exc:
+            raise StateError(f"cannot write {self.path}: {exc}, it still says what it said before") from exc
+        finally:
             if temporary:
                 os.unlink(temporary)
-            raise StateError(f"cannot write {self.path}: {exc.strerror}, it still says what it said before") from exc
+        return record
 
-    def reserve(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Takes the free slot. Returns the holder when it is not free."""
-        with self.lock():
-            slot = self.load()
-            if slot["phase"] != "free":
-                return slot
-            self._store({**record, "phase": "reserved", "leftovers": slot.get("leftovers", [])})
-            return None
+    def _own(self, token: str) -> Record:
+        record = self.load()
+        if record is None or record.token != token:
+            raise Lost("the record no longer carries this run")
+        return record
 
-    def advance(self, token: str, phases: tuple[str, ...], phase: str, launcher: bool = False, **fields: Any) -> None:
-        """Moves this run on, only when the slot is still its own.
+    def reserve(self, record: Record, fresh_until: float) -> Optional[Record]:
+        """Takes the free slot in one attempt. Returns the holder when it is not free."""
+        with self.lock(0):
+            holder = self.load()
+            if holder is None:
+                self._check_age(fresh_until)
+                self._store(record)
+            return holder
 
-        `launcher` marks a step towards the start: it also needs the same known
-        Container run id as the reservation.
+    @staticmethod
+    def _check_age(fresh_until: float) -> None:
+        if time.monotonic() > fresh_until:
+            raise Contended(f"the reading was too old to rely on, it may be {FRESH:g} s old at most")
+
+    def launch(self, token: str, phase: str, target: str, deadline: float, fresh_until: float = 0, **fields: Any) -> Record:
+        """One step of the launcher towards the start.
+
+        It needs the expected phase and the Container run id of the reservation. A
+        step that relies on a reading gives `fresh_until`, and never waits.
         """
-        with self.lock():
-            slot = self.load()
-            if slot.get("token") != token or slot["phase"] not in phases:
-                raise Lost(f"the slot is now {describe(slot)}")
-            if launcher and slot["generation"] != identity.container_run_id():
+        with self.lock(0 if fresh_until else deadline):
+            record = self._own(token)
+            if record.phase != phase:
+                raise Lost(f"the slot is now {record}")
+            if record.generation != identity.container_run_id():
                 raise Lost("the Container run id changed since the reservation")
-            self._store({**slot, **fields, "phase": phase})
+            if fresh_until:
+                self._check_age(fresh_until)
+            record = replace(record, phase=target, **fields)
+            self._store(record)
+            return record
 
-    def release(self, token: str, leftover: bool = False) -> None:
-        with self.lock():
-            slot = self.load()
-            if slot.get("token") != token:
-                raise Lost(f"the slot is now {describe(slot)}")
-            leftovers = [*slot.get("leftovers", []), *([token] if leftover else [])]
-            self._store({"phase": "free", "leftovers": leftovers})
+    def fence(self, token: str, refused: Optional[str], deadline: float) -> Record:
+        """No launcher can move the run on after this."""
+        with self.lock(deadline):
+            record = self._own(token)
+            if record.phase not in (*FENCEABLE, "withdrawn"):
+                return record  # the engine has already shown that it runs
+            record = replace(record, phase="withdrawn", fencedFrom=record.fencedFrom or record.phase,
+                             refused=record.refused or refused)  # fmt: skip
+            self._store(record)
+            return record
 
-    def forget_leftover(self, token: str) -> None:
-        with self.lock():
-            slot = self.load()
-            self._store({**slot, "leftovers": [t for t in slot.get("leftovers", []) if t != token]})
+    def observe(self, token: str, phase: str, cid: str, deadline: float, **fields: Any) -> Record:
+        """Records what the engine showed, `running` or `cleaning`. Never a step back."""
+        with self.lock(deadline):
+            record = self._own(token)
+            if PHASES.index(record.phase) < PHASES.index(phase):
+                record = replace(record, phase=phase, id=cid, **fields)
+                self._store(record)
+            return record
 
+    def claim_removal(self, token: str, cid: str, refusal: int, deadline: float) -> tuple[bool, Record]:
+        """Records the intent to remove. Only the client that gets True may send it.
 
-def describe(slot: dict[str, Any]) -> str:
-    if slot["phase"] == "free":
-        return "free"
-    text = f"held by run {slot['token']} in phase {slot['phase']}"
-    if slot.get("id"):
-        text += f", Inner container {slot['id']}"
-    return text
+        `refusal` is the number of a removal the engine had refused before this
+        client was started. Only that one may be followed by a new request.
+        """
+        with self.lock(deadline):
+            record = self._own(token)
+            last = record.removal
+            if record.phase not in ("withdrawn", "cleaning") or (
+                    last and (last["refused"] is None or last["number"] != refusal)):  # fmt: skip
+                return False, record
+            removal = {"number": last["number"] + 1 if last else 1, "sentAt": int(time.time()), "refused": None}
+            record = replace(record, id=cid, removal=removal)
+            self._store(record)
+            return True, record
+
+    def note_refusal(self, token: str, number: int, reason: str, deadline: float) -> None:
+        with self.lock(deadline):
+            record = self._own(token)
+            if record.removal and record.removal["number"] == number:
+                self._store(replace(record, removal={**record.removal, "refused": reason}))
+
+    def release(self, token: str, deadline: float) -> Record:
+        """Gives the slot back and returns what the record said at that moment."""
+        with self.lock(deadline):
+            record = self._own(token)
+            self._store(None)
+            return record
 
 
 # -------------------------------------------------------------------- engine
@@ -283,14 +492,15 @@ class Answer:
 class Row:
     id: str
     state: str
+    name: str
     token: str
     project: str
-    name: str
+    generation: str
 
 
 @dataclass(frozen=True)
 class Seen:
-    """What the engine says about one run: unknown, foreign, absent or a state."""
+    """What the engine says about one run: unknown, mismatch, absent or a state."""
 
     state: str
     reason: str = ""
@@ -302,6 +512,8 @@ class Engine:
 
     def __init__(self, limit: float, project: str) -> None:
         self.limit, self.project = limit, project
+        # One name per Project. The engine accepts it once, whoever asks.
+        self.name = f"boxa-admit-{project}"
 
     def call(self, *args: str) -> Answer:
         # Files, not pipes: a client that cannot be ended must not hold a read.
@@ -340,182 +552,231 @@ class Engine:
         if not answer.ok:
             return None, answer.reason
         rows = [line.split("\t") for line in answer.out.splitlines() if line]
-        if any(len(row) != 5 or not FULL_ID.fullmatch(row[0]) for row in rows):
+        if any(len(row) != 6 or not FULL_ID.fullmatch(row[0]) for row in rows):
             return None, f"unexpected answer {answer.out[:200]!r}"
         return [Row(*row) for row in rows], ""
 
     def project_rows(self) -> tuple[Optional[list[Row]], str]:
         return self.rows(f"label={LABEL}.project={self.project}")
 
-    def owns(self, row: Row, token: str) -> bool:
-        return row.token == token and row.project == self.project and row.name == container_name(token)
+    def look(self, record: Record) -> Seen:
+        """The container of this run, only with the recorded identity in every part.
 
-    def look(self, token: str, cid: Optional[str], engine_id: str) -> Seen:
-        """The state of the container of this run, by full ID once it is known."""
-        rows, reason = self.rows(f"id={cid}" if cid else f"label={LABEL}.token={token}")
+        Absence and every state count only when the recorded engine says it.
+        """
+        rows, reason = self.rows(f"id={record.id}" if record.id else f"label={LABEL}.token={record.token}")
         if rows is None:
             return Seen("unknown", reason)
-        if not rows:
-            # Absence counts only when the engine of this run says it.
-            answer = self.identity()
-            if not answer.ok:
-                return Seen("unknown", answer.reason)
-            if answer.out.strip() != engine_id:
-                return Seen("foreign", "another engine answered, not the one this run was sent to")
-            return Seen("absent")
-        if len(rows) != 1 or not self.owns(rows[0], token) or (cid and rows[0].id != cid):
-            return Seen("foreign", "the container found does not carry the ID, name and labels of this run")
-        return Seen(rows[0].state, id=rows[0].id)
-
-    def harmless(self, row: Row, leftovers: list[str]) -> bool:
-        """Not in use and with no start under way: ended, or left by a withdrawal."""
-        return row.state in ENDED or (row.state == "created" and any(self.owns(row, token) for token in leftovers))
+        engine = self.identity()
+        if not engine.ok:
+            return Seen("unknown", engine.reason)
+        pairs = [("engine", engine.out.strip(), record.engine)]
+        for row in rows:
+            pairs += [("ID", row.id, record.id or row.id), ("name", row.name, self.name),
+                      ("Project label", row.project, self.project), ("token label", row.token, record.token),
+                      ("generation label", row.generation, record.generation)]  # fmt: skip
+        differs = [f"{what} is {found[:80]!r}, the record says {want!r}" for what, found, want in pairs if found != want]
+        if len(rows) > 1:
+            differs.append(f"{len(rows)} containers answer for one run")
+        if differs:
+            return Seen("mismatch", f"this is not the recorded target: {'; '.join(differs)}")
+        return Seen(rows[0].state, id=rows[0].id) if rows else Seen("absent")
 
     def remove(self, cid: str) -> Answer:
         """Never forced, so the engine itself refuses a container that runs."""
         return self.call("container", "rm", "--volumes", cid)
 
 
-def container_name(token: str) -> str:
-    return f"boxa-admit-{token[:12]}"
+# ----------------------------------------------------------------- admission
 
 
-# ------------------------------------------------------------------ recovery
+@dataclass(frozen=True)
+class Sample:
+    """One reading of the capacity. It counts only until `until`."""
+
+    word: str
+    code: int
+    text: str
+    until: float = 0
 
 
 @dataclass(frozen=True)
 class Verdict:
-    kind: str  # free, running, held
+    kind: str  # ended, running, held, lost
     text: str
-    ran: bool = False
+    proof: str = "unknown"  # what is known about the command: never, ran, unknown
+    slot: str = "held"
     exit_code: Optional[int] = None
+    container: Optional[str] = None
+    hints: tuple[str, ...] = ()
     stuck: bool = False  # the engine did not help, three in a row end the look
 
 
 class Admission:
     def __init__(self, options: argparse.Namespace) -> None:
+        foreign = [name for name in FOREIGN_IDENTITY if os.environ.get(name)]
+        if foreign:
+            raise StateError(f"{', '.join(foreign)} is set, so the Project of this caller cannot be trusted")
         self.options = options
         self.slot = Slot(identity.project_key())
         self.engine = Engine(options.engine_timeout, self.slot.project)
+        self.token: Optional[str] = None  # the run this client works on
+        self.refused: Optional[str] = None  # the request of this launcher that the engine refused
+        self.refusal = 0  # a removal that was refused before this client started
+        self.replayed = False
 
     # `settle` watches one run until its fate is proven or the time is up. The
     # launcher, `recheck` and `withdraw` all use it, so there is one set of rules.
-    def settle(self, token: str, wait: float, withdraw: bool = False, refused: bool = False) -> Verdict:
+    def settle(self, wait: float, withdraw: bool = False) -> Verdict:
         deadline = time.monotonic() + wait
-        if withdraw:
-            self._fence(token)
+        seen: Optional[Record] = None
         stuck = 0
         while True:
-            slot = self.slot.load()
-            if slot.get("token") != token:
-                return Verdict("free", "another client recorded its end", True)
-            if slot["phase"] == "withdrawn" and slot["fencedFrom"] == "reserved":
-                return self._free(token, "never started, no request to the engine was allowed before the withdrawal")
-            if slot["phase"] == "reserved":
-                verdict = Verdict("held", "no request to the engine was allowed yet, its launcher may still be preparing")
-            else:
-                seen = self.engine.look(token, slot.get("id"), slot["engine"])
-                verdict = self._judge(slot, seen, refused or time.monotonic() >= deadline, refused)
-                if verdict is None:
-                    continue
+            record = self.slot.load()
+            if record is None or record.token != self.token:
+                return self._lost()
+            broken = record.broken_since(seen) if seen else ""
+            if broken:
+                return self._held(record, f"the record changed in a way the rules do not allow: {broken}")
+            seen = record
+            try:
+                verdict = self._step(record, withdraw, deadline)
+            except Contended as exc:
+                verdict = self._held(record, str(exc))
+            except Lost as exc:
+                now = self.slot.load()
+                if now is None or now.token != self.token:
+                    return self._lost()
+                verdict = self._held(now, str(exc))
             stuck = stuck + 1 if verdict.stuck else 0
-            if verdict.kind == "free" or stuck >= 3 or time.monotonic() >= deadline:
+            left = deadline - time.monotonic()
+            if verdict.kind == "ended" or stuck >= 3 or left <= 0:
                 return verdict
-            time.sleep(self.options.poll)
+            time.sleep(min(self.options.poll, left))
 
-    def _fence(self, token: str) -> None:
-        for phase in FENCEABLE:
-            try:
-                self.slot.advance(token, (phase,), "withdrawn", fencedFrom=phase)
-                return
-            except Lost:
-                continue
+    @staticmethod
+    def _lost() -> Verdict:
+        text = "the record no longer carries this run. That proves nothing about its command"
+        return Verdict("lost", text, slot="unknown")
 
-    def _free(self, token: str, text: str, ran: bool = False, code: Optional[int] = None, leftover: bool = False) -> Verdict:
+    def _held(self, record: Record, text: str, stuck: bool = False, by_hand: bool = False) -> Verdict:
+        hints = ["look again: admit.py recheck --wait 30"]
+        if by_hand:
+            query = f"id={record.id}" if record.id else f"label={LABEL}.token={record.token}"
+            hints.append(f"look yourself, read only: docker container ls -a --no-trunc --filter {query} "
+                         f"--format '{{{{.ID}}}} {{{{.State}}}}'")  # fmt: skip
+        if record.phase in FENCEABLE:
+            hints.append(f"give up a run that has not started: admit.py withdraw --token {record.token}")
+        return Verdict("held", text, record.proof, "held", record.exitCode, record.id, tuple(hints), stuck)
+
+    def _ended(self, record: Record, text: str, deadline: float) -> Verdict:
+        """The end is proven, so the slot is given back. Only by its own token."""
+        slot = "free"
         try:
-            self.slot.release(token, leftover)
+            record = self.slot.release(record.token, deadline)
         except Lost:
-            pass  # another client proved the same end first
-        return Verdict("free", text, ran, code)
+            # Another client gave it back first, a newer run may hold it. What this
+            # client read earlier still counts, but not "no start yet" without a fence.
+            if record.phase in BEFORE_START:
+                return self._lost()
+            slot = "unchanged"
+        return Verdict("ended", text, record.proof, slot, record.exitCode, record.id)
 
-    def _judge(self, slot: dict[str, Any], seen: Seen, last: bool, refused: bool) -> Optional[Verdict]:
-        """One observation against the record. None asks for another look at once."""
-        token, phase = slot["token"], slot["phase"]
-        asked = "starting" in (phase, slot.get("fencedFrom"))
-        never = "no start was seen and none can follow" if asked else "never started"
-        if seen.state in ("unknown", "foreign"):
-            return Verdict("held", seen.reason, stuck=True)
-        if seen.state in ENDED:
-            return self._finish(slot, seen)
+    def _step(self, record: Record, withdraw: bool, deadline: float) -> Verdict:
+        """One look at the engine, judged against the record."""
+        if withdraw and (record.phase in FENCEABLE or (self.refused and record.phase == "withdrawn" and not record.refused)):
+            record = self.slot.fence(record.token, self.refused, deadline)
+        if record.phase == "withdrawn" and record.fencedFrom == "reserved":
+            return self._ended(record, "no request to the engine was allowed before the withdrawal", deadline)
+        if record.phase == "withdrawn" and record.refused == "create":
+            return self._ended(record, "the engine refused to create its Inner container", deadline)
+        if record.phase == "reserved":
+            return self._held(record, "no request to the engine was allowed yet, its launcher may still be preparing")
+        return self._judge(record, self.engine.look(record), deadline)
+
+    def _judge(self, record: Record, seen: Seen, deadline: float) -> Verdict:
+        if seen.state in ("unknown", "mismatch"):
+            return self._held(record, seen.reason, stuck=True, by_hand=True)
         if seen.state == "absent":
-            if slot.get("id"):
-                if phase in ("running", "cleaning"):
-                    return self._free(token, "the Inner container is gone", True, slot.get("exitCode"))
-                return self._free(token, f"{never}, the Inner container is gone")
-            if phase == "withdrawn" and last:
-                # The fence is the proof here, not the time that passed.
-                return self._free(
-                    token,
-                    "never started and cannot start any more"
-                    + ("" if refused else ". A container of this run may still appear, `recheck` removes it"),
-                    leftover=not refused,
-                )
-            return Verdict("held", "the engine does not know a container of this run yet, a late one is possible")
-        if seen.state == "created":
-            if phase == "withdrawn":
-                removed = self.engine.remove(seen.id)
-                after = self.engine.look(token, seen.id, slot["engine"])
-                if after.state == "absent":
-                    return self._free(token, f"{never}, its Inner container was removed")
-                if after.state not in ("unknown", "foreign", "created", "removing"):
-                    return None  # a late start came first
-                reason = after.reason or removed.reason
-                return Verdict("held", f"the removal of {seen.id} is not confirmed: {reason}", stuck=True)
-            if phase == "starting":
-                return Verdict("held", "a start was requested, the container has not started yet and still may")
-            return Verdict("held", f"the Inner container {seen.id} exists and has not started")
+            if record.id:  # an ID never comes back
+                return self._ended(record, "its Inner container is gone", deadline)
+            return self._held(record, "no answer to `create` is on record and the engine shows no container of this "
+                              "run, a late one is possible", by_hand=True)  # fmt: skip
         if seen.state == "removing":
-            return Verdict("held", f"the removal of {seen.id} is in progress")
+            when = f", requested at {clock(record.removal['sentAt'])}" if record.removal else ""
+            return self._held(record, f"the removal of {seen.id} is in progress{when}", by_hand=True)
+        if seen.state == "created":
+            if record.phase == "withdrawn":
+                return self._remove(record, seen, deadline)
+            if record.phase in ("running", "cleaning"):
+                return self._held(record, f"the engine says {seen.id} has not started, the record says it has")
+            late = ". A start was requested and may still come" if record.phase == "starting" else ""
+            return self._held(record, f"the Inner container {seen.id} exists and has not started{late}")
+        if seen.state in ENDED:
+            if record.phase != "cleaning":
+                record = self.slot.observe(record.token, "cleaning", seen.id, deadline, exitCode=self._collect(seen.id))
+                seen = self.engine.look(record)  # the output took time, so verify again
+                if seen.state not in ENDED:
+                    return self._judge(record, seen, deadline)
+            return self._remove(record, seen, deadline)
         # running, paused, restarting: the work is there, whatever the record says.
-        if phase != "running":
+        if PHASES.index(record.phase) < PHASES.index("running"):
             try:
-                self.slot.advance(token, (*FENCEABLE, "withdrawn", "cleaning"), "running", id=seen.id)
-            except Lost:
-                return None
-        return Verdict("running", f"the Inner container {seen.id} is {seen.state}", True)
+                self.slot.observe(record.token, "running", seen.id, deadline)
+            except Contended:
+                pass  # the record still holds the slot, the next look writes it
+        return Verdict("running", f"the Inner container {seen.id} is {seen.state}", "ran", container=seen.id)
 
-    def _finish(self, slot: dict[str, Any], seen: Seen) -> Optional[Verdict]:
-        """The work has ended. The slot stays held until the removal is confirmed."""
-        token, code = slot["token"], slot.get("exitCode")
-        if slot["phase"] != "cleaning":
-            answer = self.engine.call("container", "inspect", "--format", "{{.State.ExitCode}}", seen.id)
-            code = int(answer.out) if answer.ok and answer.out.strip().isdigit() else None
-            logs = self.engine.call("container", "logs", "--tail", str(self.options.tail), seen.id)
-            sys.stdout.write(logs.out)
-            sys.stdout.flush()
-            sys.stderr.write(logs.err)
-            try:
-                self.slot.advance(token, (*FENCEABLE, "withdrawn", "running"), "cleaning", id=seen.id, exitCode=code)
-            except Lost:
-                return None
-        removed = self.engine.remove(seen.id)
-        after = self.engine.look(token, seen.id, slot["engine"])
-        if after.state == "absent":
-            return self._free(token, "the Inner container ended and was removed", True, code)
-        if after.state not in ("unknown", "foreign", "removing", *ENDED):
-            return None
-        reason = after.reason or removed.reason
-        return Verdict("held", f"the work ended, the removal of {seen.id} is not confirmed: {reason}", True, code, True)
+    def _collect(self, cid: str) -> Optional[int]:
+        """Shows the output once and returns the exit code of the command."""
+        answer = self.engine.call("container", "inspect", "--format", "{{.State.ExitCode}}", cid)
+        if not self.replayed:
+            logs = self.engine.call("container", "logs", "--tail", str(self.options.tail), cid)
+            replay(sys.stdout, logs.out)
+            replay(sys.stderr, logs.err)
+            self.replayed = True
+        code = answer.out.strip()
+        return int(code) if answer.ok and re.fullmatch(r"[0-9]{1,3}", code) and int(code) < 256 else None
+
+    def _remove(self, record: Record, seen: Seen, deadline: float) -> Verdict:
+        """The only way a container is removed. The caller has just verified it.
+
+        The intent is written first, one client wins that write and sends one
+        request. A lost reply is only watched from then on, by everybody.
+        """
+        mine, record = self.slot.claim_removal(record.token, seen.id, self.refusal, deadline)
+        reply = "no reply is on record"
+        if mine:
+            answer = self.engine.remove(seen.id)
+            if answer.refused:
+                try:
+                    self.slot.note_refusal(record.token, record.removal["number"], answer.reason, deadline)
+                    record = replace(record, removal={**record.removal, "refused": answer.reason})
+                except (Contended, Lost):
+                    pass  # it then counts as unanswered, which is the safer reading
+            reply = "the engine accepted it" if answer.ok else answer.reason
+            seen = self.engine.look(record)
+            if seen.state not in ("unknown", "mismatch", "created", *ENDED):
+                return self._judge(record, seen, deadline)  # gone, in progress, or a late start came first
+        if not record.removal:
+            return self._held(record, "another client moved the run on, nothing was removed by this one")
+        state = f"The engine now shows {seen.state}" + (f" ({seen.reason})" if seen.reason else "")
+        what = f"one removal of {record.id} was requested at {clock(record.removal['sentAt'])}"
+        if record.removal["refused"]:
+            text = f"{what} and the engine refused it: {record.removal['refused']}. {state}. A later recheck may ask again"
+        else:
+            text = f"{what} and is not confirmed ({reply}). {state}. It is not sent again"
+        return self._held(record, text, stuck=seen.state in ("unknown", "mismatch"), by_hand=True)
 
     # ------------------------------------------------------------------- run
 
-    def measure(self, point: str) -> tuple[int, str]:
-        """(0, "") when the demand fits now, else an exit code and a report line."""
-        options = self.options
+    def measure(self, point: str) -> Sample:
+        """Reads the capacity now and says what it does not know."""
+        options, until = self.options, time.monotonic() + FRESH
         try:
-            memory = read_memory(os.environ.get(CGROUP_DIR_ENV) or "/sys/fs/cgroup")
+            memory = read_memory(CGROUP)
         except BadReading as exc:
-            return exc.code, f"{exc.word} {point}: {exc}"
+            return Sample(exc.word, exc.code, f"{point}: {exc}. {UNMEASURED}")
         missing = shortfall(memory, options.demand, options.reserve_percent)
         numbers = (
             f"{point}: limit={memory.limit} raw={memory.raw} deductible={memory.deductible} "
@@ -523,120 +784,164 @@ class Admission:
             f"reserve={reserve_bytes(memory.limit, options.reserve_percent)} ({options.reserve_percent}%)"
         )
         if missing > 0:
-            return EXIT_NO_CAPACITY, f"NO-CAPACITY {numbers} missing={missing}"
-        say("FITS", numbers)
-        return 0, ""
+            return Sample("NO-CAPACITY", EXIT_NO_CAPACITY, f"{numbers} missing={missing} {UNMEASURED}")
+        say("FITS", f"{numbers} {UNMEASURED}")
+        return Sample("FITS", 0, "", until)
 
-    def reserve(self, record: dict[str, Any]) -> tuple[int, str]:
-        """Measure and take the slot, again and again until the one deadline."""
+    def reserve(self, record: Record) -> Optional[Sample]:
+        """Measure and take the slot, again and again until the one deadline.
+
+        Returns None when the slot is taken, else the reason of the refusal.
+        """
         deadline = time.monotonic() + self.options.wait
-        told = False
+        refusal: Optional[Sample] = None
         while True:
-            holder: Optional[dict[str, Any]] = self.slot.load()
-            code, text = 0, ""
-            if holder and holder["phase"] == "free":
-                code, text = self.measure("before-reserve")
-                if code == 0:
-                    holder = self.slot.reserve(record)
-                    if holder is None:
-                        return 0, ""
-            if code not in (0, EXIT_NO_CAPACITY):
-                return code, text
-            if code == 0:
-                code, text = EXIT_BUSY, f"BUSY the slot of this Project is {describe(holder or {})}"
+            holder = self.slot.load()
+            if holder is None:
+                sample = self.measure("before-reserve")
+                if sample.code not in (0, EXIT_NO_CAPACITY):
+                    return sample
+                if sample.code == 0:
+                    try:
+                        # The first attempt is always allowed, a later one only in time.
+                        holder = self.slot.reserve(record, min(sample.until, deadline) if refusal else sample.until)
+                        if holder is None:
+                            return None
+                    except Contended as exc:
+                        sample = Sample("BUSY", EXIT_BUSY, str(exc))
+            if holder is not None:
+                sample = Sample("BUSY", EXIT_BUSY, f"the slot of this Project is {holder}")
+            if refusal is None and self.options.wait:
+                say("WAITING", f"{sample.word} {sample.text}")
+            refusal = sample
             left = deadline - time.monotonic()
-            if left <= 0:
-                return code, text
-            if not told:
-                say("WAITING", text)
-                told = True
-            time.sleep(min(self.options.poll, left))
+            if left > 0:
+                time.sleep(min(self.options.poll, left))
+            if time.monotonic() >= deadline:
+                return refusal
 
     def run(self) -> int:
         options = self.options
         generation = identity.container_run_id()
         if generation == identity.UNKNOWN_RUN_ID:
-            raise StateError("the Container run id is unknown, a run could not be bound to this Box")
-        token = secrets.token_hex(16)
+            raise StateError("the Container run id is unknown, a run could not be bound to this Box", "unchanged")
+        self.token = token = secrets.token_hex(16)
         launcher = {"pid": os.getpid(), "startTime": procs.process_start_time(os.getpid())}
-        record = {
-            "token": token, "generation": generation, "launcher": launcher, "reservedAt": int(time.time()),
-            "demand": options.demand, "reservePercent": options.reserve_percent,
-        }  # fmt: skip
-        code, text = self.reserve(record)
-        if code:
-            say(text)
-            if code == EXIT_BUSY:
+        refusal = self.reserve(
+            Record("reserved", token, generation, launcher, int(time.time()), options.demand, options.reserve_percent)
+        )
+        if refusal:
+            say(refusal.word, refusal.text)
+            if refusal.code == EXIT_BUSY:
                 say("HINT", "nothing was started. `admit.py recheck` asks the engine about the run that holds the slot")
-            return code
+            return result(refusal.word, "unchanged", refusal.code)
         say("RESERVED", f"token={token}")
 
-        code, text = self.measure("before-setup")
-        if code:
-            return self.back_out(token, code, text)
-        engine_id = self.engine.identity()
-        rows, reason = self.engine.project_rows() if engine_id.ok else (None, engine_id.reason)
+        sample = self.measure("before-setup")
+        if sample.code:
+            return self.back_out(sample)
+        engine = self.engine.identity()
+        rows, reason = self.engine.project_rows() if engine.ok else (None, engine.reason)
         if rows is None:
-            return self.back_out(token, EXIT_ENGINE, f"ENGINE-UNAVAILABLE nothing was requested: {reason}")
-        leftovers = self.slot.load().get("leftovers", [])
-        for row in rows:
-            if not self.engine.harmless(row, leftovers):
-                return self.back_out(
-                    token, EXIT_BUSY, f"BUSY the Inner container {row.id} of this Project is {row.state} without a record"
-                )
-            say("LEFTOVER", f"{row.id} is {row.state} and does not run, see `admit.py recheck`")
+            return self.back_out(Sample("ENGINE-UNAVAILABLE", EXIT_ENGINE, f"nothing was requested: {reason}"))
+        if rows:
+            return self.back_out(self.stranger(rows[0]), orphan=True)
 
-        # Every request is recorded before it is sent. A withdrawn or replaced
-        # run fails here and sends nothing.
+        # Every request is recorded before it is sent. A withdrawn or replaced run
+        # fails here and sends nothing.
+        deadline = time.monotonic() + options.settle
         try:
-            self.slot.advance(token, ("reserved",), "creating", launcher=True, engine=engine_id.out.strip())
-        except Lost as exc:
-            say("NOT-STARTED", f"nothing was requested: {exc}")
-            return EXIT_NOT_STARTED
+            record = self.slot.launch(token, "reserved", "creating", deadline, engine=engine.out.strip())
+        except (Lost, Contended) as exc:
+            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"nothing was requested: {exc}"))
         answer = self.engine.call(*self.create_arguments(token, generation))
         cid = answer.out.strip()
+        if answer.refused:
+            self.refused = "create"
+            # The engine accepts the name of this Project once. The other container
+            # is not touched. Its token shows whose it is, not the error text.
+            rows, _ = self.engine.project_rows()
+            others = [row for row in rows or [] if row.token != token]
+            if others:
+                return self.back_out(self.stranger(others[0]), orphan=True)
+            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, answer.reason))
         if not answer.ok or not FULL_ID.fullmatch(cid):
-            found = self.await_container(token, engine_id.out.strip(), answer.refused)
-            if found.state == "absent" and answer.refused:
-                return self.back_out(token, EXIT_NOT_STARTED, f"NOT-STARTED {answer.reason}", refused=True)
+            say("LOST-REPLY", f"`create`: {answer.reason}. It is not sent again")
+            found = self.await_container(record)
             if found.state != "created":
-                return self.uncertain(token, f"the reply to `create` was lost: {answer.reason}")
+                return self.report(self.settle(0))
             cid = found.id
-            say("RECOVERED", f"the reply to `create` was lost, the engine shows {cid} with the token of this run")
+            say("RECOVERED", f"the engine shows {cid} with the token of this run")
         try:
-            self.slot.advance(token, ("creating",), "created", launcher=True, id=cid)
-            code, text = self.measure("before-start")
-            if code:
-                return self.back_out(token, code, text)
-            self.slot.advance(token, ("created",), "starting", launcher=True)
-        except Lost as exc:
-            return self.discard(token, cid, engine_id.out.strip(), str(exc))
+            record = self.slot.launch(token, "creating", "created", time.monotonic() + options.settle, id=cid)
+        except (Lost, Contended) as exc:
+            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"no start was requested: {exc}"))
+        ended = self.clear_to_start(record)
+        if ended is not None:
+            return ended
         answer = self.engine.call("container", "start", cid)
         if answer.ok:
             say("ADMITTED", f"token={token} container={cid}")
             try:
-                self.slot.advance(token, ("starting",), "running")
-            except Lost:
-                pass  # another client already saw it run or end
+                self.slot.observe(token, "running", cid, time.monotonic() + QUICK)
+            except (Lost, Contended):
+                pass  # the next look settles it
         elif answer.refused:
             # Its removal without force is refused if the container runs after all.
-            verdict = self.settle(token, options.settle, withdraw=True)
-            if verdict.kind == "free" and not verdict.ran:
-                say("NOT-STARTED", f"{answer.reason} ({verdict.text})")
-                return EXIT_NOT_STARTED
-            if verdict.kind != "running":
-                return self.report(token, verdict)
+            self.refused = "start"
+            return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, answer.reason))
         else:
             say("LOST-REPLY", f"`start` {cid}: {answer.reason}. It is not sent again")
-            verdict = self.settle(token, options.settle)
+            verdict = self.settle(options.settle)
             if verdict.kind != "running":
-                return self.report(token, verdict)
-        return self.report(token, self.settle(token, options.follow))
+                return self.report(verdict)
+        return self.report(self.settle(options.follow))
+
+    def clear_to_start(self, record: Record) -> Optional[int]:
+        """Moves the run to `starting`, or ends it. None means: send the start now.
+
+        The first reading may take long, so the identity is verified after it. The
+        second one is at most FRESH old when the step is made. A step that did not
+        succeed at once drops both and begins again, inside one deadline.
+        """
+        deadline = time.monotonic() + self.options.settle
+        told = False
+        while True:
+            sample = self.measure("before-start")
+            if sample.code:
+                return self.back_out(sample)
+            seen = self.engine.look(record)
+            if seen.state == "mismatch":
+                return self.report(self._held(record, f"no start was requested. {seen.reason}", by_hand=True))
+            reason = seen.reason or f"its Inner container is {seen.state}"
+            if seen.state == "created":
+                sample = self.measure("before-start")
+                if sample.code:
+                    return self.back_out(sample)
+                try:
+                    until = min(sample.until, deadline) if told else sample.until
+                    self.slot.launch(record.token, "created", "starting", 0, until)
+                    return None
+                except Contended as exc:
+                    reason = str(exc)
+                except Lost as exc:
+                    return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"no start was requested: {exc}"))
+            elif seen.state != "unknown":
+                return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, f"no start was requested: {reason}"))
+            if not told:
+                say("WAITING", f"{reason}. The reading is dropped, measuring again")
+                told = True
+            left = deadline - time.monotonic()
+            if left > 0:
+                time.sleep(min(self.options.poll, left))
+            if time.monotonic() >= deadline:
+                text = f"no start was requested in {self.options.settle:g} s: {reason}"
+                return self.back_out(Sample("NOT-STARTED", EXIT_NOT_STARTED, text))
 
     def create_arguments(self, token: str, generation: str) -> list[str]:
         options = self.options
         arguments = [
-            "container", "create", "--pull", "never", "--restart", "no", "--name", container_name(token),
+            "container", "create", "--pull", "never", "--restart", "no", "--name", self.engine.name,
             "--label", f"{LABEL}.token={token}", "--label", f"{LABEL}.project={self.slot.project}",
             "--label", f"{LABEL}.generation={generation}", "--network", options.network,
         ]  # fmt: skip
@@ -646,102 +951,115 @@ class Admission:
             arguments += ["--workdir", options.workdir]
         return [*arguments, options.image, *options.command]
 
-    def await_container(self, token: str, engine_id: str, once: bool) -> Seen:
+    def await_container(self, record: Record) -> Seen:
         deadline = time.monotonic() + self.options.settle
         while True:
-            seen = self.engine.look(token, None, engine_id)
-            if once or seen.state not in ("absent", "unknown") or time.monotonic() >= deadline:
+            seen = self.engine.look(record)
+            left = deadline - time.monotonic()
+            if seen.state not in ("absent", "unknown") or left <= 0:
                 return seen
-            time.sleep(self.options.poll)
+            time.sleep(min(self.options.poll, left))
 
-    def back_out(self, token: str, code: int, text: str, refused: bool = False) -> int:
-        """Gives the slot back for a run that was never started."""
-        say(text)
-        verdict = self.settle(token, self.options.settle, withdraw=True, refused=refused)
-        if verdict.kind != "free":
-            return self.report(token, verdict)
-        say("FREE", verdict.text)
-        return code
+    def stranger(self, row: Row) -> Sample:
+        return Sample("BUSY", EXIT_BUSY, f"the Inner container {row.id} of this Project is {row.state} without a record "
+                      f"here, its run is {row.token or 'unknown'}. It was not touched")  # fmt: skip
 
-    def discard(self, token: str, cid: str, engine_id: str, reason: str) -> int:
-        """The slot went away before the start. Only the own container is touched."""
-        text = f"{reason}. No start was requested."
-        seen = self.engine.look(token, cid, engine_id)
-        if seen.state == "created":
-            self.engine.remove(cid)
-            seen = self.engine.look(token, cid, engine_id)
-        gone = seen.state == "absent"
-        if gone:
-            self.slot.forget_leftover(token)
-        say("NOT-STARTED", f"{text} {'Its container is gone' if gone else f'Its container {cid} may still exist'}")
-        return EXIT_NOT_STARTED
+    def back_out(self, refusal: Sample, orphan: bool = False) -> int:
+        """Gives the slot back. Only for a run whose start was never sent, or refused."""
+        say(refusal.word, refusal.text)
+        verdict = self.settle(self.options.settle, withdraw=True)
+        if verdict.kind == "ended" and verdict.proof == "never":
+            say("GIVEN-BACK", f"{verdict.text}. Its command did not run")
+            return result(refusal.word, "unknown" if orphan else verdict.slot, refusal.code, token=self.token,
+                          container=verdict.container)  # fmt: skip
+        if verdict.kind == "lost":
+            say("GONE", "the command did not run, but the record no longer carries this run. Nothing was released and "
+                "nothing was removed, a container of this run may exist")  # fmt: skip
+            return result(refusal.word, "unknown", refusal.code, token=self.token)
+        return self.report(verdict)
 
-    def uncertain(self, token: str, text: str) -> int:
-        say("UNCERTAIN", f"{text}. The slot stays held by {token}")
-        say("HINT", f"look again: admit.py recheck --wait 30. Give up a run that has not started: "
-            f"admit.py withdraw --token {token}")  # fmt: skip
-        return EXIT_UNCERTAIN
-
-    def report(self, token: str, verdict: Verdict) -> int:
-        if verdict.kind == "running":
-            say("RUNNING", f"{verdict.text}. The slot stays held by {token}, wait with: admit.py recheck --wait 500")
-            return EXIT_RUNNING
-        if verdict.kind == "held":
-            return self.uncertain(token, verdict.text)
-        if not verdict.ran:
-            say("NOT-STARTED", verdict.text)
-            return EXIT_NOT_STARTED
+    def report(self, verdict: Verdict) -> int:
+        """The words and the result for one verdict."""
+        details = {"token": self.token, "container": verdict.container}
         code = verdict.exit_code
+        if verdict.kind == "running":
+            say("RUNNING", f"{verdict.text}. The slot stays held, wait with: admit.py recheck --wait 500")
+            return result("RUNNING", "held", EXIT_RUNNING, **details)
+        if verdict.kind in ("held", "lost"):
+            slot = "The slot stays held" if verdict.kind == "held" else "Nothing was released"
+            say("UNCERTAIN", f"{verdict.text}. {slot}")
+            for hint in verdict.hints:
+                say("HINT", hint)
+            return result("UNCERTAIN", verdict.slot, EXIT_UNCERTAIN, **details, command_exit=code)
+        if verdict.proof == "never":
+            say("NOT-STARTED", f"the command did not run, {verdict.text}")
+            return result("NOT-STARTED", verdict.slot, EXIT_NOT_STARTED, **details)
+        if verdict.proof == "unknown":
+            say("RESULT-UNKNOWN", f"a start was requested and {verdict.text}. The command may have run, fully or in part. "
+                "Check its effects before anything else")  # fmt: skip
+            return result("RESULT-UNKNOWN", verdict.slot, EXIT_RESULT_UNKNOWN, **details, command_exit="unknown")
         known = "unknown" if code is None else code
-        say("FINISHED", f"exit code {known}, {verdict.text}. This run no longer holds the slot")
-        return EXIT_RESULT_UNKNOWN if code is None else code
+        say("FINISHED", f"exit code {known}, {verdict.text}")
+        return result("FINISHED", verdict.slot, EXIT_CODE_UNKNOWN if code is None else code, **details, command_exit=known)
 
     # -------------------------------------------------------------- recovery
 
     def recheck(self, withdraw: bool = False) -> int:
-        slot = self.slot.load()
-        if slot["phase"] == "free":
-            return self.recheck_free(slot)
-        token = slot["token"]
-        if withdraw and not token.startswith(self.options.token):
-            raise StateError(f"the slot is {describe(slot)}, not by {self.options.token}")
-        if slot["generation"] != identity.container_run_id():
+        record = self.slot.load()
+        if withdraw and (record is None or not record.token.startswith(self.options.token)):
+            say("NOT-HOLDER", f"run {self.options.token} does not hold the slot, nothing was changed. "
+                f"The slot is {record or 'free'}")  # fmt: skip
+            return result("NOT-HOLDER", "unchanged", EXIT_NOT_HOLDER)
+        if record is None:
+            return self.recheck_free()
+        self.token = record.token
+        if record.removal and record.removal["refused"]:
+            self.refusal = record.removal["number"]
+        if record.generation != identity.container_run_id():
             say("NOTE", "the record comes from another run of this Box or the run id is unknown, the engine decides")
-        code = self.report(token, self.settle(token, self.options.wait, withdraw))
-        return code if code in (EXIT_RUNNING, EXIT_UNCERTAIN) and self.slot.load().get("token") == token else 0
+        verdict = self.settle(self.options.wait, withdraw)
+        code = self.report(verdict)
+        return 0 if verdict.kind == "ended" and verdict.proof != "unknown" else code
 
-    def recheck_free(self, slot: dict[str, Any]) -> int:
-        """Removes late containers of withdrawn runs, reports every other one."""
+    def recheck_free(self) -> int:
+        """Reports containers of this Project without a record. Touches none."""
         rows, reason = self.engine.project_rows()
         if rows is None:
-            say("FREE", f"by the record. The engine did not answer: {reason}")
-            return EXIT_ENGINE
-        code = 0
+            say("ENGINE-UNAVAILABLE", f"the record holds no run, the engine did not answer: {reason}")
+            return result("ENGINE-UNAVAILABLE", "unknown", EXIT_ENGINE)
+        record = self.slot.load()
+        if record:
+            say("BUSY", f"a new run came meanwhile, the slot is {record}")
+            return result("BUSY", "held", EXIT_BUSY, token=record.token, container=record.id)
         for row in rows:
-            harmless = self.engine.harmless(row, slot.get("leftovers", []))
-            if harmless and row.state == "created":
-                self.engine.remove(row.id)
-                left, _ = self.engine.rows(f"id={row.id}")
-                if left == []:
-                    self.slot.forget_leftover(row.token)
-                    say("REMOVED", f"the never started container {row.id} of the withdrawn run {row.token}")
-                    continue
-            say("LEFTOVER", f"{row.id} is {row.state}, it was not touched")
-            if not harmless:
-                code = EXIT_UNCERTAIN
-        say("FREE" if code == 0 else "UNCERTAIN", "the record holds no run")
-        return code
+            say("NO-RECORD", self.stranger(row).text)
+        if rows:
+            say("UNCERTAIN", "the record holds no run, the engine shows a container of this Project")
+            return result("UNCERTAIN", "unknown", EXIT_UNCERTAIN, container=rows[0].id)
+        return result("FREE", "free", 0)
 
     def status(self) -> int:
-        slot = self.slot.load()
-        say("STATUS", f"the slot of this Project is {describe(slot)}")
-        if slot["phase"] == "free":
-            return 0
-        launcher = slot["launcher"]
-        alive = slot["generation"] == identity.container_run_id() and procs.is_alive(launcher["pid"], launcher["startTime"])
-        say("STATUS", f"reserved at {slot['reservedAt']}, demand {slot['demand']}. Its launcher is "
+        record = self.slot.load()
+        say("STATUS", f"the slot of this Project is {record or 'free'}")
+        if record is None:
+            return result("FREE", "free", 0)
+        launcher = record.launcher
+        alive = record.generation == identity.container_run_id() and procs.is_alive(launcher["pid"], launcher["startTime"])
+        say("STATUS", f"reserved at {clock(record.reservedAt)}, demand {record.demand}. Its launcher is "
             f"{'alive' if alive else 'not seen'}, which proves nothing about the run")  # fmt: skip
-        return EXIT_BUSY
+        if record.removal:
+            say("STATUS", f"a removal was requested at {clock(record.removal['sentAt'])}, "
+                f"{'the engine refused it' if record.removal['refused'] else 'it is not confirmed'}")  # fmt: skip
+        return result("BUSY", "held", EXIT_BUSY, token=record.token, container=record.id, command_exit=record.exitCode)
+
+    def slot_after_interrupt(self) -> str:
+        if self.token is None:
+            return "unchanged"
+        try:
+            record = self.slot.load()
+        except StateError:
+            return "held"
+        return "held" if record and record.token == self.token else "unknown"
 
 
 # ----------------------------------------------------------------------- CLI
@@ -820,6 +1138,7 @@ class Interrupted(Exception):
 
 
 def interrupt(number: int, _frame: Any) -> None:
+    ignore_signals()  # one is enough, the RESULT line must still come
     raise Interrupted(number)
 
 
@@ -829,30 +1148,36 @@ def main() -> int:
         cut = arguments.index("--")
         arguments, command = arguments[:cut], arguments[cut + 1 :]
     top = parser()
-    options = top.parse_args(arguments)
-    if (options.verb == "run") != bool(command):
-        top.error("`run` needs a command after `--`, the other verbs take none")
-    options.command = command
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, interrupt)
     try:
+        options = top.parse_args(arguments)
+        if (options.verb == "run") != bool(command):
+            top.error("`run` needs a command after `--`, the other verbs take none")
+    except SystemExit as exc:
+        return result("USAGE", "unchanged", EXIT_USAGE) if exc.code else 0
+    options.command = command
+    admission: Optional[Admission] = None
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, interrupt)
         admission = Admission(options)
         if options.verb == "run":
             return admission.run()
         if options.verb == "measure":
-            code, text = admission.measure("now")
-            if code:
-                say(text)
-            return code
+            sample = admission.measure("now")
+            if sample.code:
+                say(sample.word, sample.text)
+            return result(sample.word, "unchanged", sample.code)
         if options.verb == "status":
             return admission.status()
         return admission.recheck(withdraw=options.verb == "withdraw")
     except (StateError, identity.IdentityError) as exc:
-        say("STATE", f"{exc}. Look with: admit.py status")
-        return EXIT_STATE
+        ignore_signals()
+        say("STATE", f"{exc}")
+        return result("STATE", getattr(exc, "slot", "unknown"), EXIT_STATE, token=admission and admission.token)
     except Interrupted as exc:
-        say("INTERRUPTED", "only this client ended. If the slot is held, it stays held, look with: admit.py status")
-        return 128 + int(exc.args[0])
+        say("INTERRUPTED", "only this client ended. A held slot stays held, look with: admit.py status")
+        slot = admission.slot_after_interrupt() if admission else "unchanged"
+        return result("INTERRUPTED", slot, 128 + int(exc.args[0]), token=admission and admission.token)
 
 
 if __name__ == "__main__":

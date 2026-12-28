@@ -15,15 +15,25 @@ prepare='if command -v docker >/dev/null || [ -S /var/run/docker.sock ]; then ec
 mkdir -p /tmp/home /tmp/w && cd /tmp/w && tar -x
 exec python3 -B .scratch/memory-pressure-livelock/trial-08/admit_test.py "$@"'
 
+# A number of CPUs, never particular ones. The rootless engine of a Boxa Container
+# can report that it has no CPU quota, then the option is left out. The tests also
+# limit themselves to four cases at a time.
+cpus=()
+if [ "$(docker info --format '{{.CPUCfsQuota}}')" = true ]; then
+    cpus=(--cpus 2)
+else
+    echo 'run.sh: this engine has no CPU quota, --cpus 2 is left out' >&2
+fi
+
 started=$(date +%s.%N)
 rc=0
 tar -c --exclude=__pycache__ -C "$repo" .scratch/memory-pressure-livelock/trial-08 scripts/jobs scripts/mcp \
     | timeout -k 10 190 docker run -i --rm --pull never --name "$name" \
         --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges -u 65534:65534 \
-        --tmpfs /tmp:exec,mode=1777 -e HOME=/tmp/home -e TMPDIR=/tmp \
+        "${cpus[@]}" --tmpfs /tmp:exec,mode=1777 -e HOME=/tmp/home -e TMPDIR=/tmp \
         -e PYTHONDONTWRITEBYTECODE=1 -w /tmp \
-        golang:1.22 taskset -c 0-1 timeout -k 5 180 bash -c "$prepare" run "$@" || rc=$?
+        golang:1.22 timeout -k 5 180 bash -c "$prepare" run "$@" || rc=$?
 ended=$(date +%s.%N)
 awk -v a="$started" -v b="$ended" -v rc="$rc" -v n="${*:-all}" \
     'BEGIN { printf "RUN %s: exit %d, wall %.1f s\n", n, rc, b - a }'

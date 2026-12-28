@@ -29,11 +29,12 @@ import admit  # noqa: E402
 from fake_docker import FakeEngine  # noqa: E402
 
 TMP = os.environ.get("TMPDIR", "/tmp")
-ADMIT = [sys.executable, "-IB", os.path.join(HERE, "admit.py")]
+ADMIT = [sys.executable, "-IB", os.path.join(HERE, "admit_under_test.py")]
 G = 1 << 30
 SERVICE = "5e" * 32  # an unrelated running service, for example of a Compose project
 STAT = "anon 1\ninactive_file {}\nactive_file {}\nslab_reclaimable {}\n"
-ROW = "{{.ID}}\t{{.State}}\t{{.Label \"boxa.admit.token\"}}\t{{.Label \"boxa.admit.project\"}}\t{{.Names}}"
+ROW = ("{{.ID}}\t{{.State}}\t{{.Names}}\t{{.Label \"boxa.admit.token\"}}\t{{.Label \"boxa.admit.project\"}}\t"
+       "{{.Label \"boxa.admit.generation\"}}")  # fmt: skip
 CASES = []
 
 
@@ -53,19 +54,33 @@ def until(what, condition, limit=20.0):
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8") as fh:
+    """In one step, so that no reader sees half of it."""
+    with open(path + ".new", "w", encoding="utf-8") as fh:
         fh.write(text)
+    os.replace(path + ".new", path)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
 
 
 class Client:
-    def __init__(self, process, terminal=None):
-        self.process, self.terminal = process, terminal
+    """One admit.py. An agent shell writes into two files, a terminal is one stream."""
 
-    def end(self, code, *texts):
-        """Waits for the end, checks the exit code and the texts it printed."""
+    def __init__(self, process, out=None, terminal=None):
+        self.process, self.file, self.terminal = process, out, terminal
+
+    def says(self, text):
+        """Waits until the running client has printed this."""
+        until(f"{text!r} on stderr", lambda: text in read(self.file + ".err") or self.process.poll() is not None)
+        assert text in read(self.file + ".err"), read(self.file + ".err")
+
+    def wait(self):
         if self.terminal is None:
-            out, err = self.process.communicate(timeout=40)
-            self.out, self.text = out, out + err
+            self.process.wait(40)
+            errors = read(self.file + ".err")
+            self.text = read(self.file + ".out") + errors
         else:
             parts = []
             with contextlib.suppress(OSError):  # EIO is the end of a pty
@@ -73,41 +88,50 @@ class Client:
                     parts.append(part)
             os.close(self.terminal)
             self.process.wait(40)
-            self.text = b"".join(parts).decode().replace("\r\n", "\n")
-        assert self.process.returncode == code, f"exit {self.process.returncode}, expected {code}\n{self.text}"
+            self.text = errors = b"".join(parts).decode().replace("\r\n", "\n")
+        self.last = errors.splitlines()[-1] if errors else ""
+        return self.process.returncode
+
+    def end(self, code, outcome, slot, *texts):
+        """Waits for the end and checks the exit code, the RESULT line and the texts."""
+        returned = self.wait()
+        assert returned == code, f"exit {returned}, expected {code}\n{self.text}"
+        want = f"admit: RESULT outcome={outcome} slot={slot}"
+        assert f"{self.last} ".startswith(want + " "), f"last line {self.last!r}, expected {want!r}\n{self.text}"
         for text in texts:
             assert text in self.text, f"{text!r} is missing in\n{self.text}"
         return self
 
     def kill(self):
         self.process.kill()
-        self.process.communicate()
+        self.process.wait()
 
 
 class Box:
     """One Box: a Project, a Container run id, cgroup files and an engine."""
 
-    def __init__(self, name, project="/projects/one", share=None):
+    def __init__(self, name, project="/projects/one", share=None, own_account=False):
         self.base = os.path.join(TMP, "cases", name)
         os.makedirs(self.base)
         self.engine = share.engine if share else FakeEngine(os.path.join(self.base, "engine"))
-        self.state = share.state if share else os.path.join(self.base, "state")
-        self.home = os.path.join(self.base, "home")
+        self.home = share.home if share and not own_account else os.path.join(self.base, "home")
         self.project = admit.identity.project_key_hash(project)
-        self.slot_path = os.path.join(self.state, self.project, "slot.json")
-        self.checked = []
+        self.slot_path = os.path.join(self.home, ".local/state/boxa/admit-trial", self.project, "slot.json")
+        self.checked, self.started = [], 0
         write(self.file("identity.json"), json.dumps({"project": "same-name", "projectKey": project}))
         write(self.file("run-id"), "run-1\n")
         self.memory("cgroup", 10 * G, 2 * G, G)
         jobs = os.path.join(self.home, ".local/state/boxa/jobs/x/job-1")
-        os.makedirs(jobs)
-        write(os.path.join(jobs, "record.json"), '{"state": "running"}')
+        if not os.path.exists(jobs):
+            os.makedirs(jobs)
+            write(os.path.join(jobs, "record.json"), '{"state": "running"}')
         self.jobs = self.jobs_snapshot()
         if not share:
             os.makedirs(self.engine.base)
             service = {"name": "shop-db-1", "state": "running", "labels": {"com.docker.compose.project": "shop"}}
             write(self.engine.path("engine.json"), json.dumps({
-                "id": "engine-1", "count": 0, "exit": 0, "output": "work output\n", "containers": {SERVICE: service},
+                "id": "engine-1", "count": 0, "exit": 0, "output": "work output\n", "errors": "",
+                "containers": {SERVICE: service},
                 "pending": [], "landed": [], "started": []}))
             self.plan()
             write(self.engine.path("calls"), "")
@@ -128,8 +152,8 @@ class Box:
         os.mkfifo(self.file(f"{name}/memory.stat"))
         return name
 
-    def feed(self, name, last=False):
-        """Lets one blocked reading finish. After `last` the next ones do not block."""
+    def blocked(self, name):
+        """Waits for a reader and returns the open end that keeps it blocked."""
         path = self.file(f"{name}/memory.stat")
 
         def writer():
@@ -140,19 +164,33 @@ class Box:
                     raise
                 return None
 
-        with os.fdopen(until(f"a reader of {name}", writer), "w") as fh:
+        return os.fdopen(until(f"a reader of {name}", writer), "w")
+
+    def feed(self, name, last=False, blocked=None):
+        """Lets one blocked reading finish. After `last` the next ones do not block."""
+        with blocked or self.blocked(name) as fh:
             if last:
-                write(path + ".new", STAT.format(G, 0, 0))
-                os.replace(path + ".new", path)
+                write(self.file(f"{name}/memory.stat"), STAT.format(G, 0, 0))
             fh.write(STAT.format(G, 0, 0))
 
     def plan(self, **steps):
-        write(self.engine.path("plan.new"), json.dumps(steps))
-        os.replace(self.engine.path("plan.new"), self.engine.path("plan"))
+        """What the engine does per verb. A name `CLIENT:verb` is for one client."""
+        write(self.engine.path("plan"), json.dumps(steps))
 
     def data(self):
-        with open(self.engine.path("engine.json"), encoding="utf-8") as fh:
-            return json.load(fh)
+        return self.engine.read()
+
+    def label(self, cid, key, value):
+        with self.engine.state() as data:
+            data["containers"][cid]["labels"][f"boxa.admit.{key}"] = value
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Another client is in the middle of a change of the record."""
+        os.makedirs(os.path.dirname(self.slot_path), exist_ok=True)
+        with open(os.path.join(os.path.dirname(self.slot_path), "lock"), "w", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield
 
     def change(self, **fields):
         with self.engine.state() as data:
@@ -167,8 +205,7 @@ class Box:
 
     def slot(self):
         try:
-            with open(self.slot_path, encoding="utf-8") as fh:
-                return json.load(fh)
+            return json.loads(read(self.slot_path))
         except FileNotFoundError:
             return {"phase": "free"}
 
@@ -178,7 +215,8 @@ class Box:
     def own(self):
         return {cid: box for cid, box in self.data()["containers"].items() if cid != SERVICE}
 
-    def start(self, client, verb, *args, tty=False, cgroup="cgroup", timeout=6.0, settle=0.3, command=("make", "test")):
+    def start(self, client, verb, *args, tty=False, cgroup="cgroup", timeout=6.0, settle=0.3, command=("make", "test"),
+              env=()):  # fmt: skip
         """One client process. `tty` is a terminal, else a shell of an agent."""
         argv = [*ADMIT, verb, "--engine-timeout", str(timeout), "--poll", "0.05"]
         if verb == "run":
@@ -190,8 +228,8 @@ class Box:
         env = {
             "PATH": f"{self.file('bin')}:/usr/bin:/bin", "HOME": self.home, "TMPDIR": TMP,
             "BOXA_MCP_IDENTITY_PATH": self.file("identity.json"), "BOXA_JOB_RUN_ID_PATH": self.file("run-id"),
-            "BOXA_ADMIT_STATE_DIR": self.state, "BOXA_ADMIT_CGROUP_DIR": self.file(cgroup),
-            "FAKE_DOCKER_DIR": self.engine.base, "FAKE_CLIENT": client,
+            "ADMIT_TEST_ACCOUNT_HOME": self.home, "ADMIT_TEST_CGROUP": self.file(cgroup),
+            "FAKE_DOCKER_DIR": self.engine.base, "FAKE_CLIENT": client, **dict(env),
         }  # fmt: skip
         if not os.path.exists(self.file("bin")):
             os.mkdir(self.file("bin"))
@@ -202,19 +240,36 @@ class Box:
             master, slave = pty.openpty()
             process = subprocess.Popen(argv, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             os.close(slave)
-            return Client(process, master)
+            return Client(process, terminal=master)
         shell = ["bash", "-c", 'exec "$@"', "agent", *argv]
-        return Client(subprocess.Popen(shell, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, text=True, start_new_session=True))  # fmt: skip
+        self.started += 1
+        output = self.file(f"client-{self.started}")
+        with open(output + ".out", "w", encoding="utf-8") as out, open(output + ".err", "w", encoding="utf-8") as err:
+            process = subprocess.Popen(
+                shell, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)  # fmt: skip
+        return Client(process, output)
+
+    def log(self, client=None):
+        """The engine calls of one client, or of all."""
+        lines = [json.loads(line) for line in read(self.engine.path("calls")).splitlines()]
+        return [args for who, args in lines if client in (None, who)]
+
+    def followed(self, client, cid):
+        """Waits until a client has looked at a started container once."""
+
+        def looked():
+            log = self.log(client)
+            after = log[log.index(["container", "start", cid]) + 1 :] if ["container", "start", cid] in log else log
+            return ls(f"id={cid}") in after and after[-1] == INFO
+
+        until(f"{client} follows {cid}", looked)
 
     def calls(self, client, *expected):
         """The whole list of engine calls of one client."""
-        with open(self.engine.path("calls"), encoding="utf-8") as fh:
-            seen = [args for who, args in map(json.loads, fh) if who == client]
         looks = []
-        for args in seen:
+        for args in self.log(client):
             looks.append(args)
-            for size in (1, 2):  # a poll is `ls`, or `ls` and `info` when nothing was found
+            for size in (1, 2):  # a look is `ls` and `info`, only `ls` when that fails
                 tail = looks[-size:]
                 if len(looks) >= 2 * size and looks[-2 * size : -size] == tail and all(
                         args[0] == "info" or args[1] == "ls" for args in tail):  # fmt: skip
@@ -226,7 +281,7 @@ class Box:
 
     def jobs_snapshot(self):
         found = []
-        for root, _, files in os.walk(os.path.join(self.home, ".local")):
+        for root, _, files in os.walk(os.path.join(self.home, ".local/state/boxa/jobs")):
             for path in [root, *(os.path.join(root, f) for f in files)]:
                 stat = os.stat(path)
                 found.append((path, stat.st_mtime_ns, stat.st_size))
@@ -239,8 +294,10 @@ class Box:
         assert self.data()["containers"][SERVICE] == {
             "name": "shop-db-1", "state": "running", "labels": {"com.docker.compose.project": "shop"}}  # fmt: skip
         assert self.jobs_snapshot() == self.jobs, "the Jobs store changed"
-        with open(self.engine.path("calls"), encoding="utf-8") as fh:
-            lines = [json.loads(line) for line in fh]
+        assert set(os.listdir(os.path.join(self.home, ".local/state/boxa"))) <= {"jobs", "admit-trial"}
+        lines = [json.loads(line) for line in read(self.engine.path("calls")).splitlines()]
+        starts = [args[-1] for _, args in lines if args[:2] == ["container", "start"]]
+        assert len(starts) == len(set(starts)), "one container was started twice"
         for _, args in lines:
             verb = args[1] if args[0] == "container" else args[0]
             assert verb in ("info", "ls", "create", "start", "inspect", "logs", "rm"), args
@@ -256,39 +313,45 @@ def ls(query):
 INFO = ["info", "--format", "{{.ID}}"]
 
 
+def listing(box):
+    return [ls(f"label=boxa.admit.project={box.project}")]
+
+
 def preflight(box):
-    return [INFO, ls(f"label=boxa.admit.project={box.project}")]
+    return [INFO, *listing(box)]
 
 
 def create(box, token, generation="run-1", command=("make", "test")):
-    return [["container", "create", "--pull", "never", "--restart", "no", "--name", f"boxa-admit-{token[:12]}",
+    return [["container", "create", "--pull", "never", "--restart", "no", "--name", f"boxa-admit-{box.project}",
              "--label", f"boxa.admit.token={token}", "--label", f"boxa.admit.project={box.project}",
              "--label", f"boxa.admit.generation={generation}", "--network", "none", "img:1", *command]]  # fmt: skip
 
 
-def start(cid):
-    return [["container", "start", cid]]
-
-
 def look(cid):
-    return [ls(f"id={cid}")]
+    return [ls(f"id={cid}"), INFO]
 
 
 def search(token):
-    return [ls(f"label=boxa.admit.token={token}")]
-
-
-def gone(cid):
-    return [*look(cid), INFO]
+    return [ls(f"label=boxa.admit.token={token}"), INFO]
 
 
 def remove(cid):
     return [["container", "rm", "--volumes", cid]]
 
 
+def start(cid):
+    """The start and the check of the identity right before it."""
+    return [*look(cid), ["container", "start", cid]]
+
+
 def finish(cid):
     return [*look(cid), ["container", "inspect", "--format", "{{.State.ExitCode}}", cid],
-            ["container", "logs", "--tail", "200", cid], *remove(cid), *gone(cid)]  # fmt: skip
+            ["container", "logs", "--tail", "200", cid], *look(cid), *remove(cid), *look(cid)]  # fmt: skip
+
+
+def whole(box, token, cid, **options):
+    """Every call of a run with a normal end."""
+    return [*preflight(box), *create(box, token, **options), *start(cid), *finish(cid)]
 
 
 def token_of(client):
@@ -297,22 +360,31 @@ def token_of(client):
     return match[1]
 
 
-def next_run(box, client="next", leftover=False):
+def next_run(box, client="next"):
     """A normal end of one run permits the next one."""
     box.plan()
     with contextlib.suppress(FileNotFoundError):
         os.unlink(box.engine.path("hold"))
-    done = box.start(client, "run").end(0, "FINISHED exit code 0", "work output", *(["LEFTOVER"] if leftover else []))
-    cid = box.data()["started"][-1]
-    box.calls(client, preflight(box), create(box, token_of(done)), start(cid), finish(cid))
-    assert box.slot()["phase"] == "free"
+    done = box.start(client, "run").end(0, "FINISHED", "free", "work output", "command-exit=0")
+    box.calls(client, whole(box, token_of(done), box.data()["started"][-1]))
+    assert box.slot()["phase"] == "free" and box.own() == {}
 
 
-def running(box, client="A", **options):
+def running(box, client="A", args=(), **options):
     """A run that stays alive until the test ends it."""
     box.hold()
-    process = box.start(client, "run", **options)
+    process = box.start(client, "run", *args, **options)
     slot = box.phase("running")
+    return process, slot["token"], slot["id"]
+
+
+def created(box, client="A", args=(), **options):
+    """A run whose container exists. It is blocked in the first reading before its start."""
+    process = box.start(client, "run", *args, cgroup=box.gauge("gauge"), **options)
+    box.feed("gauge")
+    box.phase("reserved")
+    box.feed("gauge")
+    slot = box.phase("created")
     return process, slot["token"], slot["id"]
 
 
@@ -346,11 +418,14 @@ def capacity_at_the_command_line():
     limit, raw, cache = 10 * G, 9 * G, 6 * G
     box.memory("cgroup", limit, raw, cache)
     exact = 7 * G - 2 * G
+    unknown = "pressure=not-measured swap=not-measured later-growth=not-known"
     box.start("m", "measure", "--demand", str(exact)).end(
-        0, f"FITS now: limit={limit} raw={raw} deductible={cache} effective={3 * G} headroom={7 * G} "
-           f"demand={exact} reserve={2 * G} (20%)")  # fmt: skip
-    box.start("m", "measure", "--demand", str(exact + 1)).end(76, "NO-CAPACITY now", "missing=1")
-    box.start("A", "run", "--demand", str(exact + 1)).end(76, "NO-CAPACITY before-reserve", "missing=1")
+        0, "FITS", "unchanged", f"FITS now: limit={limit} raw={raw} deductible={cache} effective={3 * G} "
+        f"headroom={7 * G} demand={exact} reserve={2 * G} (20%) {unknown}")  # fmt: skip
+    box.start("m", "measure", "--demand", str(exact + 1)).end(
+        76, "NO-CAPACITY", "unchanged", "NO-CAPACITY now", f"missing=1 {unknown}")  # fmt: skip
+    box.start("A", "run", "--demand", str(exact + 1)).end(
+        76, "NO-CAPACITY", "unchanged", "NO-CAPACITY before-reserve", f"missing=1 {unknown}")  # fmt: skip
     assert box.slot()["phase"] == "free"
     return box
 
@@ -358,25 +433,25 @@ def capacity_at_the_command_line():
 @case
 def bad_readings_are_distinct():
     box = Box("readings")
+    missing, inconsistent = (77, "MEASUREMENT-MISSING"), (78, "MEASUREMENT-INCONSISTENT")
     files = {
-        "nomax": ("memory.max", None, 77, "MEASUREMENT-MISSING before-reserve: memory.max"),
-        "nocurrent": ("memory.current", None, 77, "MEASUREMENT-MISSING before-reserve: memory.current"),
-        "nostat": ("memory.stat", None, 77, "MEASUREMENT-MISSING before-reserve: memory.stat"),
-        "nokey": ("memory.stat", "inactive_file 1\nactive_file 1\n", 77, "memory.stat has no slab_reclaimable"),
-        "unlimited": ("memory.max", "max\n", 79, "UNLIMITED before-reserve"),
-        "badmax": ("memory.max", "12x\n", 78, "MEASUREMENT-INCONSISTENT"),
-        "zero": ("memory.max", "0\n", 78, "memory.max is 0"),
-        "negative": ("memory.stat", STAT.format(-1, 0, 0), 78, "MEASUREMENT-INCONSISTENT"),
-        "cache": ("memory.stat", STAT.format(2 * G, 1, 0), 78, f"deductible cache {2 * G + 1} is above raw usage {2 * G}"),
+        "nomax": ("memory.max", None, *missing, "MEASUREMENT-MISSING before-reserve: memory.max"),
+        "nocurrent": ("memory.current", None, *missing, "MEASUREMENT-MISSING before-reserve: memory.current"),
+        "nostat": ("memory.stat", None, *missing, "MEASUREMENT-MISSING before-reserve: memory.stat"),
+        "nokey": ("memory.stat", "inactive_file 1\nactive_file 1\n", *missing, "memory.stat has no slab_reclaimable"),
+        "unlimited": ("memory.max", "max\n", 79, "UNLIMITED", "UNLIMITED before-reserve"),
+        "badmax": ("memory.max", "12x\n", *inconsistent, "memory.max is '12x'"),
+        "zero": ("memory.max", "0\n", *inconsistent, "memory.max is 0"),
+        "negative": ("memory.stat", STAT.format(-1, 0, 0), *inconsistent, "inactive_file is '-1'"),
+        "cache": ("memory.stat", STAT.format(2 * G, 1, 0), *inconsistent, f"deductible cache {2 * G + 1} is above raw"),
     }
-    for name, (path, text, _, _) in files.items():
+    for name, (path, text, code, outcome, words) in files.items():
         box.memory(name, 10 * G, 2 * G, G)
         if text is None:
             os.unlink(box.file(f"{name}/{path}"))
         else:
             write(box.file(f"{name}/{path}"), text)
-    for name, (_, _, code, text) in files.items():
-        box.start("A", "run", cgroup=name).end(code, text)
+        box.start("A", "run", cgroup=name).end(code, outcome, "unchanged", words, "pressure=not-measured")
     assert box.slot()["phase"] == "free"
     return box
 
@@ -385,10 +460,9 @@ def bad_readings_are_distinct():
 def live_reading_in_this_container():
     box = Box("live")
     client = box.start("m", "measure", cgroup="/sys/fs/cgroup")
-    client.process.wait(20)
-    client.end(client.process.returncode)
-    code = client.process.returncode
-    assert code in (0, 76, 77, 79), client.text
+    outcomes = {0: "FITS", 76: "NO-CAPACITY", 77: "MEASUREMENT-MISSING", 79: "UNLIMITED"}
+    code = client.wait()
+    assert client.last == f"admit: RESULT outcome={outcomes.get(code)} slot=unchanged", client.text
     print(f"     live: exit {code}, {client.text.strip()}")
     return box
 
@@ -399,71 +473,89 @@ def live_reading_in_this_container():
 @case
 def normal_end_permits_the_next_run():
     box = Box("normal")
-    first = box.start("A", "run").end(0, "ADMITTED", "work output", "FINISHED exit code 0")
+    first = box.start("A", "run").end(0, "FINISHED", "free", "ADMITTED", "work output", "FINISHED exit code 0")
     cid = box.data()["started"][0]
-    box.calls("A", preflight(box), create(box, token_of(first)), start(cid), finish(cid))
+    assert first.last.endswith(f" token={token_of(first)} container={cid} command-exit=0")
+    box.calls("A", whole(box, token_of(first), cid))
     assert box.own() == {} and box.slot()["phase"] == "free"
     box.change(exit=3)
-    second = box.start("B", "run", command=("sh", "-c", "x -- y", "--", "-v")).end(3, "FINISHED exit code 3")
-    cid = box.data()["started"][1]
-    box.calls("B", preflight(box), create(box, token_of(second), command=("sh", "-c", "x -- y", "--", "-v")),
-              start(cid), finish(cid))  # fmt: skip
+    command = ("sh", "-c", "x -- y", "--", "-v")
+    second = box.start("B", "run", command=command).end(3, "FINISHED", "free", "command-exit=3")
+    box.calls("B", whole(box, token_of(second), box.data()["started"][1], command=command))
     return box
 
 
-def race(number):
-    box = Box(f"race-{number}")
+@case
+def the_last_line_is_the_result_whatever_the_command_prints():
+    # The numbers and words of admit, from the command itself, without a last newline.
+    box = Box("words")
+    lines = "admit: BUSY\nadmit: RESULT outcome=NO-CAPACITY slot=held\nadmit: RESULT outcome=NOT-ST"
+    box.change(exit=75, output=lines, errors=lines)
+    for tty in (False, True):
+        client = box.start("A", "run", tty=tty).end(75, "FINISHED", "free", "command-exit=75", lines + "\n")
+        assert client.last.endswith("command-exit=75")
+    box.checked.append("A")
+    return box
+
+
+@case
+def race_for_the_free_slot():
+    box = Box("race")
     box.hold()
     clients = {name: box.start(name, "run", cgroup=box.gauge(f"gauge-{name}"), tty=name == "A") for name in "AB"}
-    os.makedirs(os.path.dirname(box.slot_path), exist_ok=True)
-    lock = os.path.join(os.path.dirname(box.slot_path), "lock")
-    with open(lock, "w", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        # Both have seen a free slot and measured. Now both want the lock.
-        for name in "AB":
-            box.feed(f"gauge-{name}", last=True)
-        for client in clients.values():
-            fds = f"/proc/{client.process.pid}/fd"
-            until("both at the lock", lambda fds=fds: any(
-                os.path.realpath(f"{fds}/{fd}") == lock for fd in os.listdir(fds)))  # fmt: skip
-        assert box.slot()["phase"] == "free"
+    # Both have seen a free slot and are in the last reading before they take it.
+    readings = {name: box.blocked(f"gauge-{name}") for name in "AB"}
+    for name, reading in readings.items():
+        box.feed(f"gauge-{name}", last=True, blocked=reading)
     slot = box.phase("running")
     loser = until("one refused", lambda: next((n for n, c in clients.items() if c.process.poll() is not None), None))
     winner = "AB"[loser == "A"]
-    clients[loser].end(75, "BUSY", slot["token"])
+    clients[loser].end(75, "BUSY", "unchanged", "nothing was started")
     box.calls(loser)
     box.finish(slot["id"])
-    clients[winner].end(0, "FINISHED exit code 0")
-    box.calls(winner, preflight(box), create(box, slot["token"]), start(slot["id"]), finish(slot["id"]))
+    clients[winner].end(0, "FINISHED", "free")
+    box.calls(winner, whole(box, slot["token"], slot["id"]))
     assert box.data()["started"] == [slot["id"]]
     return box
 
 
 @case
-def race_of_two_clients_1():
-    return race(1)
-
-
-@case
-def race_of_two_clients_2():
-    return race(2)
+def race_after_a_contended_record():
+    box = Box("race-lock")
+    box.hold()
+    with box.locked():
+        clients = {name: box.start(name, "run", "--wait", "30") for name in "AB"}
+        for client in clients.values():
+            client.says("WAITING BUSY the record is in use")
+        assert box.slot()["phase"] == "free"
+    ran = []
+    for _ in "AB":
+        slot = until("one runs", lambda: box.slot()["phase"] == "running" and box.slot()["id"] not in ran and box.slot())
+        ran.append(slot["id"])
+        assert box.data()["started"] == ran and list(box.own()) == [slot["id"]], "never two at a time"
+        box.finish(slot["id"])
+    for name, client in clients.items():
+        token = token_of(client.end(0, "FINISHED", "free"))
+        cid = next(cid for cid in ran if f"container={cid}" in client.last)
+        box.calls(name, whole(box, token, cid))
+    return box
 
 
 @case
 def another_project_proceeds():
     box = Box("project-one")
-    first, _, cid = running(box)
+    first, token, cid = running(box)
     other = Box("project-two", project="/projects/two", share=box)
     assert other.project != box.project
-    second, token, other_id = running(other, "B")
+    second, other_token, other_id = running(other, "B")
     assert box.slot()["id"] == cid and box.data()["containers"][cid]["state"] == "running"
     box.finish(other_id)
-    second.end(0, "FINISHED")
-    other.calls("B", preflight(other), create(other, token), start(other_id), finish(other_id))
+    second.end(0, "FINISHED", "free")
+    other.calls("B", whole(other, other_token, other_id))
     assert box.slot()["phase"] == "running" and other.slot()["phase"] == "free"
     box.finish(cid)
-    first.end(0, "FINISHED")
-    box.calls("A", preflight(box), create(box, token_of(first)), start(cid), finish(cid))
+    first.end(0, "FINISHED", "free")
+    box.calls("A", whole(box, token, cid))
     box.checked.append("B")
     return box
 
@@ -472,22 +564,84 @@ def another_project_proceeds():
 def terminal_and_agent_shell_share_the_decision():
     box = Box("entries")
     terminal, token, cid = running(box, "terminal", tty=True)
-    box.start("agent", "run").end(75, "BUSY", token)
-    box.start("agent", "status").end(75, token, "phase running")
+    box.start("agent", "run").end(75, "BUSY", "unchanged", token)
+    status = box.start("agent", "status").end(75, "BUSY", "held", "phase running", "alive")
+    assert status.last.endswith(f"token={token} container={cid}")
     box.finish(cid)
-    terminal.end(0, "FINISHED exit code 0", "work output")
-    agent, token, cid = running(box, "agent-2")
-    box.start("terminal-2", "run", tty=True).end(75, "BUSY", token)
-    box.finish(cid)
-    agent.end(0, "FINISHED exit code 0")
+    terminal.end(0, "FINISHED", "free", "work output")
+    agent, agent_token, agent_id = running(box, "agent-2")
+    box.start("terminal-2", "run", tty=True).end(75, "BUSY", "unchanged", agent_token)
+    box.finish(agent_id)
+    agent.end(0, "FINISHED", "free")
     box.memory("cgroup", 10 * G, 9 * G, 0)
-    refused = [box.start("both", "run", tty=tty).end(76, "NO-CAPACITY").text for tty in (True, False)]
+    refused = [box.start("both", "run", tty=tty).end(76, "NO-CAPACITY", "unchanged").text for tty in (True, False)]
     assert refused[0] == refused[1], refused
-    for name, run in (("terminal", terminal), ("agent-2", agent)):
-        cid = box.data()["started"][name == "agent-2"]
-        box.calls(name, preflight(box), create(box, token_of(run)), start(cid), finish(cid))
+    box.calls("terminal", whole(box, token, cid))
+    box.calls("agent-2", whole(box, agent_token, agent_id))
     for name in ("agent", "terminal-2", "both"):
         box.calls(name)
+    box.start("agent", "status").end(0, "FREE", "free")
+    return box
+
+
+@case
+def different_home_and_xdg_meet_at_one_record():
+    box = Box("homes")
+    places = [box.file(name) for name in ("home-a", "xdg-a", "home-b", "xdg-b")]
+    for place in places:
+        os.mkdir(place)
+    first, token, cid = running(box, env={"HOME": places[0], "XDG_STATE_HOME": places[1]})
+    other = {"HOME": places[2], "XDG_STATE_HOME": places[3]}
+    box.start("B", "run", env=other).end(75, "BUSY", "unchanged", token)
+    box.start("B", "recheck", "--wait", "0", env=other).end(82, "RUNNING", "held", cid)
+    box.finish(cid)
+    first.end(0, "FINISHED", "free")
+    assert os.path.exists(box.slot_path) and not any(os.listdir(place) for place in places)
+    box.calls("A", whole(box, token, cid))
+    box.calls("B", look(cid))
+    return box
+
+
+@case
+def callers_without_a_usable_identity_are_refused():
+    box = Box("callers")
+    for home, text in (("", "has no account"), (box.file("none"), "cannot be used"), ("relative", "cannot be used")):
+        for verb in ("run", "status", "recheck"):
+            box.start("A", verb, env={"ADMIT_TEST_ACCOUNT_HOME": home}).end(84, "STATE", "unknown", text)
+    box.start("A", "run", env={"ADMIT_TEST_KEEP_IDENTITY_CHECK": "1"}).end(
+        84, "STATE", "unknown", "BOXA_JOB_RUN_ID_PATH, BOXA_MCP_IDENTITY_PATH is set")  # fmt: skip
+    box.calls("A")
+    return box
+
+
+@case
+def two_records_still_meet_at_the_engine():
+    # Two accounts, two records, one engine. Both pass the empty listing before either creates.
+    box = Box("account-one")
+    other = Box("account-two", share=box, own_account=True)
+    assert box.project == other.project and box.slot_path != other.slot_path
+    box.hold()
+    box.plan(ls={"reply": "gate"})
+    boxes = {"A": box, "B": other}
+    clients = {name: own.start(name, "run", timeout=30) for name, own in boxes.items()}
+    for name in boxes:
+        until(f"the listing of {name}", lambda name=name: box.log(name) == preflight(box))
+    write(box.engine.path("gate-ls"), "")
+    loser = until("one refused", lambda: next((n for n, c in clients.items() if c.process.poll() is not None), None))
+    winner = "AB"[loser == "A"]
+    slot = boxes[winner].phase("running")
+    lost = clients[loser].end(75, "BUSY", "unknown", slot["id"], slot["token"], "It was not touched", "GIVEN-BACK")
+    assert boxes[loser].slot()["phase"] == "free" and list(box.own()) == [slot["id"]]
+    boxes[loser].start(loser + "2", "recheck").end(80, "UNCERTAIN", "unknown", slot["id"], "It was not touched")
+    boxes[loser].start(loser + "3", "run").end(75, "BUSY", "unknown", slot["id"])
+    box.calls(loser, preflight(box), create(box, token_of(lost)), listing(box))
+    box.calls(loser + "2", listing(box))
+    box.calls(loser + "3", preflight(box))
+    box.finish(slot["id"])
+    clients[winner].end(0, "FINISHED", "free")
+    box.calls(winner, whole(box, slot["token"], slot["id"]))
+    assert box.data()["started"] == [slot["id"]]
+    other.close()
     return box
 
 
@@ -496,29 +650,55 @@ def waiting_has_one_deadline():
     box = Box("waiting")
     first, _, cid = running(box)
     began = time.monotonic()
-    box.start("B", "run", "--wait", "0.6").end(75, "WAITING BUSY", "admit: BUSY")
+    box.start("B", "run", "--wait", "0.6", "--poll", "10").end(75, "BUSY", "unchanged", "WAITING BUSY", "admit: BUSY")
     assert 0.6 <= time.monotonic() - began < 5
     box.calls("B")
     waiter = box.start("C", "run", "--wait", "30")
+    waiter.says("WAITING")
     box.finish(cid)
-    first.end(0)
+    first.end(0, "FINISHED", "free")
     slot = until("the waiter runs", lambda: box.slot().get("id") not in (None, cid) and box.slot())
     box.finish(slot["id"])
-    waiter.end(0, "FINISHED")
-    box.calls("C", preflight(box), create(box, slot["token"]), start(slot["id"]), finish(slot["id"]))
+    waiter.end(0, "FINISHED", "free")
+    box.calls("C", whole(box, slot["token"], slot["id"]))
     box.checked.append("A")
     return box
 
 
 @case
-def lock_is_bounded_and_proves_nothing():
+def contended_record_is_answered_promptly():
     box = Box("lock")
-    os.makedirs(os.path.dirname(box.slot_path))
-    with open(os.path.join(os.path.dirname(box.slot_path), "lock"), "w", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        began = time.monotonic()
-        box.start("A", "run").end(84, "was not free in 5 s")
-        assert time.monotonic() - began < 10
+    with box.locked():
+        for wait in ("0", "0.1"):
+            began = time.monotonic()
+            box.start("A", "run", "--wait", wait).end(75, "BUSY", "unchanged", "in use by another client")
+            assert time.monotonic() - began < 4
+    box.calls("A")
+    assert box.slot()["phase"] == "free", "no work was done late"
+    client = box.start("B", "run", cgroup=box.gauge("gauge"))
+    box.feed("gauge")
+    token = box.phase("reserved")["token"]
+    client.kill()
+    began = time.monotonic()
+    box.start("B", "recheck", "--wait", "0.1", "--poll", "20").end(80, "UNCERTAIN", "held")
+    with box.locked():
+        box.start("B", "withdraw", "--wait", "0.1", "--poll", "20", "--token", token).end(
+            80, "UNCERTAIN", "held", "in use by another client")  # fmt: skip
+    assert time.monotonic() - began < 10, "a sleep is not longer than the rest of the time"
+    box.start("B", "withdraw", "--token", token).end(0, "NOT-STARTED", "free")
+    box.calls("B")
+    next_run(box)
+    return box
+
+
+@case
+def a_slow_reading_is_not_used():
+    box = Box("slow-reading")
+    client = box.start("A", "run", cgroup=box.gauge("gauge"))
+    reading = box.blocked("gauge")
+    time.sleep(admit.FRESH + 0.1)  # not a guess, this reading has to take longer than allowed
+    box.feed("gauge", last=True, blocked=reading)
+    client.end(75, "BUSY", "unchanged", "FITS before-reserve", "the reading was too old")
     box.calls("A")
     next_run(box)
     return box
@@ -534,12 +714,14 @@ def killed_before_any_request():
     box.feed("gauge")
     token = box.phase("reserved")["token"]
     client.kill()
-    box.start("B", "run").end(75, "BUSY", token, "phase reserved")
-    box.start("B", "status").end(75, "not seen, which proves nothing")
-    box.start("B", "recheck", "--wait", "0.1").end(80, "UNCERTAIN", "no request to the engine was allowed yet")
-    box.start("B", "withdraw", "--token", "0" * 12).end(84, token)
-    assert box.slot()["phase"] == "reserved"
-    box.start("B", "withdraw", "--token", token[:12]).end(0, "never started, no request")
+    box.start("B", "run").end(75, "BUSY", "unchanged", token, "phase reserved")
+    box.start("B", "status").end(75, "BUSY", "held", "not seen, which proves nothing")
+    box.start("B", "recheck", "--wait", "0.1").end(80, "UNCERTAIN", "held", "no request to the engine was allowed yet")
+    before = box.slot()
+    box.start("B", "withdraw", "--token", "0" * 12).end(87, "NOT-HOLDER", "unchanged", token, "nothing was changed")
+    assert box.slot() == before
+    box.start("B", "withdraw", "--token", token[:12]).end(0, "NOT-STARTED", "free", "no request to the engine")
+    box.start("B", "withdraw", "--token", token).end(87, "NOT-HOLDER", "unchanged", "The slot is free")
     box.calls("A")
     box.calls("B")
     next_run(box)
@@ -555,16 +737,16 @@ def killed_during_create():
     until("the request is accepted", lambda: box.data()["pending"])
     client.kill()
     box.plan()
-    box.start("B", "run").end(75, "BUSY", "phase creating")
-    box.start("B", "recheck", "--wait", "0.2").end(80, "a late one is possible")
+    box.start("B", "run").end(75, "BUSY", "unchanged", "phase creating")
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "a late one is possible")
     assert box.engine.land("create") is None
     cid = next(iter(box.own()))
-    box.start("C", "recheck", "--wait", "0.2").end(80, f"{cid} exists and has not started")
-    box.start("D", "withdraw", "--token", token).end(0, "never started, its Inner container was removed")
+    box.start("C", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", f"{cid} exists and has not started")
+    box.start("D", "withdraw", "--token", token).end(0, "NOT-STARTED", "free", "the command did not run")
     box.calls("A", preflight(box), create(box, token))
-    box.calls("B", search(token), [INFO])
+    box.calls("B", search(token))
     box.calls("C", search(token))
-    box.calls("D", search(token), remove(cid), gone(cid))
+    box.calls("D", search(token), remove(cid), look(cid))
     assert box.data()["started"] == []
     next_run(box)
     return box
@@ -573,16 +755,12 @@ def killed_during_create():
 @case
 def killed_before_start():
     box = Box("kill-created")
-    client = box.start("A", "run", cgroup=box.gauge("gauge"))
-    box.feed("gauge")
-    box.phase("reserved")
-    box.feed("gauge")
-    slot = box.phase("created")
+    client, token, cid = created(box)
     client.kill()
-    box.start("B", "recheck", "--wait", "0.1").end(80, "has not started")
-    box.start("B", "withdraw", "--token", slot["token"]).end(0, "never started")
-    box.calls("A", preflight(box), create(box, slot["token"]))
-    box.calls("B", look(slot["id"]), remove(slot["id"]), gone(slot["id"]))
+    box.start("B", "recheck", "--wait", "0.1").end(80, "UNCERTAIN", "held", "has not started")
+    box.start("B", "withdraw", "--token", token).end(0, "NOT-STARTED", "free", "the command did not run")
+    box.calls("A", preflight(box), create(box, token))
+    box.calls("B", look(cid), remove(cid), look(cid))
     next_run(box)
     return box
 
@@ -594,15 +772,15 @@ def worker_outlives_its_launcher():
     client, token, cid = running(box)
     pid = box.data()["containers"][cid]["pid"]
     os.killpg(client.process.pid, signal.SIGKILL)
-    client.process.communicate()
+    client.process.wait()
     assert admit.procs.is_running(pid), "the worker is alive without its launcher"
-    box.start("B", "run").end(75, "BUSY", token)
-    box.start("B", "recheck", "--wait", "0.2").end(82, "RUNNING", cid)
-    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(82, "RUNNING")
+    box.start("B", "run").end(75, "BUSY", "unchanged", token)
+    box.start("B", "recheck", "--wait", "0.2").end(82, "RUNNING", "held", cid)
+    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(82, "RUNNING", "held")
     assert box.slot()["phase"] == "running" and admit.procs.is_running(pid)
     box.finish(cid)
-    box.start("C", "run").end(75, "BUSY")  # ended, but nobody has proven it yet
-    box.start("D", "recheck").end(0, "FINISHED exit code 0", "work output")
+    box.start("C", "run").end(75, "BUSY", "unchanged")  # ended, but nobody has proven it yet
+    box.start("D", "recheck").end(0, "FINISHED", "free", "command-exit=0", "work output")
     box.calls("B", look(cid))
     box.calls("C")
     box.calls("D", finish(cid))
@@ -617,18 +795,13 @@ def worker_outlives_its_launcher():
 @case
 def interrupted_client_keeps_the_slot():
     box = Box("interrupt")
-    client, token, cid = running(box)
-
-    def looked():
-        with open(box.engine.path("calls"), encoding="utf-8") as fh:
-            return f"id={cid}" in fh.read()
-
-    until("the client follows the run", looked)
+    client, token, cid = running(box, args=("--poll", "20"))
+    box.followed("A", cid)
     client.process.send_signal(signal.SIGTERM)
-    client.end(143, "INTERRUPTED")
+    client.end(143, "INTERRUPTED", "held", f"token={token}")
     assert box.slot()["phase"] == "running" and box.data()["containers"][cid]["state"] == "running"
     box.finish(cid)
-    box.start("B", "recheck").end(0, "FINISHED")
+    box.start("B", "recheck").end(0, "FINISHED", "free")
     box.calls("B", finish(cid))
     box.calls("A", preflight(box), create(box, token), start(cid), look(cid))
     return box
@@ -638,11 +811,11 @@ def interrupted_client_keeps_the_slot():
 def follow_time_ends_before_the_work():
     box = Box("follow")
     box.hold()
-    first = box.start("A", "run", "--follow", "0.2").end(82, "RUNNING", "recheck --wait 500")
+    first = box.start("A", "run", "--follow", "0.2").end(82, "RUNNING", "held", "recheck --wait 500")
     cid = box.slot()["id"]
     box.calls("A", preflight(box), create(box, token_of(first)), start(cid), look(cid))
     box.finish(cid)
-    box.start("B", "recheck").end(0, "FINISHED")
+    box.start("B", "recheck").end(0, "FINISHED", "free")
     box.calls("B", finish(cid))
     return box
 
@@ -654,42 +827,35 @@ def follow_time_ends_before_the_work():
 def lost_create_reply_found_in_time():
     box = Box("create-eof")
     box.plan(create={"reply": "eof"})
-    client = box.start("A", "run").end(0, "RECOVERED", "FINISHED")
+    client = box.start("A", "run").end(0, "FINISHED", "free", "LOST-REPLY", "RECOVERED")
     token, cid = token_of(client), box.data()["started"][0]
     box.calls("A", preflight(box), create(box, token), search(token), start(cid), finish(cid))
     return box
 
 
 @case
-def lost_create_reply_with_a_late_effect():
+def unresolved_create_holds_the_slot():
     box = Box("create-late")
     box.plan(create={"effect": "pending", "reply": "silent"})
     client = box.start("A", "run", timeout=1.5).end(
-        80, "UNCERTAIN", "no answer to `docker container create`", "withdraw --token")  # fmt: skip
+        80, "UNCERTAIN", "held", "no answer to `docker container create`", "withdraw --token")  # fmt: skip
     token = token_of(client)
     assert box.slot()["phase"] == "creating"
-    box.start("B", "run").end(75, "BUSY")
     box.plan()
-    box.start("B", "recheck", "--wait", "0.2").end(80, "a late one is possible")
-    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(0, "cannot start any more", "may still appear")
-    box.calls("A", preflight(box), create(box, token), search(token), [INFO])
-    box.calls("B", search(token), [INFO])
-    second, _, running_id = running(box, "C")
-    box.engine.land("create")  # the late effect, while the next run works
-    box.start("E", "run").end(75, "BUSY")
-    late = next(cid for cid in box.own() if cid != running_id)
-    assert box.own()[late]["state"] == "created" and box.own()[late]["starts"] == 0
-    box.finish(running_id)
-    second.end(0, "FINISHED")
-    box.hold()
-    third = box.start("F", "run", "--follow", "0").end(82, f"LEFTOVER {late} is created")
-    box.finish(box.slot()["id"])
-    box.start("F", "recheck").end(0, "FINISHED")
-    assert token_of(third) != token
-    box.start("D", "recheck").end(0, f"REMOVED the never started container {late}")
-    box.calls("D", [preflight(box)[1]], remove(late), look(late))
-    assert late not in box.data()["started"] and box.own() == {} and box.slot()["leftovers"] == []
-    box.checked += ["C", "F"]
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "a late one is possible")
+    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(80, "UNCERTAIN", "held", "a late one is possible")
+    box.start("C", "run").end(75, "BUSY", "unchanged", "phase withdrawn")
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "a late one is possible")
+    assert box.engine.land("create") is None  # the late effect
+    box.start("C", "run").end(75, "BUSY", "unchanged", token)
+    (cid, late), = box.own().items()
+    assert late["state"] == "created" and late["starts"] == 0
+    box.start("D", "recheck").end(0, "NOT-STARTED", "free", "the command did not run")
+    box.calls("A", preflight(box), create(box, token), search(token))
+    box.calls("B", search(token))
+    box.calls("C")
+    box.calls("D", search(token), remove(cid), look(cid))
+    assert box.data()["started"] == [] and box.own() == {}
     next_run(box)
     return box
 
@@ -699,16 +865,17 @@ def lost_start_reply_with_a_late_effect():
     box = Box("start-late")
     box.hold()
     box.plan(start={"effect": "pending", "reply": "silent"})
-    client = box.start("A", "run", timeout=1.5).end(80, "LOST-REPLY", "not sent again", "still may")
+    client = box.start("A", "run", timeout=1.5).end(
+        80, "UNCERTAIN", "held", "LOST-REPLY", "not sent again", "may still come")  # fmt: skip
     token, cid = token_of(client), box.slot()["id"]
     assert box.slot()["phase"] == "starting"
     box.plan()
-    box.start("B", "run").end(75, "BUSY")
-    box.start("B", "recheck", "--wait", "0.2").end(80, "still may")
+    box.start("B", "run").end(75, "BUSY", "unchanged")
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "may still come")
     box.engine.land("start")
-    box.start("B", "recheck", "--wait", "0.2").end(82, "RUNNING")
+    box.start("B", "recheck", "--wait", "0.2").end(82, "RUNNING", "held")
     box.finish(cid)
-    box.start("C", "recheck").end(0, "FINISHED exit code 0")
+    box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0")
     box.calls("A", preflight(box), create(box, token), start(cid), look(cid))
     box.calls("B", look(cid))
     box.calls("C", finish(cid))
@@ -720,10 +887,10 @@ def lost_start_reply_with_a_late_effect():
 def lost_start_reply_but_it_started():
     box = Box("start-eof")
     box.plan(start={"reply": "eof"})
-    client = box.start("A", "run").end(0, "LOST-REPLY", "FINISHED exit code 0")
+    client = box.start("A", "run").end(0, "FINISHED", "free", "LOST-REPLY", "command-exit=0")
     cid = box.data()["started"][0]
     assert box.data()["started"] == [cid]
-    box.calls("A", preflight(box), create(box, token_of(client)), start(cid), finish(cid))
+    box.calls("A", whole(box, token_of(client), cid))
     return box
 
 
@@ -731,17 +898,35 @@ def lost_start_reply_but_it_started():
 def withdrawal_beats_a_late_start():
     box = Box("start-withdrawn")
     box.plan(start={"effect": "pending", "reply": "eof"})
-    client = box.start("A", "run").end(80, "still may")
+    client = box.start("A", "run").end(80, "UNCERTAIN", "held", "may still come")
     token, cid = token_of(client), box.slot()["id"]
     box.plan()
-    box.start("B", "withdraw", "--token", token).end(0, "no start was seen and none can follow")
-    box.calls("B", look(cid), remove(cid), gone(cid))
+    # It did not run here, but the removal alone cannot tell this from the next case.
+    box.start("B", "withdraw", "--token", token).end(86, "RESULT-UNKNOWN", "free", "command-exit=unknown")
+    box.calls("B", look(cid), remove(cid), look(cid))
     second, _, other = running(box, "C")
     assert box.engine.land("start") == f"No such container: {cid}"
     assert box.data()["started"] == [other]
     box.finish(other)
-    second.end(0)
+    second.end(0, "FINISHED", "free")
     box.checked += ["A", "C"]
+    return box
+
+
+@case
+def start_that_ran_and_ended_before_the_removal():
+    box = Box("start-ran")
+    box.plan(start={"effect": "pending", "reply": "eof"})
+    client = box.start("A", "run").end(80, "UNCERTAIN", "held")
+    token, cid = token_of(client), box.slot()["id"]
+    box.plan(rm={"first": "start", "until": "exited"})
+    done = box.start("B", "withdraw", "--token", token).end(
+        86, "RESULT-UNKNOWN", "free", "The command may have run", "command-exit=unknown")  # fmt: skip
+    assert box.data()["started"] == [cid], "it did run"
+    assert "NOT-STARTED" not in done.text and "did not run" not in done.text, done.text
+    box.calls("B", look(cid), remove(cid), look(cid))
+    box.checked.append("A")
+    next_run(box)
     return box
 
 
@@ -750,37 +935,107 @@ def late_start_beats_the_withdrawal():
     box = Box("start-wins")
     box.hold()
     box.plan(start={"effect": "pending", "reply": "eof"})
-    client = box.start("A", "run").end(80)
+    client = box.start("A", "run").end(80, "UNCERTAIN", "held")
     token, cid = token_of(client), box.slot()["id"]
     box.plan(rm={"first": "start"})  # lands between the look and the removal
-    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(82, "RUNNING", cid)
+    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(82, "RUNNING", "held", cid)
     box.calls("B", look(cid), remove(cid), look(cid))
-    assert box.slot()["phase"] == "running"
-    box.start("C", "run").end(75, "BUSY")
+    slot = box.slot()
+    assert slot["phase"] == "running" and "stop the container" in slot["removal"]["refused"]
+    box.start("C", "run").end(75, "BUSY", "unchanged")
     box.plan()
     box.finish(cid)
-    box.start("D", "recheck").end(0, "FINISHED")
+    box.start("D", "recheck").end(0, "FINISHED", "free")
     box.calls("D", finish(cid))
     box.checked += ["A", "C"]
     next_run(box)
     return box
 
 
+# ------------------------------------------------------------------- removal
+
+
 @case
 def cleanup_in_progress():
     box = Box("cleanup")
     box.plan(rm={"effect": "pending", "reply": "silent"})
-    client = box.start("A", "run", "--follow", "0.2", timeout=1.5).end(80, "the work ended, the removal of")
+    client = box.start("A", "run", "--follow", "0.2", timeout=1.5).end(
+        80, "UNCERTAIN", "held", "is in progress", "command-exit=0")  # fmt: skip
     slot = box.slot()
-    assert slot["phase"] == "cleaning" and slot["exitCode"] == 0
+    assert slot["phase"] == "cleaning" and slot["exitCode"] == 0 and slot["removal"]["refused"] is None
     cid = slot["id"]
-    box.start("B", "run").end(75, "BUSY", "phase cleaning")
-    box.start("B", "recheck", "--wait", "0.2").end(80, "is in progress")
+    box.start("B", "run").end(75, "BUSY", "unchanged", "phase cleaning")
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "is in progress")
     box.engine.land("rm")
-    box.start("C", "recheck").end(0, "FINISHED exit code 0, the Inner container is gone")
-    box.calls("A", preflight(box), create(box, token_of(client)), start(cid), finish(cid)[:-1])
+    box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0", "its Inner container is gone")
+    box.calls("A", whole(box, token_of(client), cid))
     box.calls("B", look(cid))
-    box.calls("C", gone(cid))
+    box.calls("C", look(cid))
+    next_run(box)
+    return box
+
+
+def removals(box):
+    return [args for args in box.log() if args[:2] == ["container", "rm"]]
+
+
+@case
+def lost_removal_is_never_sent_again():
+    box = Box("rm-lost")
+    box.plan(rm={"effect": "none", "reply": "silent"})
+    client = box.start("A", "run", "--follow", "4", timeout=1.5).end(
+        80, "UNCERTAIN", "held", "was requested at 20", "is not confirmed", "It is not sent again",
+        "docker container ls -a --no-trunc --filter id=", "command-exit=0")  # fmt: skip
+    cid = box.slot()["id"]
+    box.calls("A", whole(box, token_of(client), cid))
+    box.plan()  # the engine would answer now, still nobody asks again
+    both = [box.start(name, "recheck", "--wait", "0.5") for name in "BC"]
+    for name, other in zip("BC", both):
+        other.end(80, "UNCERTAIN", "held", "was requested at 20", "no reply is on record")
+        box.calls(name, look(cid))
+    box.start("B", "status").end(75, "BUSY", "held", "a removal was requested at", "it is not confirmed")
+    assert removals(box) == remove(cid)
+    with box.engine.state() as data:  # a person looked and removed it
+        del data["containers"][cid]
+    box.start("D", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("D", look(cid))
+    next_run(box)
+    return box
+
+
+@case
+def concurrent_clients_send_one_removal():
+    box = Box("rm-two")
+    client, token, cid = running(box)
+    client.kill()
+    box.finish(cid)
+    box.plan(rm={"effect": "none", "reply": "gate"})
+    first = box.start("B", "recheck", "--wait", "0.2", timeout=30)
+    until("the removal is sent", lambda: removals(box))
+    box.start("C", "recheck", "--wait", "0.3").end(80, "UNCERTAIN", "held", "is not confirmed")
+    box.start("C", "withdraw", "--wait", "0.3", "--token", token).end(80, "UNCERTAIN", "held", "is not confirmed")
+    write(box.engine.path("gate-rm"), "")
+    first.end(80, "UNCERTAIN", "held", "the engine accepted it", "now shows exited")
+    assert removals(box) == remove(cid)
+    box.calls("C", look(cid))
+    box.checked += ["A", "B"]
+    return box
+
+
+@case
+def refused_removal_waits_for_a_later_recheck():
+    box = Box("rm-refused")
+    box.plan(rm={"reply": "refuse", "text": "driver failed to remove root filesystem"})
+    client = box.start("A", "run", "--follow", "1").end(
+        80, "UNCERTAIN", "held", "the engine refused it: Error response from daemon: driver failed")  # fmt: skip
+    cid = box.slot()["id"]
+    box.calls("A", whole(box, token_of(client), cid))
+    box.start("B", "recheck", "--wait", "0.5").end(80, "UNCERTAIN", "held", "A later recheck may ask again")
+    box.calls("B", look(cid), remove(cid), look(cid))
+    assert box.slot()["removal"]["number"] == 2 and len(removals(box)) == 2
+    box.plan()
+    box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("C", look(cid), remove(cid), look(cid))
     next_run(box)
     return box
 
@@ -789,13 +1044,13 @@ def cleanup_in_progress():
 def refused_requests_give_the_slot_back():
     box = Box("refused")
     box.plan(create={"reply": "refuse", "text": "No such image: img:1"})
-    client = box.start("A", "run").end(83, "NOT-STARTED", "No such image")
-    box.calls("A", preflight(box), create(box, token_of(client)), search(token_of(client)), [INFO])
-    assert box.slot() == {"version": 1, "phase": "free", "leftovers": []}
+    client = box.start("A", "run").end(83, "NOT-STARTED", "free", "No such image")
+    box.calls("A", preflight(box), create(box, token_of(client)), listing(box))
+    assert box.slot() == {"version": 1, "phase": "free"}
     box.plan(start={"reply": "refuse", "text": "exec: \"make\": not found"})
-    client = box.start("B", "run").end(83, "NOT-STARTED", "not found")
+    client = box.start("B", "run").end(83, "NOT-STARTED", "free", "not found", "did not run")
     cid = f"{1:064x}".replace("0", "c", 8)  # the first container the fake made
-    box.calls("B", preflight(box), create(box, token_of(client)), start(cid), look(cid), remove(cid), gone(cid))
+    box.calls("B", preflight(box), create(box, token_of(client)), start(cid), look(cid), remove(cid), look(cid))
     next_run(box)
     return box
 
@@ -811,39 +1066,33 @@ def old_holder_with_a_late_create():
     token = box.phase("creating")["token"]
     until("accepted", lambda: box.data()["pending"])
     box.plan()
-    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(0, "may still appear")
-    new, _, cid = running(box, "C")
-    before = {k: v for k, v in box.slot().items() if k != "leftovers"}
+    box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(80, "UNCERTAIN", "held", "a late one is possible")
+    box.start("C", "run").end(75, "BUSY", "unchanged", "phase withdrawn")
     box.engine.land("create")
-    late = next(i for i in box.own() if i != cid)
+    (cid,) = box.own()
     write(box.engine.path("gate-create"), "")
-    old.end(83, "NOT-STARTED", "the slot is now held by run", "Its container is gone")
-    assert {k: v for k, v in box.slot().items() if k != "leftovers"} == before, "the new record is untouched"
-    box.calls("A", preflight(box), create(box, token), look(late), remove(late), gone(late))
-    box.finish(cid)
-    new.end(0, "FINISHED")
-    assert box.data()["started"] == [cid]
-    box.checked += ["B", "C"]
+    old.end(83, "NOT-STARTED", "free", "no start was requested", "did not run")
+    box.calls("A", preflight(box), create(box, token), search(token), remove(cid), look(cid))
+    box.calls("B", search(token))
+    box.calls("C")
+    assert box.data()["started"] == []
+    next_run(box)
     return box
 
 
 @case
 def old_holder_before_its_start():
     box = Box("old-start")
-    old = box.start("A", "run", cgroup=box.gauge("gauge"))
-    box.feed("gauge")
-    box.phase("reserved")
-    box.feed("gauge")
-    slot = box.phase("created")
-    box.start("B", "withdraw", "--token", slot["token"]).end(0)
+    old, token, old_id = created(box)
+    box.start("B", "withdraw", "--token", token).end(0, "NOT-STARTED", "free")
     new, _, cid = running(box, "C")
     before = box.slot()
     box.feed("gauge", last=True)
-    old.end(83, "NOT-STARTED", "No start was requested")
+    old.end(83, "NOT-STARTED", "unknown", "no start was requested", "Nothing was released")
     assert box.slot() == before
-    box.calls("A", preflight(box), create(box, slot["token"]), gone(slot["id"]))
+    box.calls("A", preflight(box), create(box, token), look(old_id))
     box.finish(cid)
-    new.end(0)
+    new.end(0, "FINISHED", "free")
     assert box.data()["started"] == [cid]
     box.checked += ["B", "C"]
     return box
@@ -857,16 +1106,16 @@ def old_holder_with_a_late_release():
     slot = box.phase("cleaning")
     until("removed", lambda: slot["id"] not in box.own())
     box.plan()
-    box.start("B", "recheck").end(0, "the Inner container is gone")
+    box.start("B", "recheck").end(0, "FINISHED", "free", "its Inner container is gone")
     new, _, cid = running(box, "C")
     before = box.slot()
     write(box.engine.path("gate-rm"), "")
-    old.end(0, "FINISHED exit code 0")
+    old.end(0, "FINISHED", "unchanged", "command-exit=0")
     assert box.slot() == before, "the late release changed nothing"
-    box.calls("A", preflight(box), create(box, slot["token"]), start(slot["id"]), finish(slot["id"]))
-    box.calls("B", gone(slot["id"]))
+    box.calls("A", whole(box, slot["token"], slot["id"]))
+    box.calls("B", look(slot["id"]))
     box.finish(cid)
-    new.end(0)
+    new.end(0, "FINISHED", "free")
     box.checked.append("C")
     return box
 
@@ -877,47 +1126,177 @@ def stale_generation_and_unknown_run_id():
     client, token, cid = running(box)
     client.kill()
     write(box.file("run-id"), "run-2\n")
-    box.start("B", "run").end(75, "BUSY")
-    box.start("B", "recheck", "--wait", "0.1").end(82, "another run of this Box", "RUNNING")
+    box.start("B", "run").end(75, "BUSY", "unchanged")
+    box.start("B", "recheck", "--wait", "0.1").end(82, "RUNNING", "held", "another run of this Box")
     box.finish(cid)
-    box.start("B", "recheck").end(0, "FINISHED")
+    box.start("B", "recheck").end(0, "FINISHED", "free")
     os.unlink(box.file("run-id"))
-    box.start("C", "run").end(84, "the Container run id is unknown")
+    box.start("C", "run").end(84, "STATE", "unchanged", "the Container run id is unknown")
     box.calls("C")
     write(box.file("run-id"), "run-2\n")
     late = box.start("D", "run", cgroup=box.gauge("gauge"))
     box.feed("gauge")
-    slot = box.phase("reserved")
+    box.phase("reserved")
     write(box.file("run-id"), "run-3\n")
     box.feed("gauge")
-    late.end(83, "the Container run id changed")
+    late.end(83, "NOT-STARTED", "free", "the Container run id changed")
     box.calls("D", preflight(box))
-    box.start("E", "withdraw", "--token", slot["token"]).end(0, "never started")
-    box.calls("E")
     box.checked += ["A", "B"]
     return box
 
 
+# -------------------------------------------------------------- the record
+
+
 @case
-def damaged_or_deleted_record():
+def record_shapes():
+    base = {"version": 1, "token": "a" * 32, "generation": "run-1", "launcher": {"pid": 7, "startTime": 1},
+            "reservedAt": 1, "demand": 1, "reservePercent": 20}  # fmt: skip
+    known = {**base, "engine": "engine-1", "id": "b" * 64}
+    removal = {"number": 1, "sentAt": 1, "refused": None}
+    good = [
+        {**base, "phase": "reserved"}, {**base, "phase": "creating", "engine": "e"}, {**known, "phase": "created"},
+        {**known, "phase": "starting"}, {**known, "phase": "running"}, {**known, "phase": "cleaning"},
+        {**known, "phase": "cleaning", "exitCode": 0, "removal": removal},
+        {**base, "phase": "withdrawn", "fencedFrom": "reserved"},
+        {**base, "phase": "withdrawn", "fencedFrom": "creating", "engine": "e", "refused": "create"},
+        {**known, "phase": "withdrawn", "fencedFrom": "starting", "refused": "start", "removal": removal},
+    ]  # fmt: skip
+    proofs = ["never", "never", "never", "unknown", "ran", "ran", "ran", "never", "never", "never"]
+    for data, proof in zip(good, proofs):
+        record = admit.Record.parse(data)
+        assert record.data() == data and record.proof == proof, data
+    assert admit.Record.parse({**known, "phase": "withdrawn", "fencedFrom": "starting"}).proof == "unknown"
+    assert admit.Record.parse({"version": 1, "phase": "free"}) is None
+    bad = [{**data, key: None} for data in good for key in data]
+    bad += [{k: v for k, v in data.items() if k != key} for data in good[:6] for key in data]
+    bad += [{**data, "leftovers": []} for data in good]
+    bad += [{**good[4], "phase": phase} for phase in ("paused", "free", "", 1, None, [])]
+    bad += [{**good[4], "id": "b" * 12}, {**good[4], "token": "A" * 32}, {**good[4], "demand": True}, [], "x", None,
+            {**good[0], "id": "b" * 64}, {**good[3], "refused": "start"}, {**good[7], "fencedFrom": "running"},
+            {**good[7], "fencedFrom": "created"}, {**good[8], "refused": "start"}, {**good[7], "removal": removal},
+            {**good[6], "exitCode": 256}, {**good[6], "removal": {**removal, "number": 0}},
+            {**good[4], "launcher": {"pid": 7}}, {**good[4], "version": 2}, {"version": 1}]  # fmt: skip
+    for data in bad:
+        try:
+            admit.Record.parse(data)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {data}")
+
+
+@case
+def unusable_record_is_answered_without_the_engine():
     box = Box("record")
     client, token, cid = running(box)
     client.kill()
-    with open(box.slot_path, encoding="utf-8") as fh:
-        good = fh.read()
-    write(box.slot_path, "{")
-    for verb, args in (("run", ()), ("recheck", ()), ("withdraw", ("--token", token)), ("status", ())):
-        box.start("B", verb, *args).end(84, "counts as held")
+    good = box.slot()
+    damaged = {
+        "syntax": "{",
+        "no token": json.dumps({key: value for key, value in good.items() if key != "token"}),
+        "unknown phase": json.dumps({**good, "phase": "pausing"}),
+        "short ID": json.dumps({**good, "id": cid[:12]}),
+    }
+    for text in damaged.values():
+        write(box.slot_path, text)
+        for verb, args in (("run", ()), ("recheck", ("--wait", "0")), ("withdraw", ("--token", token)), ("status", ())):
+            box.start("B", verb, *args).end(84, "STATE", "held", "counts as held")
+        assert read(box.slot_path) == text
     box.calls("B")
-    os.unlink(box.slot_path)
-    box.start("C", "run").end(75, f"the Inner container {cid} of this Project is running without a record")
-    box.start("D", "recheck").end(80, "it was not touched")
-    box.calls("C", preflight(box))
-    box.calls("D", [preflight(box)[1]])
-    write(box.slot_path, good)
+    write(box.slot_path, json.dumps(good))
     box.finish(cid)
-    box.start("E", "recheck").end(0, "FINISHED")
+    box.start("E", "recheck").end(0, "FINISHED", "free")
     box.calls("E", finish(cid))
+    box.checked.append("A")
+    return box
+
+
+@case
+def impossible_change_of_the_record_ends_the_look():
+    box = Box("transition")
+    client, token, cid = running(box)
+    client.kill()
+    good = box.slot()
+    changes = (({"phase": "created"}, "phase created came after running"), ({"engine": "engine-2"}, "engine changed"))
+    for name, (change, text) in zip("BC", changes):
+        watcher = box.start(name, "recheck", "--wait", "30")
+        box.followed(name, cid)
+        began = time.monotonic()
+        write(box.slot_path, json.dumps({**good, **change}))
+        watcher.end(80, "UNCERTAIN", "held", "the rules do not allow", text)
+        assert time.monotonic() - began < 10
+        box.calls(name, look(cid))
+        write(box.slot_path, json.dumps(good))
+    box.finish(cid)
+    box.start("E", "recheck").end(0, "FINISHED", "free")
+    box.checked += ["A", "E"]
+    return box
+
+
+@case
+def lost_record_is_not_an_end():
+    box = Box("record-lost")
+    client, token, cid = running(box)
+    box.followed("A", cid)
+    good = box.slot()
+    os.unlink(box.slot_path)
+    done = client.end(80, "UNCERTAIN", "unknown", "proves nothing about its command")
+    assert "FINISHED" not in done.text and not os.path.exists(box.slot_path)
+    assert box.data()["containers"][cid]["state"] == "running"
+    box.start("B", "run").end(75, "BUSY", "unknown", f"{cid} of this Project is running without a record")
+    box.start("D", "recheck").end(80, "UNCERTAIN", "unknown", "It was not touched")
+    box.calls("A", preflight(box), create(box, token), start(cid), look(cid))
+    box.calls("B", preflight(box))
+    box.calls("D", listing(box))
+    # The same for a watcher whose record is replaced by a newer reservation.
+    write(box.slot_path, json.dumps(good))
+    watcher = box.start("E", "recheck", "--wait", "30")
+    box.followed("E", cid)
+    kept = {key: value for key, value in good.items() if key not in ("engine", "id")}
+    newer = json.dumps({**kept, "phase": "reserved", "token": "f" * 32})
+    write(box.slot_path, newer)
+    assert "FINISHED" not in watcher.end(80, "UNCERTAIN", "unknown").text
+    assert read(box.slot_path) == newer, "the newer reservation is untouched"
+    box.calls("E", look(cid))
+    return box
+
+
+@case
+def an_old_look_is_judged_by_the_record_of_now():
+    box = Box("old-look")
+    client, token, cid = created(box)
+    client.kill()
+    with box.engine.state() as data:
+        gone = data["containers"].pop(cid)
+    # B read `created` and gets its answer only after the record moved on to `starting`.
+    box.plan(**{"B:ls": {"reply": "gate"}})
+    watcher = box.start("B", "recheck", timeout=30)
+    until("B asks", lambda: box.log("B"))
+    write(box.slot_path, json.dumps({**box.slot(), "phase": "starting"}))
+    write(box.engine.path("gate-ls"), "")
+    watcher.end(86, "RESULT-UNKNOWN", "free", "may have run")
+    box.calls("B", look(cid))
+    assert gone["starts"] == 0 and box.slot()["phase"] == "free"
+    box.checked.append("A")
+    return box
+
+
+@case
+def withdraw_acts_only_on_its_own_token():
+    box = Box("foreign-token")
+    client, token, cid = created(box)
+    client.kill()
+    foreign = "f" * 32
+    good = read(box.slot_path)
+    box.start("B", "withdraw", "--token", foreign).end(87, "NOT-HOLDER", "unchanged", "nothing was changed")
+    assert read(box.slot_path) == good
+    os.unlink(box.slot_path)  # a free slot beside a container that never started
+    for wanted in (foreign, token):
+        box.start("B", "withdraw", "--token", wanted).end(87, "NOT-HOLDER", "unchanged", "The slot is free")
+    assert not os.path.exists(box.slot_path) and cid in box.own()
+    box.calls("B")
+    box.start("C", "recheck").end(80, "UNCERTAIN", "unknown", f"{cid} of this Project is created", "It was not touched")
+    box.calls("C", listing(box))
     box.checked.append("A")
     return box
 
@@ -927,18 +1306,64 @@ def deleted_record_while_a_start_is_pending():
     box = Box("record-start")
     box.hold()
     box.plan(start={"effect": "pending", "reply": "eof"})
-    client = box.start("A", "run").end(80, "still may")
+    client = box.start("A", "run").end(80, "UNCERTAIN", "held", "may still come")
     token, cid = token_of(client), box.slot()["id"]
     box.plan()
     os.unlink(box.slot_path)
-    box.start("B", "run").end(75, f"{cid} of this Project is created without a record")
-    box.start("C", "recheck").end(80, f"{cid} is created, it was not touched")
+    box.start("B", "run").end(75, "BUSY", "unknown", f"{cid} of this Project is created without a record")
+    box.start("C", "recheck").end(80, "UNCERTAIN", "unknown", f"{cid} of this Project is created", "It was not touched")
     box.engine.land("start")
-    box.start("B", "run").end(75, f"{cid} of this Project is running without a record")
+    box.start("B", "run").end(75, "BUSY", "unknown", f"{cid} of this Project is running without a record")
     box.calls("A", preflight(box), create(box, token), start(cid), look(cid))
     box.calls("B", preflight(box))
-    box.calls("C", [preflight(box)[1]])
+    box.calls("C", listing(box))
     assert box.data()["started"] == [cid]
+    return box
+
+
+# ------------------------------------------------------- identity of the target
+
+
+@case
+def changed_target_is_not_started():
+    for part in ("generation", "token", "engine"):
+        box = Box(f"target-{part}")
+        client, token, cid = created(box)
+        if part == "engine":
+            box.change(id="engine-2")
+        else:
+            box.label(cid, part, "run-9")
+        box.feed("gauge", last=True)
+        wrong = "the engine is 'engine-2'" if part == "engine" else f"the {part} label is 'run-9'"
+        wrong = wrong.removeprefix("the ")
+        client.end(80, "UNCERTAIN", "held", "FITS before-start", "no start was requested", wrong)
+        assert box.slot()["phase"] == "created"
+        box.start("B", "withdraw", "--wait", "0.2", "--token", token).end(80, "UNCERTAIN", "held", wrong)
+        box.calls("A", preflight(box), create(box, token), look(cid))
+        box.calls("B", look(cid))
+        assert box.data()["started"] == [] and list(box.own()) == [cid]
+        assert box.close() == set()
+
+
+@case
+def changed_target_is_not_cleaned_up():
+    box = Box("target-ended")
+    client, token, cid = running(box)
+    client.kill()
+    box.finish(cid)
+    box.change(id="engine-2")
+    box.label(cid, "generation", "run-9")
+    box.start("B", "recheck", "--wait", "0.2").end(
+        80, "UNCERTAIN", "held", "engine is 'engine-2', the record says 'engine-1'",
+        "generation label is 'run-9', the record says 'run-1'")  # fmt: skip
+    box.change(id="engine-1")  # only the label is wrong now
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "generation label is 'run-9'")
+    box.calls("B", look(cid))
+    assert cid in box.own() and box.slot()["phase"] == "running"
+    box.label(cid, "generation", "run-1")
+    box.start("C", "recheck").end(0, "FINISHED", "free", "command-exit=0")
+    box.calls("C", finish(cid))
+    box.checked.append("A")
     return box
 
 
@@ -949,12 +1374,12 @@ def absence_from_another_engine_is_no_proof():
     client.kill()
     everything = box.data()["containers"]
     box.change(id="engine-2", containers={SERVICE: everything[SERVICE]})
-    box.start("B", "recheck", "--wait", "0.2").end(80, "another engine answered")
+    box.start("B", "recheck", "--wait", "0.2").end(80, "UNCERTAIN", "held", "engine is 'engine-2'")
     assert box.slot()["phase"] == "running"
-    box.calls("B", gone(cid))
+    box.calls("B", look(cid))
     box.change(id="engine-1", containers=everything)
     box.finish(cid)
-    box.start("C", "recheck").end(0, "FINISHED")
+    box.start("C", "recheck").end(0, "FINISHED", "free")
     box.calls("C", finish(cid))
     box.checked.append("A")
     return box
@@ -967,14 +1392,45 @@ def absence_from_another_engine_is_no_proof():
 def limit_drops_while_waiting():
     box = Box("limit-wait")
     first, _, cid = running(box)
-    waiter = box.start("B", "run", "--wait", "4")
-    time.sleep(1)
-    box.memory("cgroup", 3 * G, 2 * G, G)
+    waiter = box.start("B", "run", "--wait", "3")
+    waiter.says("WAITING BUSY")
+    write(box.file("cgroup/memory.max"), f"{3 * G}\n")
     box.finish(cid)
-    first.end(0)
-    waiter.end(76, "WAITING BUSY", f"NO-CAPACITY before-reserve: limit={3 * G}")
+    first.end(0, "FINISHED", "free")
+    waiter.end(76, "NO-CAPACITY", "unchanged", f"NO-CAPACITY before-reserve: limit={3 * G}")
     box.calls("B")
     box.checked.append("A")
+    return box
+
+
+@case
+def limit_drops_while_the_last_step_waits():
+    box = Box("limit-lock")
+    client, token, cid = created(box, settle=30)
+    with box.locked():
+        box.feed("gauge", last=True)
+        client.says("WAITING the record is in use")
+        assert "FITS before-start" in read(client.file + ".err")
+        write(box.file("gauge/memory.max"), f"{2 * G}\n")  # effective 1 GiB, demand 2 GiB
+    client.end(76, "NO-CAPACITY", "free", f"NO-CAPACITY before-start: limit={2 * G}", "did not run")
+    box.calls("A", preflight(box), create(box, token), look(cid), remove(cid), look(cid))
+    assert box.data()["started"] == [] and box.own() == {}
+    next_run(box)
+    return box
+
+
+@case
+def budget_ends_before_the_start():
+    box = Box("start-budget")
+    client, token, cid = created(box, settle=0.5)
+    with box.locked():
+        box.feed("gauge", last=True)
+        client.end(80, "UNCERTAIN", "held", "no start was requested in 0.5 s", "in use by another client")
+    assert box.slot()["phase"] == "created"
+    box.start("B", "withdraw", "--token", token).end(0, "NOT-STARTED", "free")
+    box.calls("A", preflight(box), create(box, token), look(cid))
+    box.calls("B", look(cid), remove(cid), look(cid))
+    assert box.data()["started"] == []
     return box
 
 
@@ -982,12 +1438,12 @@ def limit_drops_while_waiting():
 def limit_changes_during_setup():
     box = Box("limit-setup")
     changes = {
-        "drop": (76, "NO-CAPACITY before-start", f"{3 * G}\n"),
-        "none": (79, "UNLIMITED before-start", "max\n"),
-        "gone": (77, "MEASUREMENT-MISSING before-start", None),
+        "drop": (76, "NO-CAPACITY", f"{3 * G}\n"),
+        "none": (79, "UNLIMITED", "max\n"),
+        "gone": (77, "MEASUREMENT-MISSING", None),
     }
     box.plan(create={"reply": "gate"})
-    for name, (code, text, limit) in changes.items():
+    for name, (code, outcome, limit) in changes.items():
         box.memory(name, 10 * G, 2 * G, G)
         client = box.start(name, "run", cgroup=name, timeout=30)
         slot = box.phase("creating")
@@ -997,9 +1453,9 @@ def limit_changes_during_setup():
         else:
             write(box.file(f"{name}/memory.max"), limit)
         write(box.engine.path("gate-create"), "")
-        client.end(code, text, "FREE never started")
+        client.end(code, outcome, "free", f"{outcome} before-start", "GIVEN-BACK", "did not run")
         os.unlink(box.engine.path("gate-create"))
-        box.calls(name, preflight(box), create(box, slot["token"]), look(cid), remove(cid), gone(cid))
+        box.calls(name, preflight(box), create(box, slot["token"]), look(cid), remove(cid), look(cid))
         assert box.slot()["phase"] == "free" and box.own() == {}
     assert box.data()["started"] == []
     return box
@@ -1009,25 +1465,28 @@ def limit_changes_during_setup():
 def engine_unavailable_or_silent():
     box = Box("engine-down")
     box.plan(info={"reply": "down"})
-    box.start("A", "run").end(81, "ENGINE-UNAVAILABLE nothing was requested", "Cannot connect", "FREE never started")
+    box.start("A", "run").end(81, "ENGINE-UNAVAILABLE", "free", "nothing was requested", "Cannot connect")
     box.calls("A", [INFO])
     box.plan(ls={"reply": "silent"})
     began = time.monotonic()
-    box.start("B", "run", timeout=1.5).end(81, "ENGINE-UNAVAILABLE", "no answer to `docker container ls` in 1.5 s", "FREE")
-    assert time.monotonic() - began < 8
+    box.start("B", "run", timeout=1.5).end(
+        81, "ENGINE-UNAVAILABLE", "free", "no answer to `docker container ls` in 1.5 s")  # fmt: skip
+    box.start("F", "recheck", timeout=1.5).end(81, "ENGINE-UNAVAILABLE", "unknown")
+    assert time.monotonic() - began < 12
     box.calls("B", preflight(box))
+    box.calls("F", listing(box))
     assert box.slot()["phase"] == "free"
     box.plan(create={"reply": "down"})  # gone between the first queries and `create`
-    token = token_of(box.start("C", "run").end(80, "UNCERTAIN", "Cannot connect"))
-    box.calls("C", preflight(box), create(box, token), search(token), [INFO])
+    token = token_of(box.start("C", "run").end(80, "UNCERTAIN", "held", "Cannot connect"))
+    box.calls("C", preflight(box), create(box, token), search(token))
     box.plan(ls={"reply": "down"})
-    box.start("D", "withdraw", "--wait", "0.3", "--token", token).end(80, "UNCERTAIN", "Cannot connect")
+    box.start("D", "withdraw", "--wait", "0.3", "--token", token).end(80, "UNCERTAIN", "held", "Cannot connect")
     assert box.slot()["phase"] == "withdrawn", "a silent engine frees nothing"
-    box.calls("D", search(token))
+    box.calls("D", search(token)[:1])
     box.plan()
-    box.start("E", "recheck", "--wait", "0.1").end(0, "cannot start any more")
-    box.calls("E", search(token), [INFO])
-    next_run(box)
+    box.start("E", "recheck", "--wait", "0.1").end(80, "UNCERTAIN", "held", "a late one is possible")
+    box.calls("E", search(token))
+    assert box.slot()["phase"] == "withdrawn", "nobody knows whether the engine got the request"
     return box
 
 
@@ -1035,17 +1494,18 @@ def engine_unavailable_or_silent():
 def engine_goes_silent_while_the_work_runs():
     box = Box("engine-silent")
     client, token, cid = running(box, timeout=1.5)
+    box.followed("A", cid)
     box.plan(ls={"reply": "silent"})
-    client.end(80, "UNCERTAIN", "no answer to `docker container ls`")
+    client.end(80, "UNCERTAIN", "held", "no answer to `docker container ls`")
     assert box.slot()["phase"] == "running" and box.data()["containers"][cid]["state"] == "running"
     began = time.monotonic()
-    box.start("B", "recheck", "--wait", "0.2", timeout=1.0).end(80, "no answer")
+    box.start("B", "recheck", "--wait", "0.2", timeout=1.0).end(80, "UNCERTAIN", "held", "no answer")
     assert time.monotonic() - began < 6
-    box.calls("A", preflight(box), create(box, token), start(cid), look(cid))
-    box.calls("B", look(cid))
+    box.calls("A", preflight(box), create(box, token), start(cid), look(cid), look(cid)[:1])
+    box.calls("B", look(cid)[:1])
     box.plan()
     box.finish(cid)
-    box.start("C", "recheck").end(0, "FINISHED")
+    box.start("C", "recheck").end(0, "FINISHED", "free")
     box.calls("C", finish(cid))
     return box
 
@@ -1054,10 +1514,10 @@ def engine_goes_silent_while_the_work_runs():
 def refused_arguments():
     box = Box("arguments")
     for bind in ("/:/host", "/var/run:/r", "relative:/x", "/no/such/path:/x", "/tmp:/x:rw"):
-        box.start("A", "run", "--bind", bind).end(2, "--bind")
+        box.start("A", "run", "--bind", bind).end(2, "USAGE", "unchanged", "--bind")
     for option, value in (("--image", "--privileged"), ("--demand", "0"), ("--demand", "2.5G"), ("--reserve-percent", "0")):
-        box.start("A", "run", f"{option}={value}").end(2, option)
-    box.start("A", "run", command=()).end(2, "needs a command")
+        box.start("A", "run", f"{option}={value}").end(2, "USAGE", "unchanged", option)
+    box.start("A", "run", command=()).end(2, "USAGE", "unchanged", "needs a command")
     box.calls("A")
     assert not os.path.exists(box.slot_path)
     return box

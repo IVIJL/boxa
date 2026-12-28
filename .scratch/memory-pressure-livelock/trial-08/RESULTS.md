@@ -10,15 +10,15 @@ engine**. It has never made a container on a real one.
 
 | Question | Answer |
 | --- | --- |
-| Can one Project admit only one explicitly requested heavy run, also after its launcher dies? | Yes, against the fake engine. The slot is a record on disk bound to one Inner container. Neither a dead launcher nor a free lock frees it. |
-| Can a lost reply lead to a second run? | Not in the tested cases. `create` and `start` are separate, each is recorded before it is sent and never sent twice. |
+| Can one Project admit only one explicitly requested heavy run, also after its launcher dies? | Yes, against the fake engine. The slot is a record on disk bound to one Inner container, and the container name is the same for every run of the Project, so the engine refuses a second one too. Neither a dead launcher nor a free lock frees it. |
+| Can a lost reply lead to a second run? | Not in the tested cases. `create`, `start` and the removal are recorded before they are sent. `create` and `start` are never sent twice. When it is not known whether the command ran, the result says so. |
 | Does it protect the memory? | No. It estimates free room at the start and keeps a second *cooperating* run out. The only enforced limit is the Memory limit of the Box. |
 | Ready to ship? | No. The rules rest on how Docker answers, and that needs the real engine (H7) first. |
 
 ## Use
 
-Run it inside the Box. The image must exist locally, nothing is pulled. The same
-command works in a terminal and in the shell tool of an agent, also under T3.
+Run it inside the Box, as its normal account. The image must exist locally, nothing is
+pulled. The same command works in a terminal and in the shell tool of an agent.
 
 ```bash
 A=.scratch/memory-pressure-livelock/trial-08/admit.py
@@ -31,36 +31,74 @@ $A withdraw --token <at least 12 characters> # give up a run that has not starte
 
 - `--demand` is your estimate of the peak. `--reserve-percent` is the share of the
   Memory limit that must stay free, 20 by default.
-- `run` answers busy at once. `--wait S` gives one common deadline for the slot and
-  the capacity, and measures again after each wait.
+- `run` makes one attempt and answers busy at once. `--wait S` gives one common
+  deadline for the slot and the capacity, and measures again after each wait.
 - `run` follows the work for 500 s (`--follow`), below the 600 s limit of an agent's
   shell call. After that the work goes on and `recheck` waits for it.
 - The container has no network unless you pass `--network`. A `--bind` that contains
   the engine socket is refused, because such a run could start work that outlives it.
-- The output of the run is shown at its end, the last 200 lines (`--tail`).
+- The output of the run is shown at its end, the last 200 lines (`--tail`). A missing
+  end of line is added, so that the output cannot join a line of admit.
 
-The first word after `admit:` on stderr decides. A finished run returns the exit
-code of its own command, which can be the same number.
+## How to read the result
 
-| Outcome | Exit | Slot | Example |
+**Read only the last line on stderr.** It is always there and nothing follows it:
+
+```
+admit: RESULT outcome=FINISHED slot=free token=83b0… container=cccc… command-exit=0
+```
+
+Not the first word: `FITS`, `RESERVED`, `ADMITTED`, `WAITING`, `LOST-REPLY`,
+`RECOVERED`, `GIVEN-BACK`, `HINT` and the others are progress. Not the exit code alone:
+a finished run returns the code of its command, which can be 75 too. Not any earlier
+line: the command can print the same words. Only a client that was killed with SIGKILL,
+`--help` and a crash of the program itself have no such line. Then use `recheck`.
+
+| `outcome=` | Exit | `slot=` | Meaning |
 | --- | --- | --- | --- |
-| `ADMITTED`, later `FINISHED exit code N` | N | free | `FINISHED exit code 0, the Inner container ended and was removed` |
-| `FINISHED exit code unknown` | 85 | free | the container is gone and its exit code was never read |
-| `BUSY` | 75 | unchanged | `BUSY the slot of this Project is held by run 83b0… in phase running, Inner container cccc…` |
-| `NO-CAPACITY` | 76 | given back | `NO-CAPACITY before-start: limit=… raw=… deductible=… effective=… headroom=… demand=… reserve=… (20%) missing=…` |
-| `MEASUREMENT-MISSING` | 77 | given back | `memory.stat has no slab_reclaimable` |
-| `MEASUREMENT-INCONSISTENT` | 78 | given back | `deductible cache … is above raw usage …` |
-| `UNLIMITED` | 79 | given back | `this Box has no Memory limit, there is nothing to compare with` |
-| `UNCERTAIN` | 80 | **held** | reason, then the commands `recheck` and `withdraw` with the token |
-| `ENGINE-UNAVAILABLE` | 81 | given back | `nothing was requested: no answer to docker container ls in 30 s` |
-| `RUNNING` | 82 | **held** | the time to follow is over, the work goes on |
-| `NOT-STARTED` | 83 | given back | the engine refused, or the run was withdrawn |
-| `STATE` | 84 | unchanged | lock not free in 5 s, damaged record, unknown Container run id |
-| `INTERRUPTED` | 128 + signal | as recorded | only the client ended |
+| `FINISHED` | the command's own | `free` | the command ended, `command-exit=N` |
+| `FINISHED`, `command-exit=unknown` | 85 | `free` | it ran and is gone, its exit code was never read |
+| `RESULT-UNKNOWN` | 86 | `free` | a start was requested and the container is gone. **The command may have run.** Check its effects, do not just repeat it |
+| `NOT-STARTED` | 83 | `free`, `unknown` | proven that the command did not run |
+| `BUSY` | 75 | `unchanged` | another run holds the slot, or the record is in use right now |
+| `BUSY` | 75 | `held` | answer of `status`: a run holds the slot |
+| `BUSY` | 75 | `unknown` | the engine shows a container of this Project without a record here |
+| `NO-CAPACITY` | 76 | `unchanged`, `free` | too little room, the line before it has the numbers |
+| `MEASUREMENT-MISSING` | 77 | `unchanged`, `free` | a cgroup value cannot be read |
+| `MEASUREMENT-INCONSISTENT` | 78 | `unchanged`, `free` | the values contradict each other |
+| `UNLIMITED` | 79 | `unchanged`, `free` | this Box has no Memory limit |
+| `UNCERTAIN` | 80 | `held` | not proven what happened, the text says what was sent. Use `recheck` |
+| `UNCERTAIN` | 80 | `unknown` | the record no longer carries this run, or there is a container without a record |
+| `ENGINE-UNAVAILABLE` | 81 | `free`, `unknown` | no answer before anything was requested |
+| `RUNNING` | 82 | `held` | the time to follow is over, the work goes on |
+| `STATE` | 84 | `held`, `unknown`, `unchanged` | damaged record, unknown Container run id, no usable account home |
+| `NOT-HOLDER` | 87 | `unchanged` | `withdraw` with a token that does not hold the slot. Nothing was done |
+| `FREE` | 0 | `free` | `status` or `recheck` found no run |
+| `FITS` | 0 | `unchanged` | `measure` only |
+| `INTERRUPTED` | 128 + signal | `held`, `unchanged`, `unknown` | only the client ended |
+| `USAGE` | 2 | `unchanged` | wrong arguments, nothing was read or sent |
 
+`slot=` speaks about the record of this Project:
+
+- `free`: this command gave it back, or found it free.
+- `held`: a run holds it. `run` answers `BUSY` until it is resolved.
+- `unchanged`: this command changed nothing in it.
+- `unknown`: this client cannot say. It has released nothing that is not its own.
+
+After the slot was reserved, a refusal has `free` instead of `unchanged`, or `unknown` when
+the record no longer carries the run. `FINISHED`, `RESULT-UNKNOWN` and `NOT-STARTED` have
+`unchanged` when another client gave the slot back a moment earlier.
 `status` returns 0 for a free slot and 75 for a held one. `recheck` and `withdraw`
-return 0 when the run no longer holds the slot, whatever the exit code of the work.
-Wrong arguments end with 2 before anything is read or sent.
+return 0 for `FINISHED` and `NOT-STARTED`, whatever the exit code of the work, and the
+codes of the table for the rest.
+
+`NOT-STARTED` needs a proof: the record shows that no start was ever allowed, or the
+engine itself refused the start. The removal of a container is no such proof once the
+start was allowed. The late start can have run and ended just before it.
+
+A record that disappears or changes hands under a watching client is no end either. Its
+answer is `UNCERTAIN slot=unknown`. This also happens when another client proved the end
+and gave the slot back first, then the answer is in the RESULT line of that client.
 
 ## Capacity
 
@@ -69,9 +107,17 @@ Effective memory usage is `memory.current` minus `inactive_file`, `active_file` 
 fits when `demand + reserve <= headroom`, all in bytes, the reserve rounded up. An
 exact fit is admitted, one byte more is refused.
 
-The files are read again at each of three points: before the reservation (so after
-every wait), after it before anything is sent to the engine, and right before
-`start`. A refusal at the last point removes the container that never started.
+The files are read before the reservation (again after every wait), before anything is
+sent to the engine, and before `start`. A sample counts for 1 s from the start of its
+reading, for one immediate attempt to change the record. When that attempt meets another
+client, or the reading itself was slow, the sample is dropped and everything is measured
+again. The last step is: read, verify the identity of the container, read again, record
+the start, send it. The write of the record to disk lies after the last check of the age.
+
+Each decision line ends with `pressure=not-measured swap=not-measured
+later-growth=not-known`. A decision here is one look at a moment. It is not an
+observation of the run: [trial 07](../trial-07/RESULTS.md) refuted sampling inside
+PID 1, so there is no sampler here, and raw usage or CPU is not presented as pressure.
 
 With 60 % Effective memory usage and a demand of 512 MiB:
 
@@ -83,21 +129,24 @@ With 60 % Effective memory usage and a demand of 512 MiB:
 A share is strict on a small Box and generous on a large one. 20 % is only the
 example from P0. No measurement here supports it as a final value.
 
-**An estimate is not a limit.** The check says how much room there was at one moment.
-A reservation takes no memory away from anything else. Another process can use the
-reserve a second later, and the run can use more than its `--demand`. On this
-topology the Inner engine does not enforce a limit per container either (ADR 0020).
+**An estimate is not a limit.** A reservation takes no memory away from anything else.
+Another process can use the reserve a second later, and the run can use more than its
+`--demand`. On this topology the Inner engine does not enforce a limit per container
+either (ADR 0020).
 
 ## The slot
 
 `~/.local/state/boxa/admit-trial/<hash of the Project key>/slot.json`, separate from
 the Jobs store. The home comes from the user database, so different `HOME` or
-`XDG_STATE_HOME` values in a terminal and under T3 still meet at one record.
+`XDG_STATE_HOME` values in a terminal and under T3 still meet at one record. Nothing in
+the environment moves it. The test variables of Jobs that change the Project or the
+Container run id are refused with `STATE`.
 
 Each run has a random token, the Container run id, the ID of the engine and one
-container with the token in its name and labels. A short lock with a 5 s limit
-protects single state changes only. Every write and every release compares the token
-under it.
+container. The token, the Project and the run id are in its labels. Its name is
+`boxa-admit-<hash of the Project key>`, the same for every run. The engine accepts a
+name once, so it also decides between callers that do not share a record. The loser does
+not touch the container of the winner, answers `BUSY` and gives its own reservation back.
 
 ```
 free → reserved → creating → created → starting → running → cleaning → free
@@ -106,56 +155,106 @@ free → reserved → creating → created → starting → running → cleaning
 
 The launcher moves to `creating` or `starting` **before** it sends that request, and
 only when the record still carries its token, the expected phase and the same
-Container run id. `withdrawn` is a fence. No launcher can move such a run on.
+Container run id. `withdrawn` is a fence. No launcher can move such a run on. A phase
+never goes back. A watching client that sees one go back ends with `UNCERTAIN`.
 
-What frees the slot:
+The record is checked against a closed list of phases with the fields of each. Anything
+else is `STATE` for every verb, counts as held and leads to no engine call.
 
-- The engine shows the container ended, and after its removal answers that this full
-  ID does not exist.
-- The engine answers that a known full ID does not exist. An ID never comes back.
-- The run was withdrawn, and either no request was ever allowed, or its container
-  that never started is confirmed removed, or no container has an ID on record. In
-  that last case nothing can send a start any more, so a late `create` leaves only a
-  container that never runs. The next `run` names it, `recheck` removes it.
+| Phase | Holds the slot until |
+| --- | --- |
+| `reserved` | its launcher goes on, or `withdraw`. No engine is needed, nothing was sent |
+| `creating`, also when withdrawn | the engine refused `create`, or the container appeared and its removal is confirmed |
+| `created` | the start, or `withdraw` and a confirmed removal |
+| `starting` | the engine shows the end and confirms the removal, or `withdraw` and a confirmed removal |
+| `running`, `cleaning` | the container ended and its removal is confirmed |
 
-An answer that nothing exists counts only when the ID of the engine matches the
-recorded one. Never enough on its own: the death of the launcher, a PID, a name, a
+Confirmed means: the engine with the recorded ID answers that this full ID does not
+exist. An ID never comes back. Never enough: the death of the launcher, a PID, a name, a
 free lock, passed time, a new Container run id, a Job record, or a missing record.
+
+### Identity
+
+Every look compares the engine ID, the full ID, the name and the labels for Project,
+token and generation with the record. The same look comes right before `start` and right
+before the removal. When anything differs, nothing is started or removed, no output is
+read, the slot stays held, and the text names what differs. A new Container run id of the
+Box itself is only a note for `recheck`, but it stops a launcher.
+
+Between that look and the request there is a short gap that no client can close.
+
+### One removal
+
+There is one way to remove, without force: verify, record the intent, send one request,
+look. Only the client that wrote the intent sends it. After a lost reply every client
+only watches, also a later `recheck`. The answer says when it was requested, that it is
+not confirmed, and how to look by hand. If the engine definitely **refused** it, for
+example because a late start came first, one later `recheck` or `withdraw` may ask again,
+recorded first again. A launcher that dies between the record and the request looks the
+same as a lost reply.
 
 ### After a crash
 
-First `status`, then `recheck`. The last column is for a held slot.
+First `status`, then `recheck`. The slot is held in all these cases.
 
-| Launcher died in | Slot | `recheck` says | Way on |
-| --- | --- | --- | --- |
-| `reserved` | held | no request was allowed yet | `withdraw`, needs no engine |
-| `creating` | held | the engine does not know a container yet, or it exists and has not started | `withdraw` |
-| `created` | held | the container exists and has not started | `withdraw` |
-| `starting` | held | still may start, or `RUNNING`, or `FINISHED` | `recheck` later, or `withdraw` |
-| `running` | held | `RUNNING`, or `FINISHED` and free | `recheck --wait` |
-| `cleaning` | held | removal in progress, or `FINISHED` and free | `recheck` |
-| `withdrawn` | held | finishes the withdrawal | `recheck` |
+| Launcher died in | `recheck` says | Way on |
+| --- | --- | --- |
+| `reserved` | no request was allowed yet | `withdraw`, then `NOT-STARTED` |
+| `creating` | no answer to `create` yet, or the container exists and has not started | `withdraw`. It stays held until the container appears and is removed |
+| `created` | the container exists and has not started | `withdraw`, then `NOT-STARTED` |
+| `starting` | still may start, or `RUNNING`, or `FINISHED` | `recheck` later, or `withdraw`, then `RESULT-UNKNOWN` |
+| `running` | `RUNNING`, or `FINISHED` and free | `recheck --wait` |
+| `cleaning` | the removal is not confirmed, or `FINISHED` and free | `recheck`, or see below |
+| `withdrawn` | finishes the withdrawal | `recheck` |
 
 - `recheck` never gives up a run, so it is safe beside a live launcher. `withdraw`
-  does, and also takes the slot from a healthy launcher that has not started yet.
-- `withdraw` of a run in `starting` removes its container **without force**. The
-  engine decides the race. If the start came first, it refuses the removal and the
-  result is `RUNNING`. If the removal came first, a late start finds no container.
+  does, also for a healthy launcher that has not started yet. It acts only on the token
+  it was given. It never stops a run.
+- `withdraw` of a run in `starting` removes its container **without force**. If the
+  start came first, the engine refuses the removal and the result is `RUNNING`.
 - A `run` never does recovery on its own. After a crash it says `BUSY` until somebody
   runs `recheck`, even when the work has already ended.
 
-To check by hand, read only:
+To look by hand, read only:
 
 ```bash
 docker container ls -a --no-trunc --filter label=boxa.admit.project=<hash> \
   --format '{{.ID}} {{.State}} {{.Label "boxa.admit.token"}}'
 ```
 
-**Do not delete the record to get out of trouble.** A `run` without a record still
-finds a container of this Project that runs, or one it does not know that has not
-started, and answers `BUSY`. For a damaged record make sure no launcher works, let
-running containers of the list end, remove the others with `docker container rm <ID>`
-without `-f`, and only when the list is empty move the file aside.
+- **A removal without an answer.** Look by hand. If the container is still there and has
+  ended, a person decides, for example `docker container rm <ID>` without `-f`. When it
+  is gone, `recheck` frees the slot.
+- **A `create` without an answer, and no container ever appears.** The trial cannot go
+  on safely. Nothing here can prove that the request will not land later, not even a
+  refused connection. The slot stays held, each `recheck` is bounded.
+- **Another engine ID**, for example after a wiped Inner store. Nothing is released
+  automatically, and there is no built-in way out.
+- **A damaged record.** Every verb answers `STATE`. The trial has no repair.
+
+Deleting the record is not a way to recover. It loses the only link to the run. A `run`
+without a record still finds a container of this Project in any state and answers `BUSY`.
+
+## Time
+
+Every phase has one deadline on the monotonic clock, and every sleep ends with it at the
+latest: `--wait` for the slot (default 0) and for `recheck` and `withdraw` (10),
+`--settle` (5) for the time before a start, after a lost reply and for giving up,
+`--follow` (500).
+
+- The lock covers one change of the record, never a reading or an engine call. A step
+  that relies on a sample tries it once. Other steps retry for at most 0.5 s, less when
+  the deadline is nearer, and then report it. `run --wait 0` is exactly one attempt.
+- The deadline does not cut an engine call. One call has at most `--engine-timeout`
+  (30 s) plus 1 s to end the client. A `run` passes several phases, each with its own
+  deadline. A look is two calls. The last look begins at the
+  deadline at the latest. If it finds the end of the work, seven more calls follow: exit
+  code, output, look, removal, look. So with a slow engine a verb can end up to nine
+  calls after its deadline. With an engine that does not answer it is one call.
+- A request that was sent keeps its full time, because cutting it only adds a lost reply.
+- No absolute end: reading the cgroup files and writing the record have no time limit. A
+  read that does not return (a risk seen in trial 07) holds this client. If it holds a
+  reservation, others get `BUSY`.
 
 ## What stays outside
 
@@ -163,65 +262,92 @@ without `-f`, and only when the list is empty move the file aside.
   other Inner containers. They neither ask nor get asked.
 - Another process that uses the reserve during the run, and a wrong `--demand`.
 - Other Projects and the whole host. Projects together can exceed the VM.
-- Another user inside the Box has another record. The list by label then still
-  catches a run, but not two starts at the same moment.
+- **Supported is one account of the Box, the normal one.** Another account has another
+  record. The engine still admits only one run, if both use the same engine. But a
+  `recheck` of that account sees only a container of this Project without a record, and
+  touches nothing. An account without a usable home gets `STATE`.
+- A caller that talks to another engine with `DOCKER_HOST` and has another record.
 - A run nobody ends. Issue 08 stops nothing, that is issue 09. A run that never ends
   holds the slot, and its owner has to end it.
 - A human who starts, stops or removes the container by hand. The next look follows
   what the engine says.
-- Reading the cgroup files has no time limit. A read that does not return (seen as a
-  risk in [trial 07](../trial-07/RESULTS.md)) holds this client. Others get `BUSY`.
 
 ## Tests
 
 `run.sh [CASE...]` starts one offline container `memp0-08-*` with `--rm`, without a
 Docker CLI and socket. `docker` in it is `fake_docker.py`, which separates the effect
-of a request from its reply. The test lands late effects itself. Clients and started
-work are real processes. Never start `admit_test.py` in the shell of the Box.
+of a request from its reply and refuses a name that is taken. The test lands late effects
+itself. Clients and started work are real processes. They start through
+`admit_under_test.py`, which replaces the account home, the cgroup directory and the
+refusal of the test identity, and nothing else. Never start `admit_test.py` in the shell
+of the Box. `run.sh` asks for a count of two CPUs (`--cpus 2`) only if the engine has a CPU
+quota. The one of this Box reports none, so the option was left out. No CPU IDs are used.
 
-Cases compare the complete list of engine calls of their clients. Repeated identical
-looks of one polling loop count as one. Clients whose calls are not the subject of a
-case are not compared, but in every case all calls are checked for forbidden verbs,
-force, and the unrelated service, and the Jobs store must stay unchanged.
+Cases compare the complete list of engine calls of their clients and the RESULT line of
+every client. Repeated identical looks of one polling loop count as one. Clients whose
+calls are not the subject of a case are not compared, but in every case all calls are
+checked for forbidden verbs, force, a second start of one container and the unrelated
+service, and the Jobs store must stay unchanged.
 
-| Criterion | Cases in `admit_test.py` |
+| Criterion | Cases in `admit_test.py` that exercise it |
 | --- | --- |
-| 1 Capacity | `capacity_boundary_10_20_30_percent`, `capacity_at_the_command_line`, `bad_readings_are_distinct`, `live_reading_in_this_container`, `limit_drops_while_waiting`, `limit_changes_during_setup` |
-| 2 Reservation | `race_of_two_clients_1` and `_2`, `another_project_proceeds`, `terminal_and_agent_shell_share_the_decision`, `waiting_has_one_deadline`, `lock_is_bounded_and_proves_nothing`, `refused_arguments`, `stale_generation_and_unknown_run_id` |
-| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (4), `withdrawal_beats_a_late_start`, `late_start_beats_the_withdrawal`, `cleanup_in_progress` |
-| 4 Races, old records, engine | the above, `old_holder_*` (3), `damaged_or_deleted_record`, `deleted_record_while_a_start_is_pending`, `absence_from_another_engine_is_no_proof`, `engine_unavailable_or_silent`, `engine_goes_silent_while_the_work_runs`, `refused_requests_give_the_slot_back`, `normal_end_permits_the_next_run` |
-| 5 Documentation | this file |
+| 1 Capacity | `capacity_*` (2), `bad_readings_are_distinct`, `live_reading_in_this_container`, `a_slow_reading_is_not_used`, `limit_*` (3), `budget_ends_before_the_start` |
+| 2 Reservation | `race_*` (2), `two_records_still_meet_at_the_engine`, `different_home_and_xdg_meet_at_one_record`, `callers_without_a_usable_identity_are_refused`, `another_project_proceeds`, `terminal_and_agent_shell_share_the_decision`, `waiting_has_one_deadline`, `contended_record_is_answered_promptly`, `refused_arguments`, `stale_generation_and_unknown_run_id`, `changed_target_*` (2) |
+| 3 Lost replies and crashes | `killed_*` (3), `worker_outlives_its_launcher`, `interrupted_client_keeps_the_slot`, `follow_time_ends_before_the_work`, `lost_*` (5), `unresolved_create_holds_the_slot`, `withdrawal_beats_a_late_start`, `start_that_ran_and_ended_before_the_removal`, `late_start_beats_the_withdrawal`, `cleanup_in_progress`, `concurrent_clients_send_one_removal`, `refused_removal_waits_for_a_later_recheck` |
+| 4 Races, old records, engine | the above, `old_holder_*` (3), `record_shapes`, `unusable_record_is_answered_without_the_engine`, `impossible_change_of_the_record_ends_the_look`, `an_old_look_is_judged_by_the_record_of_now`, `withdraw_acts_only_on_its_own_token`, `deleted_record_while_a_start_is_pending`, `absence_from_another_engine_is_no_proof`, `engine_*` (2), `refused_requests_give_the_slot_back`, `normal_end_permits_the_next_run` |
+| 5 Documentation | this file, `the_last_line_is_the_result_whatever_the_command_prints` |
+
+### First version, `324b26a`
 
 | Run | Result | Wall |
 | --- | --- | --- |
 | 1, all | 33 of 36 | 17.6 s |
 | 2, all, after the changes below | 36 of 37 | 20.4 s |
 | 3, only `interrupted_client_keeps_the_slot` | 1 of 1 | 0.9 s |
-
-Total 38.9 s of 720 s. **No single run has all 37 cases green.** Between runs 2 and 3
-only that test changed.
+| Later independent run by Codex, all | 37 of 37 | 16.79 s |
 
 - First failure, verbatim: ``AssertionError: 'no answer to `container create`' is
   missing in``. The program prints `docker container create`. The other two failures
   of run 1 were the same wrong text in the test.
 - Changed before run 2: the three texts, a doubled full stop in one message, a failed
   write of the record is reported as `STATE`, and a container that has not started and
-  has no record now blocks a new run. The last one closes a gap found in a read-through:
-  after a deleted record a pending start could have overlapped with the next run.
+  has no record now blocks a new run.
 - Failure of run 2: the test sent its signal before the client had looked at the
   engine for the first time, so one expected call was missing. The test now waits.
+- Codex also ran three sets of its own reproductions, 3.26, 4.52 and 4.11 s. With its
+  full run that is 28.68 s in four offline containers, against the fake engine only. The
+  37 green cases did not cover the faults it found: a possibly executed command
+  reported as `NOT-STARTED`, `FINISHED` after a lost record, a start and a removal without
+  a check of the target, repeated removals, a stale sample after a wait for the lock,
+  waits past the deadline, a crash or a loop on a damaged record, two runs from two
+  records, and a slot given back during an unresolved `create`.
+
+### This version, after that review
+
+| Run | Result | Wall |
+| --- | --- | --- |
+| 4, all | 55 of 55 | 26.1 s |
+
+No case failed, so there is no first failure to quote and no corrective run. The 55 cases
+were written together with the new rules, by the same agent. They reproduce the scenarios
+of the review, but they are not an independent check.
 
 The live reading came from the cgroup files visible inside the test container. They
-show the limit of the outer Box: limit 10902528000, raw 1154473984, deductible
-818710912, effective 335763072.
+show the limit of the outer Box: limit 10902528000, raw 1277337600, deductible
+945717720, effective 331619880.
 
 ## Not proven
 
-- Anything on a real engine: that `rm` without force and a late `start` exclude each
-  other, the wording `Error response from daemon`, the states of `container ls`, the
-  behaviour after a restart of the engine or of the Box, real timing.
+All evidence above is synthetic. No criterion of the issue is claimed as met here.
+
+- Anything on a real engine: that a taken name is refused also for two requests at the
+  same moment, that `rm` without force and a late `start` exclude each other, the wording
+  `Error response from daemon` that tells a refusal from a lost reply, the state after a
+  refused start, the states of `container ls`, a restart of the engine or of the Box,
+  real timing.
 - Real T3. The agent entry is a shell without a terminal, the interruption is a
   signal to the client or its process group.
 - Behaviour under real memory pressure, when `docker` itself hardly runs.
 - That any reserve is enough for a real workload.
-- macOS, native Linux and the real image with the user `node`.
+- macOS, native Linux and the real image with the user `node`. The tests run as user
+  65534 with a replaced account home.
