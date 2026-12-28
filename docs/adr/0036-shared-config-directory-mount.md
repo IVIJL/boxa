@@ -46,6 +46,13 @@ file mounts and need a restart. No auto-restart: it would kill live agent
 sessions. `allowlist::remove` keeps its inode-preserving in-place rewrite as
 protection during the transition window.
 
+Which running Containers still need that check is kept in the host file
+`~/.config/boxa/shared-config-check.pending`, next to `shared/` and never in
+it. It is created before the move. A check that Docker did not let finish
+continues at the next `boxa ls`, and the file is removed once the check is
+complete. It is host state only, not a new file shared with a Container, so it
+is not in the manifest.
+
 ## Consequences
 
 - Host-side writers may use ordinary `mv`/temp-file replacement again once the

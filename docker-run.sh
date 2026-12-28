@@ -510,6 +510,17 @@ SSH_WARNING=""
 SSH_STATUS=""
 BOXA_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
+# Time limits for commands that wait on Docker. `boxa ls` must answer even
+# when a Container is frozen, so its one deadline starts here, at CLI entry,
+# and covers everything below: the convergence sweep, the list and the cleanup
+# of its children. Other commands start no deadline.
+# shellcheck source=lib/deadline.sh
+source "$BOXA_DIR/lib/deadline.sh"
+if [ "${1:-}" = ls ]; then
+    _boxa::deadline_start "$BOXA_LIST_TOTAL_MS"
+    _boxa::bound_docker_calls
+fi
+
 # Brand module — single source of truth for CLI_NAME and the values derived
 # from it (image tag, shared-infra container names, …). Sourced first so the
 # derived assignments below read from it; a rename touches lib/brand.sh only.
@@ -751,9 +762,12 @@ _boxa::port_held_by_other() {
 # in `.Config.Cmd` cleanly distinguishes a HTTP-only container from an
 # HTTPS-capable one regardless of run/exited state.
 # Returns 0 (HTTPS) when the flag is set, 1 (HTTP-only or no container).
+# A failed inspect returns its own status, which `boxa ls` needs to tell "no
+# answer in time" from "HTTP-only".
 _boxa::traefik_has_https() {
-    docker inspect boxa_traefik 2>/dev/null \
-        | grep -q -- '--entrypoints.websecure.address=:443'
+    local details
+    details="$(docker inspect boxa_traefik 2>/dev/null)" || return "$?"
+    [[ "$details" == *'--entrypoints.websecure.address=:443'* ]]
 }
 
 # Effective URL scheme to advertise to the user — `https` only when both the
@@ -899,17 +913,23 @@ seed_allowed_domains() {
 }
 
 # Move legacy single-file shared config into the ADR 0036 directory mount and
-# ensure every manifest member exists. The warning is naturally one-shot: it
-# is emitted only by the invocation that actually moves at least one file.
+# ensure every manifest member exists. The warning is one-shot: it is due when
+# at least one file moves. Containers that Docker gave no answer about stay due
+# in $pending_file until a later `boxa ls` has checked them.
 prepare_shared_config() {
     mkdir -p "$SHARED_CONFIG_HOST_DIR"
 
+    # Next to shared/, never in it: that directory is a mount manifest.
+    local pending_file="$ALLOWLIST_HOST_DIR/shared-config-check.pending"
     local filename legacy_file shared_file
     local migrated=false
     for filename in "${SHARED_CONFIG_FILES[@]}"; do
         legacy_file="$ALLOWLIST_HOST_DIR/$filename"
         shared_file="$SHARED_CONFIG_HOST_DIR/$filename"
         if [ -f "$legacy_file" ] && [ ! -e "$shared_file" ]; then
+            # "*" means every running Container. Written before the move, so an
+            # interrupted run does not lose the check.
+            $migrated || echo '*' > "$pending_file"
             mv "$legacy_file" "$shared_file"
             migrated=true
         fi
@@ -920,15 +940,39 @@ prepare_shared_config() {
         [ -e "$shared_file" ] || : > "$shared_file"
     done
 
-    if $migrated; then
-        local containers container mounts stale_containers
+    # Only `boxa ls` limits its Docker calls, so only it takes up an old check.
+    if $migrated \
+        || { [ -f "$pending_file" ] && [ -n "${_BOXA_DEADLINE_END_MS:-}" ]; }; then
+        local containers container mounts stale_containers due rc=0 mounts_rc
+        local -a unchecked=() silent=()
+        # The list keeps its time: this check ends with the share of the sweep.
+        local _BOXA_DEADLINE_END_MS="${_BOXA_DEADLINE_END_MS:-}"
+        [ -z "$_BOXA_DEADLINE_END_MS" ] \
+            || _BOXA_DEADLINE_END_MS="$BOXA_LIST_SWEEP_SHARE_MS"
+
+        due="$(< "$pending_file")"
+        due="${due:-*}"
         containers=$(docker ps --filter "name=^boxa-" --format '{{.Names}}' 2>/dev/null \
-            | filter_user_containers || true)
+            | filter_user_containers) || rc=$?
+        [ "$due" = '*' ] \
+            || containers=$(grep -xF -f <(printf '%s\n' "$containers") <<< "$due" || true)
         stale_containers=""
         while IFS= read -r container; do
             [ -n "$container" ] || continue
+            [ -z "$_BOXA_DEADLINE_END_MS" ] || _boxa::deadline_sample
+            mounts_rc=0
             mounts=$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' \
-                "$container" 2>/dev/null || true)
+                "$container" 2>/dev/null) || mounts_rc=$?
+            if [ "$mounts_rc" -ne 0 ]; then
+                # The next check starts with those that had no turn, so one
+                # Container that never answers cannot block the others.
+                if [ "$mounts_rc" -eq "$BOXA_BOUNDED_NOT_STARTED" ]; then
+                    unchecked+=("$container")
+                else
+                    silent+=("$container")
+                fi
+                continue
+            fi
             for filename in "${SHARED_CONFIG_FILES[@]}"; do
                 if printf '%s\n' "$mounts" \
                         | grep -qxF "/etc/boxa-shared/$filename"; then
@@ -937,6 +981,7 @@ prepare_shared_config() {
                 fi
             done
         done <<< "$containers"
+        unchecked+=(${silent[@]+"${silent[@]}"})
         if [ -n "$stale_containers" ]; then
             echo "WARNING: Shared config moved to ~/.config/boxa/shared/."
             echo "  These running Containers still hold legacy file mounts:"
@@ -944,6 +989,19 @@ prepare_shared_config() {
                 [ -n "$container" ] && echo "    - $container"
             done <<< "$stale_containers"
             echo "  Run 'boxa stop && boxa' for each to pick up future allowlist changes."
+        fi
+
+        if [ "$rc" -ne 0 ]; then
+            echo "Incomplete: shared config moved to ~/.config/boxa/shared/, but Docker did not list the running Containers that may still hold the old file mounts." >&2
+        elif [ "${#unchecked[@]}" -gt 0 ]; then
+            printf '%s\n' "${unchecked[@]}" > "$pending_file"
+            _boxa::note_containers "Incomplete: shared config moved to ~/.config/boxa/shared/, but Docker did not say whether these Containers still hold the old file mounts: " \
+                "${unchecked[@]}"
+        else
+            rm -f "$pending_file"
+        fi
+        if [ -f "$pending_file" ]; then
+            echo "  Run 'boxa ls' to check again. Until then, a Container from before the move may miss allowlist changes." >&2
         fi
     fi
 }
@@ -3629,32 +3687,44 @@ _boxa::container_memory_usage_bytes() {
     probe=$(docker exec "$name" sh -c \
         'cat /sys/fs/cgroup/memory.current &&
          { cat /sys/fs/cgroup/memory.stat 2>/dev/null || :; }' \
-        2>/dev/null) || return 1
+        2>/dev/null) || return "$?"
     current="${probe%%$'\n'*}"
     stat="${probe#*$'\n'}"
     _boxa::effective_usage_bytes "$current" "$stat"
 }
 
 # Converge one existing Container. Config/CLI validation errors are returned to
-# touched-container callers; Docker/race failures are silent and non-fatal.
+# touched-container callers; Docker/race failures are silent and non-fatal here.
+# _BOXA_CONVERGE_RC keeps the status of the step that ended the work early and
+# _BOXA_CONVERGE_STEP names it (config, check or update), so that `boxa ls` can
+# report what was left undone.
+# <name> is for messages. Docker is asked about [target], by default the name.
+# A caller that read the Project path from a Container passes its full ID, so
+# the limit of that Project never lands on a replacement with the same name.
+# Usage: _boxa::converge_container_resources <name> [project_path] [memory]
+#        [memory_swap] [running|stopped] [target]
 _boxa::converge_container_resources() {
     local name="$1" project_path="${2:-}" cli_memory="${3:-}" cli_memory_swap="${4:-}"
-    local container_state="${5:-running}"
+    local container_state="${5:-running}" target="${6:-$1}"
     local desired_memory desired_memory_swap live live_memory live_memory_swap extra usage="" one_shot=""
 
+    _BOXA_CONVERGE_RC=0
+    _BOXA_CONVERGE_STEP=config
     if [ -z "$project_path" ]; then
-        project_path="$(_boxa::container_project_path "$name" 2>/dev/null || true)"
+        project_path="$(_boxa::container_project_path "$target" 2>/dev/null || true)"
     fi
     [ -n "$project_path" ] || return 0
 
-    if ! _boxa::resolve_resources "$project_path" "$cli_memory" "$cli_memory_swap"; then
+    _boxa::resolve_resources "$project_path" "$cli_memory" "$cli_memory_swap" || {
+        _BOXA_CONVERGE_RC=$?
         return 1
-    fi
+    }
     desired_memory="$_BOXA_MEMORY_BYTES"
     desired_memory_swap="$_BOXA_MEMORY_SWAP_BYTES"
 
-    live="$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$name" 2>/dev/null)" \
-        || return 0
+    _BOXA_CONVERGE_STEP=check
+    live="$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$target" 2>/dev/null)" \
+        || { _BOXA_CONVERGE_RC=$?; return 0; }
     read -r live_memory live_memory_swap extra <<< "$live"
     [[ "$live_memory" =~ ^[0-9]+$ ]] || return 0
     [[ "$live_memory_swap" =~ ^-?[0-9]+$ ]] || return 0
@@ -3663,7 +3733,15 @@ _boxa::converge_container_resources() {
     if [ "$container_state" != stopped ] \
         && { [ "$live_memory" -eq 0 ] || [ "$desired_memory" -lt "$live_memory" ]; } \
         && [ "$live_memory" -ne "$desired_memory" ]; then
-        usage="$(_boxa::container_memory_usage_bytes "$name" 2>/dev/null || true)"
+        usage="$(_boxa::container_memory_usage_bytes "$target" 2>/dev/null)" \
+            || _BOXA_CONVERGE_RC=$?
+        # A Container that does not answer may be frozen at its limit. Do not
+        # lower the limit without the warning that depends on its usage.
+        if _boxa::bounded_gap "$_BOXA_CONVERGE_RC"; then
+            return 0
+        fi
+        # Any other failure costs only the warning, not the update.
+        _BOXA_CONVERGE_RC=0
     fi
     [ -z "$cli_memory$cli_memory_swap" ] || one_shot=1
     _boxa::plan_resource_convergence "$name" "$live_memory" "$live_memory_swap" \
@@ -3671,26 +3749,72 @@ _boxa::converge_container_resources() {
         "$_BOXA_HOST_MEMTOTAL_BYTES"
     [ -n "$_BOXA_RESOURCE_UPDATE_NEEDED" ] || return 0
 
-    _boxa::sweep_oom_before_resource_update
+    _boxa::sweep_oom_before_resource_update \
+        || { _BOXA_CONVERGE_RC=$?; return 0; }
+    _BOXA_CONVERGE_STEP=update
     if docker update --memory "$desired_memory" --memory-swap "$desired_memory_swap" \
-            "$name" >/dev/null 2>&1; then
+            "$target" >/dev/null 2>&1; then
         printf '%s\n' "$_BOXA_RESOURCE_UPDATE_NOTICE"
         [ -z "$_BOXA_RESOURCE_UPDATE_WARNING" ] || printf '%s\n' "$_BOXA_RESOURCE_UPDATE_WARNING"
+    else
+        _BOXA_CONVERGE_RC=$?
     fi
 }
 
 # Converge every running user Container except an optional one being handled
 # later with a one-shot override. Per-Container failures never block the CLI.
+# What the sweep could not finish is left for `boxa ls` to report:
+#   _BOXA_SWEEP_LIST_RC      status of the listing
+#   _BOXA_SWEEP_DEFERRED     no time or no answer before the update
+#   _BOXA_SWEEP_UNCONFIRMED  update sent, no answer in time
+#   _BOXA_SWEEP_UNCHECKED    Docker failed to show the path or the limits
+#   _BOXA_SWEEP_FAILED       Docker failed the update
+_boxa::reset_sweep_result() {
+    _BOXA_SWEEP_LIST_RC=0
+    _BOXA_SWEEP_DEFERRED=()
+    _BOXA_SWEEP_UNCONFIRMED=()
+    _BOXA_SWEEP_UNCHECKED=()
+    _BOXA_SWEEP_FAILED=()
+}
+_boxa::reset_sweep_result
+
 _boxa::sweep_running_resource_limits() {
-    local exclude="${1:-}" containers name project_path
-    containers="$(docker ps --filter 'name=^boxa-' --format '{{.Names}}' 2>/dev/null \
-        | filter_user_containers)" || return 0
-    while IFS= read -r name; do
-        [ -n "$name" ] || continue
+    local exclude="${1:-}" containers name id project_path rc
+    _boxa::reset_sweep_result
+    # The path, the limits and the update must all belong to one Container, so
+    # every call takes the ID from this listing.
+    containers="$(docker ps --no-trunc --filter 'name=^boxa-' \
+        --format '{{.Names}}\t{{.ID}}' 2>/dev/null \
+        | filter_user_containers)" || { _BOXA_SWEEP_LIST_RC=$?; return 0; }
+    while IFS=$'\t' read -r name id; do
+        [ -n "$id" ] || continue
         [ "$name" != "$exclude" ] || continue
-        project_path="$(_boxa::container_project_path "$name" 2>/dev/null || true)"
+        _boxa::deadline_sample
+        rc=0
+        project_path="$(_boxa::container_project_path "$id" 2>/dev/null)" || rc=$?
+        if _boxa::bounded_gap "$rc"; then
+            _BOXA_SWEEP_DEFERRED+=("$name")
+            continue
+        elif [ "$rc" -ne 0 ]; then
+            _BOXA_SWEEP_UNCHECKED+=("$name")
+            continue
+        fi
         [ -n "$project_path" ] || continue
-        _boxa::converge_container_resources "$name" "$project_path" 2>/dev/null || true
+        _boxa::converge_container_resources "$name" "$project_path" '' '' running "$id" \
+            2>/dev/null || true
+        [ "$_BOXA_CONVERGE_RC" -ne 0 ] || continue
+        if _boxa::bounded_gap "$_BOXA_CONVERGE_RC"; then
+            if [ "$_BOXA_CONVERGE_STEP" = update ] \
+                && [ "$_BOXA_CONVERGE_RC" -eq "$BOXA_BOUNDED_TIMED_OUT" ]; then
+                _BOXA_SWEEP_UNCONFIRMED+=("$name")
+            else
+                _BOXA_SWEEP_DEFERRED+=("$name")
+            fi
+        elif [ "$_BOXA_CONVERGE_STEP" = update ]; then
+            _BOXA_SWEEP_FAILED+=("$name")
+        elif [ "$_BOXA_CONVERGE_STEP" = check ]; then
+            _BOXA_SWEEP_UNCHECKED+=("$name")
+        fi
     done <<< "$containers"
 }
 
@@ -3732,6 +3856,47 @@ _boxa::sweep_invocation_resource_limits() {
     _boxa::sweep_running_resource_limits "$exclude" || true
 }
 
+# Print "<text><name>, <name>" on stderr.
+_boxa::note_containers() {
+    local text="$1" names
+    shift
+    printf -v names '%s, ' "$@"
+    printf '%s%s\n' "$text" "${names%, }" >&2
+}
+
+# The convergence sweep in front of `boxa ls`: the same work in the same order,
+# but only within its share of the command's deadline. What did not fit or
+# failed is named here and is due again at every later boxa command. The list
+# is still useful then, so none of this changes the exit status.
+_boxa::sweep_limits_before_list() {
+    local _BOXA_DEADLINE_END_MS="$BOXA_LIST_SWEEP_SHARE_MS"
+    _boxa::sweep_invocation_resource_limits "$@"
+
+    if [ "$_BOXA_SWEEP_LIST_RC" -eq "$BOXA_BOUNDED_TIMED_OUT" ]; then
+        echo "Memory limits were not checked, Docker did not answer in time. The next boxa command checks them again." >&2
+    elif [ "$_BOXA_SWEEP_LIST_RC" -eq "$BOXA_BOUNDED_NOT_STARTED" ]; then
+        echo "Memory limits were not checked, no time was left to ask Docker for the running Containers. The next boxa command checks them again." >&2
+    elif [ "$_BOXA_SWEEP_LIST_RC" -ne 0 ]; then
+        echo "Memory limits were not checked, Docker failed to list the running Containers. The next boxa command checks them again." >&2
+    fi
+    if [ "${#_BOXA_SWEEP_DEFERRED[@]}" -gt 0 ]; then
+        _boxa::note_containers "Memory limits were not checked or updated in the time for this list, the next boxa command tries again: " \
+            "${_BOXA_SWEEP_DEFERRED[@]}"
+    fi
+    if [ "${#_BOXA_SWEEP_UNCONFIRMED[@]}" -gt 0 ]; then
+        _boxa::note_containers "Docker got a Memory limit update but did not confirm it in time, it may still take effect and the next boxa command checks it: " \
+            "${_BOXA_SWEEP_UNCONFIRMED[@]}"
+    fi
+    if [ "${#_BOXA_SWEEP_UNCHECKED[@]}" -gt 0 ]; then
+        _boxa::note_containers "Memory limits were not checked, Docker reported an error or the Container was removed or replaced meanwhile, the next boxa command checks again: " \
+            "${_BOXA_SWEEP_UNCHECKED[@]}"
+    fi
+    if [ "${#_BOXA_SWEEP_FAILED[@]}" -gt 0 ]; then
+        _boxa::note_containers "Docker failed to update the Memory limits, the next boxa command tries again: " \
+            "${_BOXA_SWEEP_FAILED[@]}"
+    fi
+}
+
 _boxa::validate_auto_mode_args() {
     [ "$#" -gt 1 ] || return 0
 
@@ -3752,59 +3917,158 @@ _boxa::validate_auto_mode_args() {
     return 1
 }
 
+# Read the MEM cell of one listed Container into _BOXA_LIST_MEM_CELL and the
+# reason for a missing value into _BOXA_LIST_MEM_STATE: ok, timeout, skipped
+# (no time left), failed, unexplained (failed, no time left to ask why),
+# stopped, gone or engine, which puts Docker's status in _BOXA_LIST_ENGINE_RC.
+#
+# Memory posture costs one read-only exec per running container, only when ls
+# runs: the private cgroup namespace exposes the container's own memcg at the
+# cgroup root (ADR 0020). The exec takes the immutable ID from the listing, so
+# a Container recreated under the same name since then is never measured in
+# place of the listed one.
+_boxa::list_mem_probe() {
+    local id="$1" probe rc=0 status
+    _boxa::deadline_sample
+    probe="$(docker exec -u root "$id" sh -c \
+        'cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max &&
+         awk '\''$1 == "oom_kill" { print $2 }'\'' /sys/fs/cgroup/memory.events &&
+         { awk '\''$1 == "inactive_file" || $1 == "active_file" ||
+               $1 == "slab_reclaimable" { r += $2 } END { print r + 0 }'\'' \
+             /sys/fs/cgroup/memory.stat 2>/dev/null || echo 0; }' \
+        2>/dev/null)" || rc=$?
+
+    if [ "$rc" -eq 0 ]; then
+        _BOXA_LIST_MEM_STATE=ok
+        _BOXA_LIST_MEM_CELL="$(_boxa::mem_cell "$probe")"
+        [ "$_BOXA_LIST_MEM_CELL" = - ] || return 0
+        _BOXA_LIST_MEM_STATE=failed
+    elif [ "$rc" -eq "$BOXA_BOUNDED_TIMED_OUT" ]; then
+        _BOXA_LIST_MEM_STATE=timeout
+    elif [ "$rc" -eq "$BOXA_BOUNDED_NOT_STARTED" ]; then
+        _BOXA_LIST_MEM_STATE=skipped
+    else
+        # The exec was refused. Ask what became of exactly this Container.
+        rc=0
+        status="$(docker ps -a --no-trunc --filter "id=$id" \
+            --format '{{.Status}}' 2>/dev/null)" || rc=$?
+        if [ "$rc" -eq "$BOXA_BOUNDED_NOT_STARTED" ]; then
+            _BOXA_LIST_MEM_STATE=unexplained
+        elif [ "$rc" -ne 0 ]; then
+            _BOXA_LIST_MEM_STATE=engine
+            _BOXA_LIST_ENGINE_RC="$rc"
+        else
+            case "$status" in
+                '') _BOXA_LIST_MEM_STATE=gone ;;
+                Up*) _BOXA_LIST_MEM_STATE=failed ;;
+                *) _BOXA_LIST_MEM_STATE=stopped ;;
+            esac
+        fi
+    fi
+
+    case "$_BOXA_LIST_MEM_STATE" in
+        timeout) _BOXA_LIST_MEM_CELL="unknown (no answer)" ;;
+        skipped) _BOXA_LIST_MEM_CELL="unknown (not checked)" ;;
+        failed|unexplained) _BOXA_LIST_MEM_CELL="unknown (read failed)" ;;
+        stopped) _BOXA_LIST_MEM_CELL="not running now" ;;
+        gone) _BOXA_LIST_MEM_CELL="removed meanwhile" ;;
+        engine) _BOXA_LIST_MEM_CELL="unknown (Docker unavailable)" ;;
+    esac
+}
+
+# Say on stderr that Docker gave no list. Docker's own error, if any, is
+# already on the terminal.
+_boxa::note_engine_unavailable() {
+    local rc="$1" what="$2"
+    if _boxa::bounded_gap "$rc"; then
+        echo "Docker did not answer in time. $what" >&2
+    else
+        echo "Docker is not available. $what" >&2
+    fi
+}
+
+# `boxa ls`. Runs under the deadline started at CLI entry, with every docker
+# call bounded. The lists come first and the per-Container probes last, so
+# slow probes can cost memory values but never a row. Fails when Docker itself
+# gives no answer. A missing memory value is no failure, but it is named.
 list_running_containers() {
-    local containers
-    containers=$(docker ps --filter "name=^boxa-" --format '{{.Names}}\t{{.Status}}\t{{.RunningFor}}' | filter_user_containers)
-    if [ -z "$containers" ]; then
+    local running exited='' rc=0 exited_rc=0 result=0
+    # Listing the ID in full gives later calls an identity that cannot be reused.
+    running=$(docker ps --no-trunc --filter "name=^boxa-" \
+        --format '{{.Names}}\t{{.Status}}\t{{.ID}}' | filter_user_containers) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        _boxa::note_engine_unavailable "$rc" "The state of your Projects is unknown."
+        _boxa::bounded_gap "$rc" && rc=1
+        return "$rc"
+    fi
+    exited=$(docker ps -a --no-trunc --filter "name=^boxa-" --filter "status=exited" \
+        --format '{{.Names}}\t{{.Status}}\t{{.ID}}' | filter_user_containers) || exited_rc=$?
+
+    # Lifetime OOM flags for the whole exited section in one batched inspect —
+    # no exec on exited containers. A container removed between the ps
+    # snapshot and the inspect just misses from the map (no marker);
+    # the inspect still reports the survivors.
+    local -A exited_oom=()
+    local -a exited_ids=()
+    local name status id flags='' flags_unknown='' iid iflag
+    if [ "$exited_rc" -eq 0 ] && [ -n "$exited" ]; then
+        while IFS=$'\t' read -r name status id; do
+            exited_ids+=("$id")
+        done <<< "$exited"
+        rc=0
+        flags=$(docker inspect --format $'{{.Id}}\t{{.State.OOMKilled}}' \
+            "${exited_ids[@]}" 2>/dev/null) || rc=$?
+        if _boxa::bounded_gap "$rc"; then
+            flags_unknown=1
+        fi
+        while IFS=$'\t' read -r iid iflag; do
+            [ -n "$iid" ] && exited_oom["$iid"]="$iflag"
+        done <<< "$flags"
+    fi
+
+    local -a no_answer=() skipped=() unreadable=() unexplained=()
+    local engine_lost='' scheme_unknown=''
+    if [ -z "$running" ]; then
         echo "No running boxa containers."
     else
+        local scheme="http://" project url
+        # Same rule as boxa::url_scheme, plus the case without an answer.
+        if boxa::https_active; then
+            rc=0
+            _boxa::traefik_has_https || rc=$?
+            if [ "$rc" -eq 0 ]; then
+                scheme="https://"
+            elif _boxa::bounded_gap "$rc"; then
+                scheme=''
+                scheme_unknown=1
+            fi
+        fi
         printf '%-25s %-50s %-20s %s\n' "NAME" "URL" "STATUS" "MEM"
-        local scheme
-        scheme="$(boxa::url_scheme)"
-        while IFS=$'\t' read -r name status running; do
-            local project url mem_probe
+        while IFS=$'\t' read -r name status id; do
             project="${name#boxa-}"
-            url="${scheme}://$(boxa::route_host_display "$project" '<port>')"
-            # Memory posture costs one read-only exec per running container,
-            # only when ls runs: the private cgroup namespace exposes the
-            # container's own memcg at the cgroup root (ADR 0020). A container
-            # that dies mid-ls degrades to a "-" cell via _boxa::mem_cell.
-            mem_probe=$(docker exec -u root "$name" sh -c \
-                'cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max &&
-                 awk '\''$1 == "oom_kill" { print $2 }'\'' /sys/fs/cgroup/memory.events &&
-                 { awk '\''$1 == "inactive_file" || $1 == "active_file" ||
-                       $1 == "slab_reclaimable" { r += $2 } END { print r + 0 }'\'' \
-                     /sys/fs/cgroup/memory.stat 2>/dev/null || echo 0; }' \
-                2>/dev/null) || mem_probe=""
+            url="${scheme}$(boxa::route_host_display "$project" '<port>')"
+            # Without an engine every further probe would fail the same way.
+            [ -n "$engine_lost" ] || _boxa::list_mem_probe "$id"
+            case "$_BOXA_LIST_MEM_STATE" in
+                timeout) no_answer+=("$name") ;;
+                skipped) skipped+=("$name") ;;
+                failed) unreadable+=("$name") ;;
+                unexplained) unexplained+=("$name") ;;
+                engine) engine_lost="$_BOXA_LIST_ENGINE_RC" ;;
+            esac
             # MEM sits last: the OOM marker's "×" is multibyte and would skew
             # printf's byte-counted padding of any column after it.
             printf '%-25s %-50s %-20s %s\n' "$name" "$url" "$status" \
-                "$(_boxa::mem_cell "$mem_probe")"
-        done <<< "$containers"
+                "$_BOXA_LIST_MEM_CELL"
+        done <<< "$running"
     fi
 
-    local exited
-    exited=$(docker ps -a --filter "name=^boxa-" --filter "status=exited" \
-        --format '{{.Names}}\t{{.Status}}' | filter_user_containers)
     if [ -n "$exited" ]; then
+        local marker
         echo ""
         echo "Exited (use 'boxa <name>' to restart):"
-        # Lifetime OOM flags for the whole section in one batched inspect —
-        # no exec on exited containers. A container removed between the ps
-        # snapshot and the inspect just misses from the map (no marker);
-        # the inspect still reports the survivors.
-        local -A exited_oom=()
-        local -a exited_names=()
-        local iname iflag marker
-        while IFS=$'\t' read -r name status; do
-            exited_names+=("$name")
-        done <<< "$exited"
-        while IFS=$'\t' read -r iname iflag; do
-            [ -n "$iname" ] && exited_oom["${iname#/}"]="$iflag"
-        done < <(docker inspect --format $'{{.Name}}\t{{.State.OOMKilled}}' \
-            "${exited_names[@]}" 2>/dev/null || true)
-        while IFS=$'\t' read -r name status; do
-            marker="$(_boxa::exited_oom_marker "${exited_oom[$name]:-}" "${name#boxa-}")"
+        while IFS=$'\t' read -r name status id; do
+            marker="$(_boxa::exited_oom_marker "${exited_oom[$id]:-}" "${name#boxa-}")"
             if [ -n "$marker" ]; then
                 printf '  %-25s %-28s %s\n' "$name" "$status" "$marker"
             else
@@ -3812,6 +4076,38 @@ list_running_containers() {
             fi
         done <<< "$exited"
     fi
+
+    # What the list could not show. Values above are marked, never guessed.
+    if [ "${#no_answer[@]}" -gt 0 ]; then
+        _boxa::note_containers "Incomplete: no answer within $((BOXA_DOCKER_PROBE_LIMIT_MS / 1000)) s, the Container may be frozen by memory pressure: " \
+            "${no_answer[@]}"
+    fi
+    if [ "${#skipped[@]}" -gt 0 ]; then
+        _boxa::note_containers "Incomplete: memory not checked, the $((BOXA_LIST_TOTAL_MS / 1000)) s for the whole list ran out: " \
+            "${skipped[@]}"
+    fi
+    if [ "${#unreadable[@]}" -gt 0 ]; then
+        _boxa::note_containers "Incomplete: memory could not be read: " "${unreadable[@]}"
+    fi
+    if [ "${#unexplained[@]}" -gt 0 ]; then
+        _boxa::note_containers "Incomplete: memory could not be read and no time was left to ask Docker why: " \
+            "${unexplained[@]}"
+    fi
+    if [ -n "$scheme_unknown" ]; then
+        echo "Incomplete: URLs have no http:// or https://, Docker did not say in time whether HTTPS is running." >&2
+    fi
+    if [ -n "$flags_unknown" ]; then
+        echo "Incomplete: exited Containers were not checked for OOM kills." >&2
+    fi
+    if [ "$exited_rc" -ne 0 ]; then
+        _boxa::note_engine_unavailable "$exited_rc" "Exited Containers are not listed."
+        result=1
+    fi
+    if [ -n "$engine_lost" ]; then
+        _boxa::note_engine_unavailable "$engine_lost" "It stopped answering during the list, the rows show the last known state."
+        result=1
+    fi
+    return "$result"
 }
 
 # Print a heads-up when an allow-for window is currently live in any
@@ -4030,7 +4326,11 @@ if [ "${1:-}" = review ]; then
     shift
     exec "$BOXA_DIR/scripts/review.sh" "$@"
 fi
-_boxa::sweep_invocation_resource_limits "$@"
+if [ "${1:-}" = ls ]; then
+    _boxa::sweep_limits_before_list "$@"
+else
+    _boxa::sweep_invocation_resource_limits "$@"
+fi
 
 # --- Subcommand parsing ------------------------------------------------------
 
@@ -4595,7 +4895,7 @@ prepare_shared_config
 # --- boxa ls ---------------------------------------------------------------
 
 if [ "$MODE" = "ls" ]; then
-    list_running_containers
+    list_running_containers || exit "$?"
     exit 0
 fi
 

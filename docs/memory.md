@@ -26,7 +26,7 @@ How the two combine:
 
 | Configuration | Effect |
 |---|---|
-| `memory_swap = memory` (**boxa default**) | Swap off. A breach OOM-kills a victim immediately — no thrashing. |
+| `memory_swap = memory` (**boxa default**) | Swap off. The Memory limit is a hard cap and nothing spills to swap. An OOM kill can follow a breach, but not necessarily at once (see [Memory stall reports](#memory-stall-reports)). |
 | `memory_swap > memory` | Swap allowance of exactly the difference. The Project can spill that much to swap before the kill. |
 | `--memory` without `--memory-swap` (raw Docker) | **Silent footgun:** Docker grants 2× the memory value as the swap total. Measured: `docker run -m 100m` alone → `memory.swap.max = 104857600` (another 100 MiB of swap you never asked for). |
 | No limits at all | Unlimited — the original incident. One process can take the whole VM into swap thrashing. |
@@ -36,8 +36,9 @@ silent-2× footgun cannot happen through boxa. It matters when you run raw
 `docker run -m …` yourself, or when reasoning about other tooling.
 
 Swap is off by default on purpose: the motivating incident harmed the host by
-swap thrashing, not by the OOM kill — the kill was the relief. A runaway must
-die at its limit, immediately.
+swap thrashing, not by the OOM kill — the kill was the relief. A runaway is held
+at its limit without using swap. A kill can follow, but the kernel may first
+spend a long time reclaiming memory.
 
 ## Configuration
 
@@ -208,7 +209,8 @@ Where the story surfaces:
 - **`boxa ls`** — the `MEM` column shows `usage/limit percent` (for example
   `1.2g/6.5g 18%`) and appends a `!oom×N` marker when OOM kills happened
   during the container's lifetime. Exited containers whose lifetime flag is
-  set are marked `oom seen during run — see 'boxa mem <project>'`.
+  set are marked `oom seen during run — see 'boxa mem <project>'`. The
+  command has a [time limit](#a-bounded-boxa-ls), so a value can be missing.
 - **`boxa mem [project|path]`** — the deep dive: live effective usage
   against both limits (plus raw `memory.current` and its reclaimable
   share), the cgroup's `memory.events` counters (`oom_kill` is the
@@ -226,7 +228,14 @@ Where the story surfaces:
   effective usage enters the 80 % or 90 % band of the Memory limit — once
   per band entry,
   re-arming only after usage falls back below 75 %, so hovering at a threshold
-  warns once, not continuously.
+  warns once, not continuously. If the kill counter (`oom_kill`) cannot be
+  read, the hook keeps its last valid value: old kills are not reported again,
+  and kills found after such a gap are reported as possibly older than the last
+  tool call. Without an earlier valid value, the first one read becomes the
+  baseline silently.
+  It also gives a **Memory stall report** when a tool returns
+  after the Project was frozen waiting for memory without any kill (see
+  [below](#memory-stall-reports)).
 - **The OOM archive** — a durable per-event record under `/var/log/boxa/oom/`
   (one file per event, named `<container>-<kernel-timestamp>.log`), written by
   the sweep that runs detached alongside every `boxa` invocation. It carries
@@ -246,6 +255,110 @@ Two honest caveats:
   before any invocation sweeps, that event is lost (the ring buffer does not
   survive a restart). Enforcement is unaffected — only the reporting is
   eventual.
+
+### A bounded boxa ls
+
+A Container frozen by a memory stall does not answer. `boxa ls` still returns
+within 15 seconds, however many Projects there are. One Container gets at most
+2 seconds for its `MEM` value, so a frozen one does not hide the others. Name,
+URL and status stay in the list, and a value that could not be read is marked,
+never shown as zero:
+
+| `MEM` cell | Meaning |
+|---|---|
+| `unknown (no answer)` | No answer in 2 seconds. The Container may be frozen by memory pressure. |
+| `unknown (not checked)` | The 15 seconds ran out before its turn. |
+| `unknown (read failed)` | The Container is up, but reading its memory failed, or no time was left to ask Docker why. |
+| `unknown (Docker unavailable)` | Docker failed or stopped answering during the list. |
+| `not running now` | The Container stopped after Docker listed it. |
+| `removed meanwhile` | The Container was removed or replaced after Docker listed it. |
+
+Notes on stderr name the affected Containers and the reason. Missing values
+alone do not change the exit status, which stays 0. When Docker itself fails or
+stops answering, `boxa ls` exits nonzero and says so. Rows it already has are
+kept, and an empty list is never printed for a Docker that did not answer.
+
+Work before the list ends within 7 of the 15 seconds. That is the
+[limit update](#changes-apply-live) and, once after an upgrade, the check for
+old shared-config mounts. What it could not finish is reported on stderr with
+exit status 0, and the list follows:
+
+| Note | Meaning |
+|---|---|
+| `Memory limits were not checked, Docker failed to list the running Containers` | Docker returned an error for the listing that this check starts from. No Project was checked and no update was sent. The list itself is a separate question to Docker, so it can still be complete. |
+| `Memory limits were not checked, Docker did not answer in time` | The same, but the listing got no answer within 3 seconds. |
+| `Memory limits were not checked, no time was left to ask Docker for the running Containers` | The same, but the listing was never sent. |
+| `Memory limits were not checked or updated in the time for this list` | No update was sent. |
+| `Docker got a Memory limit update but did not confirm it in time` | The result is open, the update may still take effect. |
+| `Docker failed to update the Memory limits` | Docker returned an error for the update. |
+| `Memory limits were not checked, Docker reported an error or the Container was removed or replaced meanwhile` | No update was sent. A replacement never gets the limits of the old Container. |
+| `Incomplete: shared config moved to ~/.config/boxa/shared/` | Docker did not say which running Containers still hold the old file mounts and would miss allowlist changes. |
+
+The next `boxa` command tries the limits again. The open mount check is
+finished by the next `boxa ls`, which then names the Containers that need
+`boxa stop && boxa`. Boxa does not restart them. Other commands have no such
+time limit and do not print these notes about limits.
+
+Ctrl+C ends `boxa ls` and the Docker client that it is waiting for. Docker may
+still finish what it already received, so the result of a limit update
+interrupted this way is open until the next `boxa` command checks it.
+
+### Memory stall reports
+
+At the limit the kernel can also keep reclaiming memory for minutes without
+killing anything. Tools hang, `oom_kill` stays at 0, and effective usage can
+sit below the 80 % band. The agent hook detects this afterwards: it compares
+its previous run in the session with the current one and reports how much
+stalled time was added in between, even if usage has already fallen.
+
+"Stalled" is the kernel's PSI `full` total: time in which every active task
+waited for memory. The hook reads it for the Project (`memory.pressure`) and
+system-wide (`/proc/pressure/memory`), along with new hits on the Memory limit
+(`max` in `memory.events.local`; if that file is missing, the hierarchical
+`memory.events`, which the report says). The report says that no process was
+OOM-killed only when the kill counter was compared over the same interval as the
+stalled time. If it could not be, for example because the counter was missing at
+the start, the report calls this not measurable. If there were kills, the stall
+report makes no statement about them: each has its own OOM message, now or at an
+earlier tool return. When the clock or PSI cannot be read at one tool return,
+the interval continues from the last usable run. The rules, constants
+`MEMHOOK_STALL_*` in `scripts/hooks/boxa-memory-context.sh`:
+
+| Rule | Value |
+|---|---|
+| Minimum stall, less never reports | 3 s between the two runs |
+| Reports from the minimum up when it fills at least | 20 % of the interval |
+| Reports at any share from | 30 s |
+| Interval is discarded when longer than | 2 h (possible suspension) |
+| Interval is discarded when a stall exceeds it by more than | 3 s (PSI totals lag about 2 s) |
+| After a report, quiet until stalls stay below | 5 % for 15 s in total |
+
+A stall that meets these rules is *severe*. The probable cause:
+
+| Report says | Evidence |
+|---|---|
+| Probable local contention | Severe stall in the Project, new hits on its Memory limit, and system-wide stall not severely above it |
+| Wider pressure | Severe system-wide stall while the Project's own is small, or while its Memory limit had no new hits |
+| Mixed evidence | Severe system-wide stall beyond a severe local one, or signals that contradict each other |
+| Cause unknown | Severe stall, but a signal needed to tell the two apart is missing |
+
+Things that never report on their own: a warm page cache, new limit hits
+without a stall (cheap cache reclaim causes them), a busy CPU, and old totals,
+because only growth between two runs counts. A first run, a counter that went
+backwards, unusable data, or no elapsed time gives no report either. Without
+PSI only the OOM and Memory warning messages remain. `MemAvailable` and
+`SwapFree` appear in the report as context and do not decide the cause; swap
+is not required.
+
+Limits of this signal:
+
+- **A hung tool cannot receive the report.** The hook runs when a tool
+  returns, so the report always comes after the fact.
+- Two samples give a total. They cannot show whether it was one stall or
+  several, when it happened, or which process caused it.
+- Several short tools in a row, each with less than 3 s of stall, do not add
+  up to a report. A new incident that begins before 15 healthy seconds have
+  been seen counts as the previous one.
 
 ## Troubleshooting
 
@@ -299,7 +412,8 @@ I/O, so the Project (and, under a large allowance, the VM) gets sluggish
 allowance plus memory usage at the limit means the Project is living in swap.
 
 Fixes: remove the allowance (`memory_swap = memory` — the default) so the
-runaway is killed immediately instead of thrashing, or raise `memory` so the
+runaway is held at its limit without swap (a kill can follow, not necessarily
+at once), or raise `memory` so the
 working set fits in RAM. Keep swap allowances small (the worked example grants
 1 GiB); a large allowance recreates the original incident in slow motion.
 Also cap the VM's own swap file via `.wslconfig` `swap=` (see the backstop

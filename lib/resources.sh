@@ -7,6 +7,12 @@
 # Config is host-owned and keyed by absolute host project path (ADR 0020).
 # =============================================================================
 
+# docker-run.sh loads the deadline first and may have started it already.
+if ! declare -F _boxa::bounded_call >/dev/null; then
+    # shellcheck source-path=SCRIPTDIR source=deadline.sh disable=SC1091
+    source "$(dirname "${BASH_SOURCE[0]}")/deadline.sh"
+fi
+
 _BOXA_RESOURCES_CONF_LOADED=
 _BOXA_RESOURCES_GLOBAL_MEMORY=
 _BOXA_RESOURCES_GLOBAL_MEMORY_SWAP=
@@ -315,13 +321,25 @@ _boxa::with_pid_lock() {
 }
 
 # Run at the first convergence update only. Ordering invariant: archive events
-# under the pre-update limit before converging.
+# under the pre-update limit before converging. Fails only under a deadline
+# that did not let the sweep finish: the caller must then skip its update, and
+# the next update tries the sweep again.
 _boxa::sweep_oom_before_resource_update() {
+    local rc=0
     [ -z "$_BOXA_OOM_PRE_UPDATE_SWEEP_DONE" ] || return 0
     _BOXA_OOM_PRE_UPDATE_SWEEP_DONE=1
     if [ -n "${BOXA_DIR:-}" ] \
         && [ -x "$BOXA_DIR/scripts/sweep-oom-events.sh" ]; then
-        "$BOXA_DIR/scripts/sweep-oom-events.sh" || true
+        if [ -z "$_BOXA_DEADLINE_END_MS" ]; then
+            "$BOXA_DIR/scripts/sweep-oom-events.sh" || true
+            return 0
+        fi
+        _boxa::bounded_call "$BOXA_DOCKER_QUERY_LIMIT_MS" \
+            "$BOXA_DIR/scripts/sweep-oom-events.sh" || rc=$?
+        if _boxa::bounded_gap "$rc"; then
+            _BOXA_OOM_PRE_UPDATE_SWEEP_DONE=
+            return "$rc"
+        fi
     fi
 }
 
@@ -956,7 +974,7 @@ _boxa::parse_size() {
 _boxa::host_memtotal_bytes() {
     local meminfo="${BOXA_MEMINFO_FILE:-/proc/meminfo}"
     local docker_info_cmd="${BOXA_DOCKER_INFO_CMD:-docker}" sysctl_cmd="${BOXA_SYSCTL_CMD:-sysctl}"
-    local kib bytes
+    local kib bytes rc=0
     if [ -f "$meminfo" ]; then
         kib="$(awk '$1 == "MemTotal:" { print $2; exit }' "$meminfo" 2>/dev/null)"
         if [[ ! "$kib" =~ ^[0-9]+$ ]] || [ "$kib" -eq 0 ]; then
@@ -967,7 +985,12 @@ _boxa::host_memtotal_bytes() {
         return 0
     fi
 
-    bytes="$("$docker_info_cmd" info --format '{{.MemTotal}}' 2>/dev/null || true)"
+    bytes="$("$docker_info_cmd" info --format '{{.MemTotal}}' 2>/dev/null)" || rc=$?
+    # No answer in time does not mean "no Docker". The fallback below is the
+    # whole Mac, not its Docker VM, and would derive a higher Memory limit.
+    if _boxa::bounded_gap "$rc"; then
+        return "$rc"
+    fi
     if [[ "$bytes" =~ ^[0-9]+$ ]] && [ "$bytes" -gt 0 ]; then
         printf '%s' "$bytes"
         return 0
@@ -1016,9 +1039,7 @@ _boxa::resolve_resources() {
         fi
         _BOXA_HOST_MEMTOTAL_BYTES="$(_boxa::host_memtotal_bytes 2>/dev/null || true)"
     else
-        if ! _BOXA_HOST_MEMTOTAL_BYTES="$(_boxa::host_memtotal_bytes)"; then
-            return 1
-        fi
+        _BOXA_HOST_MEMTOTAL_BYTES="$(_boxa::host_memtotal_bytes)" || return "$?"
         _BOXA_MEMORY_BYTES=$((_BOXA_HOST_MEMTOTAL_BYTES * 65 / 100))
         if [ "$_BOXA_MEMORY_BYTES" -lt 6291456 ]; then
             printf 'Derived Memory limit is below Docker minimum of 6 MiB.\n' >&2
