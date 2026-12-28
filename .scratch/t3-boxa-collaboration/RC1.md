@@ -45,9 +45,18 @@ Issues 03 to 09 are on hold and not part of it.
 
 ## Closing an issue
 
-Issues 15 to 17 run only the browser steps their change can affect, each once on the
-final package. The complete browser run belongs to issue 18. Nothing measures the
-speed again unless a change touches the send path.
+The owner shortened the tests on 2026-12-28. This rule wins over a longer proof in an issue.
+
+- While coding: types, lint and the module tests of the changed module, 3 minutes at most.
+- Closing an issue: one build and one browser step for the new function, with one start of
+  server and browser, 10 minutes at most together. It includes one send whose mode on screen
+  equals the mode at the CLI. A passed test is not repeated.
+- The complete browser run, shortened to about 15 minutes, happens once at the end in issue 18.
+  Its findings are fixed there, and only the failed step runs again.
+- No more speed measurement and no comparison with the compiled client, except the switch to
+  the new client and back. Steps wait for a state, not for a fixed time.
+- Two failed tries at the same thing: record it as an open point with a check for the host and
+  go on. A send in a higher mode, to a wrong target, lost or doubled is a blocker instead.
 
 Hard checks with a non-zero exit, no `SEE` or `OBSERVED` lines standing in for one.
 Tick only what a test proved. Say what was simulated and what is left for the host.
