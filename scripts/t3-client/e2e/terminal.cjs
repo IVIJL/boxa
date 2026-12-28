@@ -33,6 +33,7 @@ const asleep = async (tab) => {
   sleep("second");
   await tab.until(BANNER, 20000);
 };
+const shells = (from) => lines(FAKE + "docker.log").filter(([at, args]) => at * 1000 >= from && args.at(-1) === "zsh").length;
 const steps = (from) => asked(from).map(({ step }) => step);
 
 lib.runParts("candidate", {
@@ -65,6 +66,28 @@ lib.runParts("candidate", {
     flag("fail", false);
   },
 
+  /** The user goes to another thread while the Boxa starts. */
+  async moved(tab) {
+    await open(tab, TITLE);
+    await asleep(tab);
+    await tab.js("window.samePage = true; 0");
+    const [from, count] = [Date.now(), starts().length];
+    tab.answer(true);
+    flag("hold", true);
+    try {
+      await drawer(tab);
+      await poll("the start", () => starts().length === count + 1);
+      await tab.click('[...document.querySelectorAll("[data-sidebar=content] *")].find((e) => e.children.length === 0 && e.innerText?.trim() === "Claude default")');
+      await tab.until(`location.pathname.endsWith("${thread("Claude default").id}") && !!${lib.EDITOR}`);
+    } finally {
+      flag("hold", false);
+    }
+    await poll("the running Boxa", () => isRunning("second"));
+    await wait(4000);
+    check("a thread changed while waiting gets no terminal, in neither of the two", shells(from) === 0 && !(await tab.js(`${FOCUSED} || !!${NOTICE}`)) && (await tab.js("window.samePage === true")), { shells: shells(from), steps: steps(from) });
+    sleep("second");
+  },
+
   async drawer(tab) {
     const id = await open(tab, TITLE);
     await tab.until(BANNER, 20000);
@@ -87,6 +110,18 @@ lib.runParts("candidate", {
     await tab.until(`!(${FOCUSED})`);
     await turn(tab, TITLE, id, await knownMode(tab, TITLE), "CODEBLOCK after a terminal");
     check("all of that without a reload", await tab.js("window.samePage === true"));
+  },
+
+  /** After drawer, so the Boxa runs. This thread has no shell yet. */
+  async running(tab) {
+    await open(tab, "Codex asleep");
+    const [from, count, logs] = [Date.now(), starts().length, tab.logs.length];
+    check("the Boxa runs already", isRunning("second"));
+    await drawer(tab);
+    await tab.until(FOCUSED, 60000);
+    await keys(tab, "echo $0 $BOX $PWD >>" + FAKE + "running");
+    const where = await poll("the shell's answer", () => read("running").length && read("running"));
+    check("in a running Boxa the drawer opens zsh there, without a question or a start", same(where, [`zsh boxa-second ${HOME}/Projekty/second`]) && starts().length === count && same(steps(from), ["check"]) && !tab.logs.slice(logs).some((line) => line.startsWith("dialog")), { where, steps: steps(from) });
   },
 
   async arrow(tab) {

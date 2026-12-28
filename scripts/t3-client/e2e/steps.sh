@@ -7,13 +7,15 @@ e2e=/w/e2e
 fake=/home/tester/fake
 out=/home/tester/out
 lab=$HOME/.local/state/boxa/t3-host-lab
-launcher=$HOME/.local/share/boxa/scripts/t3-host-lab/launch.py
+boxa=$HOME/.local/share/boxa/scripts
+launcher=$boxa/t3-host-lab/launch.py
 umask 022
 
 node() { /opt/driver/node --no-warnings "$@"; }
 api() { python3 -IB "$e2e/api.py" >>"$fake/api.err" 2>&1 & }
-start() { # compiled|candidate
-  if [[ $1 == compiled ]]; then python3 -IB "$launcher" --json; else python3 -IB "$e2e/start.py" --json; fi
+start() { # compiled|candidate, chosen and started with the owner's commands
+  python3 -IB "$boxa/t3.py" --lab-client "$([[ $1 == compiled ]] && echo compiled || echo new)"
+  python3 -IB "$boxa/t3.py" --lab --json
   echo "$1 server: $(tr '\0' ' ' <"/proc/$(<"$lab/host.pid")/cmdline")"
 }
 stop() { python3 -IB "$launcher" --stop; }
@@ -74,6 +76,10 @@ PY
   node "$e2e/seed.cjs"
   stop
 }
+step_install() { # the package, its refusals and the return. Every later step needs it.
+  api
+  python3 -IB "$e2e/install.py"
+}
 
 # --- Permission choices ---
 step_modes() { candidate modes.cjs candidate boxa raise first; }
@@ -94,7 +100,7 @@ step_restarts() {
   stop
 }
 step_host() { candidate modes.cjs candidate host; }
-# One browser, never closed, and the client changes under it: package, compiled, package, compiled.
+# One browser, never closed, and the client changes under it: package, compiled, package.
 step_switch() {
   api
   start candidate
@@ -106,9 +112,6 @@ step_switch() {
   stop
   start candidate
   run modes.cjs candidate lowered holds hostSwitched
-  stop
-  start compiled
-  run modes.cjs compiled lowered holds hostSwitched
   browser_stop
   stop
 }
@@ -156,6 +159,7 @@ step_pending() { candidate pending.cjs Claude-on-HOST Codex-on-HOST; }
 step_paths() { candidate paths.cjs; }
 # How often the page asks the picker to prepare the models, and what that never does.
 step_preheat() { candidate preheat.cjs asleep tabs replaced; }
+step_opening() { candidate preheat.cjs opening; } # the short part of preheat, not in the list
 step_pending_boxa() { candidate pending.cjs Claude-in-Boxa Codex-in-Boxa; }
 
 # --- What must be as before ---
@@ -174,9 +178,9 @@ step_offers() {
 }
 step_server() { # the same official server behind both clients
   tar -xzOf /w/t3-*-linux-x64.tar.gz t3-linux-x64/t3 >"$fake/official"
-  sha256sum "$fake/official" "$lab"/runtime-*/t3 "$lab/packaged/t3"
+  sha256sum "$fake/official" "$lab"/runtime-*/t3 "$lab"/web-client/*/t3
   cmp "$fake/official" "$lab"/runtime-*/t3
-  cmp "$fake/official" "$lab/packaged/t3"
+  cmp "$fake/official" "$lab"/web-client/*/t3
 }
 
 # --- Projekty and the look ---
@@ -191,7 +195,7 @@ step_projects() {
 }
 
 # --- Terminal ---
-step_terminal() { candidate terminal.cjs refused failed drawer arrow wezterm; }
+step_terminal() { candidate terminal.cjs refused failed moved drawer running arrow wezterm; }
 
 # --- Times ---
 # One round of the comparison, after seed. The order of the clients is another one in every round. Each gets
@@ -218,7 +222,7 @@ step_measure5() { measure compiled with without; }
 step_measure6() { measure without compiled with; }
 step_measured() { run measured.cjs; }
 
-steps=(seed modes restarts host switch hostswitch careful wake refused lowered upload outage down
+steps=(seed install modes restarts host switch hostswitch careful wake refused lowered upload outage down
   pending pending_boxa paths preheat panel offers server terminal projects)
 if [[ ${1:-} == list ]]; then
   echo "${steps[@]}"

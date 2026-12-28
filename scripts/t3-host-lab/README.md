@@ -233,6 +233,14 @@ An offline Boxa never falls back to running the agent on WSL.
   picker requests a new sync after container replacement. Check
   `exports.log`, `picker.log` and `server.log` for problems.
 
+## Web client
+
+`web_hooks.py` changes a private copy of the compiled client. With
+`boxa t3 --lab-client` the owner can choose the one built from source instead
+([user docs](../../docs/t3.md#choosing-the-web-client), [its code](../t3-client/README.md)).
+`launch.py` then starts the server in `web-client/` and writes the preferences into
+its page. The picker and all other host parts serve both.
+
 ## Checks
 
 From this directory use `python3 -IB test_lab.py`, `python3 -IB test_scratch.py`,

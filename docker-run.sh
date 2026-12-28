@@ -121,6 +121,7 @@ Editors & misc:
   boxa t3 install                Prepare T3 and create a launcher (WSL2 or Linux)
   boxa t3 --web                  Open one T3 Code web client for all Projects
   boxa t3 --lab                  Open host T3 Lab (prepare with boxa t3 install --lab)
+  boxa t3 --lab-client <choice>  Choose the web client of the stopped Lab (see docs/t3.md)
   boxa t3 [path]                 Open T3 Code inside one Project
   boxa cursor [name]             Open Cursor attached to running boxa
   boxa code [name]               Open VS Code attached to running boxa

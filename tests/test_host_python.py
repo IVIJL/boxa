@@ -512,6 +512,8 @@ def host_files():
                            capture_output=True, text=True).stdout.split()
     return [n for n in names if n not in IN_CONTAINER
             and not n.startswith(("scripts/jobs/", "scripts/hooks/"))
+            # Its builds and browser runs work in disposable Inner containers. Only this one runs on the host.
+            and (not n.startswith("scripts/t3-client/") or n.endswith("/lab_client.py"))
             and "/test_" not in n and not n.endswith((".md", ".go", ".png"))]
 
 

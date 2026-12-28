@@ -108,6 +108,13 @@ Changing the server or database schema is a separate upgrade with the
 stopped-data backup and restore procedure of [port 02](../../.scratch/t3-boxa-collaboration/proof/port-0.1.18/HOST.md).
 Never point an older server at migrated data.
 
+RC1 (`0.1.18-boxa.rc1`) is built and can be tried on a host by choice. Two clean
+builds gave the same archive. The product's own commands installed it, and the
+shortened browser run passed on it, including the switch in both directions, a
+killed and a damaged install and a changed preference. Boxas, logins and models
+were stand-ins there. The [host protocol](../../.scratch/t3-boxa-collaboration/HOST-rc1.md)
+covers the rest. Until the owner has gone through it, this decision stays proposed.
+
 ### Compatibility and rollout
 
 This proposal would replace only the compiled-client integration mechanism

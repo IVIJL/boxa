@@ -24,7 +24,8 @@ modules = [path for path in sorted((HERE / "modules").rglob("*"))
            if path.is_file() and ".test." not in path.name and "testing" not in path.parts]
 print(json.dumps({
     "release": pins["RELEASE"],
-    "t3": {"version": version, "commit": pins["T3_COMMIT"], "serverSha256": server},
+    "t3": {"version": version, "commit": pins["T3_COMMIT"], "serverSha256": server,
+           "serverTreeSha256": pins["T3_SERVER_TREE_SHA256"]},
     "modules": sorted(path.name for path in (HERE / "modules").iterdir() if path.is_dir()),
     "inputs": {
         "lockfile": pins["T3_LOCKFILE_SHA256"], "node": pins["NODE_VERSION"], "nodeSha256": pins["NODE_SHA256"],

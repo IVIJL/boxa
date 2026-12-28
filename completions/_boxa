@@ -68,12 +68,16 @@ _boxa() {
                                     '--web:Open the shared T3 web client'
                                     '--lab:Open the separate T3 host Lab'
                                     '--stop-lab:Stop the T3 host Lab'
+                                    '--lab-client:Choose the web client of the stopped Lab'
                                     '--pick:Choose a WSL Project on Windows'
                                     '--stop-web:Stop only the shared web client'
                                     '--pair:Print a private launch link'
                                     '--json:Print address information')
                         _describe 'T3 actions' t3_actions
                         _files -/
+                    elif [[ $words[3] == --lab-client ]]; then
+                        _values 'web client' new compiled status
+                        _files
                     elif [[ $words[3] == install ]]; then
                         _values 'installer flags' '--lab' '--no-shortcut' '--help'
                     else

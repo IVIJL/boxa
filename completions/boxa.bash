@@ -57,8 +57,12 @@ _boxa() {
         t3)
             if [ "$cword" -eq 2 ]; then
                 # shellcheck disable=SC2207
-                COMPREPLY=( $(compgen -W "install --web --lab --stop-lab --pick --pair --json --stop-web --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "install --web --lab --stop-lab --lab-client --pick --pair --json --stop-web --help" -- "$cur") )
                 compopt -o plusdirs 2>/dev/null || true
+            elif [ "${words[2]}" = --lab-client ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=( $(compgen -W "new compiled status" -- "$cur") )
+                compopt -o default 2>/dev/null || true
             elif [ "${words[2]}" = install ]; then
                 # shellcheck disable=SC2207
                 COMPREPLY=( $(compgen -W "--lab --no-shortcut --help" -- "$cur") )

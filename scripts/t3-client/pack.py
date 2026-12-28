@@ -10,7 +10,7 @@
         It refuses to replace an existing archive.
 
 META.json is release.json without "schema" and "clientDigest", which pack adds. "release", "t3" with
-"version" and "serverSha256", and "modules" are required, everything else is copied as it is.
+"version", "serverSha256" and "serverTreeSha256", and "modules" are required, everything else is copied as it is.
 
 As a module: manifest(dist), client_digest(files) and pack(dist, meta, docs, out), where docs maps the
 names LICENSE, NOTICE.md and BUILD.md to bytes. pack returns the trust record as a dict.
@@ -72,7 +72,7 @@ def client_digest(files):
 
 def pack(dist, meta, docs, out):
     release = meta["release"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[a-z]+\.[0-9]+", release):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[a-z]+\.[a-z0-9]+", release):
         raise ValueError(f"unusable release name: {release!r}")
     if sorted(docs) != sorted(DOCS):
         raise ValueError(f"needs exactly {', '.join(DOCS)}")
@@ -116,6 +116,7 @@ def pack(dist, meta, docs, out):
         "clientDigest": digest,
         "t3Version": meta["t3"]["version"],
         "serverSha256": meta["t3"]["serverSha256"],
+        "serverTreeSha256": meta["t3"]["serverTreeSha256"],
         "modules": meta["modules"],
     }
 

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "release": "0.1.18-boxa.rc1",
+  "archive": "t3-lab-client-0.1.18-boxa.rc1.tar.gz",
+  "archiveSize": 80812896,
+  "archiveSha256": "4d510ef54d4f55a0a85e3dc6076eb580cdb8597eb247ae6b4ffd578c2c01c1c2",
+  "clientDigest": "99c05faa3c33439972c5be96b24b7e2082a54c7b3ae550de92d4fb1109b50392",
+  "t3Version": "0.1.18",
+  "serverSha256": "f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2",
+  "serverTreeSha256": "2b7a315d7aebcfc48ef5981d6cbf879ae9686e29dc71f98effdd075cc47e056a",
+  "modules": [
+    "look",
+    "projects",
+    "send",
+    "terminal",
+    "threadContext"
+  ]
+}

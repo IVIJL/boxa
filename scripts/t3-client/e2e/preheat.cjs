@@ -28,32 +28,36 @@ async function typing(tabs, seconds, word) {
   }
 }
 
+/** Reading and typing while the Project's Boxa sleeps. */
+async function asleep(tab, seconds, preparations) {
+  sleep("second");
+  await tab.go("about:blank");
+  await wait(6000);
+  const from = Date.now();
+  const id = await open(tab, "Claude asleep");
+  await tab.until(NOTICE, 20000);
+  const word = "secretdraft" + from;
+  const before = boundary(id, word);
+  await typing([tab], seconds, word);
+  const did = since(before, boundary(id, word));
+  check("nothing woke, started, sent or received", JSON.stringify(did) === JSON.stringify(NOTHING), did);
+  check("no model was asked", modelRequests(from).length === 0, modelRequests(from).map((line) => line.text));
+  check("the Boxa still sleeps", !lib.isRunning("second"));
+  check("the draft holds the text", (await lib.draft(tab)).text.includes(word));
+  const asked = preheats(from);
+  // On opening, after 40 and after 80 seconds. Without a sign of use it would end after one minute.
+  check(`${preparations} preparations in ${seconds} seconds`, asked.length === preparations && wellSpaced(asked), gaps(asked));
+  const bodies = [...new Set(atPicker(from).flatMap((line) => line.body ?? []))].map((body) => JSON.stringify(JSON.parse(body))).sort();
+  check("the picker got the flag and nothing else", JSON.stringify(bodies) === JSON.stringify(['{"preheat":true}', "{}"]), bodies);
+  const log = ["picker.jsonl", "api.log", "launcher.log", "docker.log"].filter((name) => fs.existsSync(FAKE + name) && fs.readFileSync(FAKE + name, "utf8").includes(word));
+  check("the text is in no log behind the page", log.length === 0, log);
+  await lib.clear(tab);
+}
+
 const parts = {
   /** Reading and typing for longer than a minute while the Project's Boxa sleeps. */
-  async asleep(tab) {
-    sleep("second");
-    await tab.go("about:blank");
-    await wait(6000);
-    const from = Date.now();
-    const id = await open(tab, "Claude asleep");
-    await tab.until(NOTICE, 20000);
-    const word = "secretdraft" + from;
-    const before = boundary(id, word);
-    await typing([tab], 90, word);
-    const did = since(before, boundary(id, word));
-    check("nothing woke, started, sent or received", JSON.stringify(did) === JSON.stringify(NOTHING), did);
-    check("no model was asked", modelRequests(from).length === 0, modelRequests(from).map((line) => line.text));
-    check("the Boxa still sleeps", !lib.isRunning("second"));
-    check("the draft holds the text", (await lib.draft(tab)).text.includes(word));
-    const asked = preheats(from);
-    // On opening, after 40 and after 80 seconds. Without a sign of use it would end after one minute.
-    check("three preparations in 90 seconds", asked.length === 3 && wellSpaced(asked), gaps(asked));
-    const bodies = [...new Set(atPicker(from).flatMap((line) => line.body ?? []))].map((body) => JSON.stringify(JSON.parse(body))).sort();
-    check("the picker got the flag and nothing else", JSON.stringify(bodies) === JSON.stringify(['{"preheat":true}', "{}"]), bodies);
-    const log = ["picker.jsonl", "api.log", "launcher.log", "docker.log"].filter((name) => fs.existsSync(FAKE + name) && fs.readFileSync(FAKE + name, "utf8").includes(word));
-    check("the text is in no log behind the page", log.length === 0, log);
-    await lib.clear(tab);
-  },
+  asleep: (tab) => asleep(tab, 90, 3),
+  opening: (tab) => asleep(tab, 15, 1),
 
   /** Three windows side by side, then all of them hidden. */
   async tabs(tab) {

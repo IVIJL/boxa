@@ -176,6 +176,43 @@ def private_runtime():
     return dest / "t3"
 
 
+def lab_client():
+    """The choice between the compiled client and the one built from source (ADR 0043)."""
+    sys.path.append(str(HERE.parent / "t3-client"))
+    import lab_client as module
+    return module
+
+
+def web_runtime():
+    """The server with the chosen client. A damaged new one stops here, nothing is served in its place."""
+    client = lab_client()
+    if not client.chosen(LAB):
+        return private_runtime()
+    import picker
+    return client.runtime(LAB, (t3.VERSION, t3.SHA256), picker.ORIGIN, preferences.desktop(install=True), ready())
+
+
+def switch_client(choice):
+    client = lab_client()
+    client.need_stopped(LAB)
+    private_runtime()  # The way back is complete before and after every change.
+    release = (t3.VERSION, t3.SHA256)
+    if choice == "compiled":
+        client.compiled(LAB)
+    elif choice == "new":
+        client.select(LAB, release)
+    else:
+        client.install(LAB, Path(choice).expanduser().absolute(), t3.runtime(release), release)
+    print(client.describe(LAB))
+
+
+def check_client():
+    client = lab_client()
+    if name := client.chosen(LAB):
+        client.verified(LAB, name, (t3.VERSION, t3.SHA256))
+    return client.describe(LAB)
+
+
 def check_guard():
     # The user need not enable a global daemon. Verify the bundled picker
     # helpers during --prepare and --check-install without starting them.
@@ -190,6 +227,9 @@ def prepare():
     private_runtime()
     if not DATA.exists():
         setup(running=False)
+    # A refresh of the compiled client leaves the choice alone, and cannot repair a new one.
+    if lab_client().chosen(LAB):
+        print(check_client())
 
 
 def check_install():
@@ -203,6 +243,7 @@ def check_install():
     for rel, content in web_hooks.build(client,(client/"index.html").read_bytes(),preferences.desktop()):
         if (root/"client"/rel).read_bytes() != content:
             raise RuntimeError("Lab assets need refreshing")
+    check_client()
 
 
 def server_environment():
@@ -365,6 +406,7 @@ def main():
     modes.add_argument("--prepare", action="store_true", help="verify prerequisites and prepare the private runtime")
     modes.add_argument("--check-install", action="store_true", help="check the Lab installation without writing")
     modes.add_argument("--pair", action="store_true", help="private short-lived link")
+    modes.add_argument("--client", metavar="PACKAGE|new|compiled|status", help="choose the web client of the stopped Lab")
     parser.add_argument("--browser", choices=("auto", *preferences.BROWSERS))
     args = parser.parse_args()
     if args.browser and not args.prepare:
@@ -376,12 +418,17 @@ def main():
         raise RuntimeError("Refusing redirected Lab directory.")
     if args.check_install:
         return check_install()
+    if args.client == "status":
+        return print(check_client())
     LAB.mkdir(parents=True, exist_ok=True)
     LAB.chmod(0o700)
     with (LAB / "host.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.stop:
             stop()
+            return
+        if args.client is not None:
+            switch_client(args.client)
             return
         routing.node()
         if args.prepare:
@@ -393,7 +440,7 @@ def main():
             prepare()
             return
         import picker
-        start(private_runtime())
+        start(web_runtime())
         recover_history()
         picker.start()
         with (LAB / "exports.log").open("ab") as log:

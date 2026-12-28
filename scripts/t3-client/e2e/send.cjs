@@ -13,7 +13,16 @@ async function prepare(tab, title, what, wanted) {
   if (title.endsWith("asleep")) sleep("second");
   const id = await open(tab, title);
   if (title.endsWith("asleep")) await tab.until(NOTICE, 20000);
-  if ((await knownMode(tab, title)) !== wanted) await choose(tab, wanted);
+  if ((await knownMode(tab, title)) !== wanted) {
+    await choose(tab, wanted);
+    // Auto by hand on HOST goes out without asking the picker. After a reload it is the default again, which asks.
+    if (title.endsWith("HOST")) {
+      await wait(1000);
+      await tab.reload();
+      await wait(1500);
+      await waitMode(tab, wanted, 30000);
+    }
+  }
   const words = unique(`${what} ${cliOf(title)}`);
   const before = boundary(id, words);
   await attach(tab, image);
@@ -178,7 +187,7 @@ const parts = {
       await wait(1500);
       await pressEnter(tab);
       await wait(6000);
-      execFileSync("python3", ["-IB", __dirname + "/start.py", "--json"], { stdio: "ignore" });
+      execFileSync("python3", ["-IB", LAUNCHER, "--json"], { stdio: "ignore" });
       await wait(20000);
       await expectOutcome(tab, title, sending.id, sending.words, "kept", { images: 1 });
       await again(tab, title, sending, highest);

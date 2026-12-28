@@ -458,15 +458,19 @@ def main():
     target.add_argument("--web", action="store_true", help="open one local web client for all Projects")
     target.add_argument("--lab", action="store_true", help="open T3 Lab on the host with per-project Boxa agents")
     target.add_argument("--stop-lab", action="store_true", help="stop just the local T3 Lab server")
+    target.add_argument("--lab-client", metavar="PACKAGE|new|compiled|status",
+                        help="choose the web client of the stopped Lab (see docs/t3.md)")
     target.add_argument("--stop-web", action="store_true", help="stop just the shared web client")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--json", action="store_true", help="return the address and ID without credentials")
     modes.add_argument("--pair", action="store_true", help="print a private one-time link instead of opening it")
     args = parser.parse_args()
-    if args.lab or args.stop_lab:
-        if args.stop_lab and (args.json or args.pair):
-            parser.error("--stop-lab does not take output flags")
+    if args.lab or args.stop_lab or args.lab_client is not None:
+        if not args.lab and (args.json or args.pair):
+            parser.error("--stop-lab and --lab-client do not take output flags")
         flags = ["--stop"] if args.stop_lab else ["--json"] if args.json else ["--pair"] if args.pair else []
+        if args.lab_client is not None:
+            flags = ["--client=" + args.lab_client]
         os.execv(sys.executable, [*PYTHON, ROOT / "scripts/t3-host-lab/launch.py", *flags])
     if args.web or args.stop_web:
         sys.path.insert(0, str(ROOT / "scripts"))

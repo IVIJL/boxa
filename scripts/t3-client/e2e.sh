@@ -27,11 +27,11 @@ server=t3-$T3_VERSION-linux-x64.tar.gz
 copy_in() { # an edited script counts without a new container
   docker exec "$name" rm -rf /w/e2e
   docker cp -q "$here/e2e" "$name:/w/e2e"
-  docker cp -q "$here/pack.py" "$name:/w/pack.py"
 }
 
 up() {
   local release=$1
+  cmp "$release/trust.json" "$here/trust.json" || { echo "trust.json here names another package." >&2; exit 2; }
   mkdir -p "$cache"
   if [[ ! -f $cache/$server ]]; then
     curl -fsSL --proto =https -o "$cache/$server" \
@@ -46,7 +46,7 @@ up() {
   docker cp -q "$repo/scripts" "$name:/w/lab-scripts"
   docker cp -q "$repo/lib" "$name:/w/lib"
   docker cp -q "$release" "$name:/w/release"
-  docker cp -q "$cache/$server" "$name:/w/" # launch.py and start.py check its digest
+  docker cp -q "$cache/$server" "$name:/w/" # the Lab checks its digest
   docker cp -q "$(readlink -f "$(command -v node)")" "$name:/opt/driver/node"
   docker cp -q "$claude" "$name:/opt/claude"
   docker cp -q "$codex" "$name:/opt/codex"
