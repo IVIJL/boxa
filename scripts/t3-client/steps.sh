@@ -88,7 +88,7 @@ case $1 in
     exit 1
     ;;
   test-logic) vitest src/boxa/send/policy.logic src/boxa/threadContext/threadContext.logic ;;
-  test-send) vitest src/boxa/send/{picker,scope,send}.browser src/boxa/send/testing ;;
+  test-send) vitest src/boxa/send/{commands,picker,scope,send}.browser src/boxa/send/testing ;;
   test-context) vitest src/boxa/threadContext/threadContext.browser src/boxa/threadContext/testing src/boxa/together ;;
   build)
     # Without any cache of an earlier build, then what T3's release does before it packs the client:

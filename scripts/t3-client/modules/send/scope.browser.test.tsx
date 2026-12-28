@@ -1,5 +1,8 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- Only the frame is fake. It runs the Lab's own bridge.js.
 // What the hooks decide for each scope. Whole sends are in send.browser.test.tsx.
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -13,6 +16,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { render } from "../../../test/render";
+import { guardThreadCommands } from "./commands";
 import { type BoxaSend, useBoxaProviders, useBoxaSend } from "./index";
 import type { RuntimeMode, ServerProvider } from "./t3";
 import { drainMessages, installLabTag, installPicker, labSettings } from "./testing/picker";
@@ -52,6 +56,8 @@ interface Shown {
   readonly model: string;
   readonly multipleModels: boolean;
   readonly messages?: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  /** A fork of another thread, in this mode on the server. */
+  readonly forkIn?: RuntimeMode;
 }
 
 async function open(first: Partial<Shown> = {}, tag?: unknown, hostMode = "supervised") {
@@ -80,7 +86,7 @@ async function open(first: Partial<Shown> = {}, tag?: unknown, hostMode = "super
   };
   let boxa!: BoxaSend;
   let providers!: ReadonlyArray<ServerProvider>;
-  const errors: string[] = [];
+  const errors: Array<string | null> = [];
   // T3's own handler, as far as the module relies on it.
   const native = vi.fn((mode: RuntimeMode) =>
     drafts().setRuntimeMode(DraftId.make(shown.thread), mode),
@@ -110,10 +116,15 @@ async function open(first: Partial<Shown> = {}, tag?: unknown, hostMode = "super
       (store) => store.getComposerDraft(draftTarget)?.runtimeMode ?? null,
     );
     boxa = useBoxaSend({
-      environmentId: props.environment,
+      environmentId: props.environment as EnvironmentId,
       threadKey: props.thread,
       draftTarget,
-      thread: { id: props.thread, projectId: props.threadProject },
+      thread: {
+        id: props.thread as ThreadId,
+        projectId: props.threadProject,
+        runtimeMode: props.forkIn ?? SUPERVISED,
+        lineage: { parentThreadId: props.forkIn ? "parent" : null },
+      },
       messages: props.messages,
       projectId: props.project,
       provider: props.instance === null ? null : provider,
@@ -322,6 +333,88 @@ describe("a lower choice", () => {
     lab.choose("full-access");
     await vi.waitFor(() => expect(lab.mode()).toBe("full-access"));
   });
+});
+
+it("keeps a side chat or a fork of a Boxa in its mode until the user picks one there", async () => {
+  await using lab = await open({ instance: BOXA, forkIn: SUPERVISED });
+  await vi.waitFor(() => expect(lab.offered()).toContain("full-access"));
+  expect(lab.mode()).toBe(SUPERVISED);
+  expect(draftOf(`scope-${threads}`)).toBeNull();
+  lab.choose("full-access");
+  await vi.waitFor(() => expect(lab.mode()).toBe("full-access"));
+});
+
+it("keeps a side chat or a fork on HOST in its mode until the user picks one there", async () => {
+  await using lab = await open({ forkIn: "auto" }, undefined, "auto");
+  await vi.waitFor(() => expect(lab.mode()).toBe("auto"));
+  await lab.show({ thread: "supervised-fork", forkIn: SUPERVISED });
+  expect(lab.mode()).toBe(SUPERVISED);
+  lab.choose("auto");
+  await vi.waitFor(() => expect(lab.mode()).toBe("auto"));
+});
+
+it("shows a lower mode only once the queued messages have it too", async () => {
+  let mode = "full-access";
+  let answer = Promise.withResolvers<void>();
+  const projectId = "project";
+  const thread = { projectId, modelSelection: { instanceId: BOXA, model: "opus" } };
+  const unused = { label: "unused" };
+  guardThreadCommands(
+    {
+      startTurn: unused,
+      resumeThreadQueue: unused,
+      promoteQueuedRun: unused,
+      editQueuedRun: unused,
+      respondToUserInput: unused,
+      resolveGuestMessage: unused,
+      retryWorkspacePreparation: unused,
+      setRuntimeMode: {
+        label: "mode",
+        run: (_registry: unknown, target: { readonly input: { readonly runtimeMode: string } }) =>
+          Effect.tryPromise({
+            try: () => answer.promise.then(() => void (mode = target.input.runtimeMode)),
+            catch: () => "active turn",
+          }),
+      },
+    } as never,
+    AtomRegistry.make(),
+    {
+      shell: () => ({ ...thread, runtimeMode: mode }),
+      projection: () => ({
+        thread: { ...thread, runtimeMode: mode },
+        runs: [
+          { id: "active", status: "running" },
+          { id: "queued", status: "queued" },
+        ],
+        attempts: [],
+        messages: [],
+      }),
+    } as never,
+  );
+  await using lab = await open({ instance: BOXA });
+  const first = `scope-${threads}`;
+  await vi.waitFor(() => expect(lab.mode()).toBe("full-access"));
+  lab.choose("auto");
+  await drainMessages();
+  expect(lab.mode()).toBe("full-access");
+  answer.reject(new Error("has an active turn"));
+  await vi.waitFor(() => expect(lab.errors.at(-1)).toMatch(/queued message would still start/));
+  expect(lab.mode()).toBe("full-access");
+
+  answer = Promise.withResolvers<void>();
+  lab.choose("auto");
+  answer.resolve();
+  await vi.waitFor(() => expect(lab.mode()).toBe("auto"));
+  expect(lab.errors.at(-1)).toBeNull();
+  expect(mode).toBe("auto");
+
+  // The user leaves before the server has answered.
+  answer = Promise.withResolvers<void>();
+  lab.choose(SUPERVISED);
+  await lab.show({ thread: `${first}-next` });
+  answer.resolve();
+  await vi.waitFor(() => expect(draftOf(first)?.runtimeMode).toBe(SUPERVISED));
+  expect(draftOf(`${first}-next`)).toBeNull();
 });
 
 it("drops a send held for an image when the user picks another mode", async () => {

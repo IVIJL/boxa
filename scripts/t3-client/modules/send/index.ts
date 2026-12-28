@@ -1,7 +1,8 @@
-// oxlint-disable t3code/no-untranslated-copy -- Boxa's copy is English and not in T3's catalog.
-// The public entry of the module. T3 files import only from here.
+// The public entry of the module. T3 files import only from here, and state/threads.ts from commands.
+import type { ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
+import { lowerQueue, showMode, wouldQueueRunHigher } from "./commands";
 import { readBoxaSendConfig } from "./config";
 import {
   chooseOnHost,
@@ -45,13 +46,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "./t3";
-
-const NOT_SENT = "Message not sent";
-const CHANGED =
-  "The message, agent or permissions changed while Boxa was being checked. Review and send again.";
-const MODE_CHANGED =
-  "Permissions changed before the message left. Check the mode on screen and send again.";
-const LEFT = "You left the thread while Boxa was being checked. The message is still in its draft.";
+import { ASLEEP, CHANGED, LEFT, MODE_CHANGED, NO_PROJECT, NOT_SENT, STARTING } from "./texts";
 
 const EMPTY: PickerSnapshot = { environment: null, projects: [] };
 const noSubscription = () => () => {};
@@ -101,10 +96,7 @@ export function useBoxaProviders(
       modelsRetained: provider.models.length > 0,
       // The notice changes in place. A toast's spinner, blur and transitions took so much of the CPU
       // where Chromium draws in software that the start itself got slower.
-      message:
-        snapshot.starting === project
-          ? "Starting this Project's Boxa…"
-          : "This Project's Boxa is asleep. It starts when you send a message.",
+      message: snapshot.starting === project ? STARTING : ASLEEP,
     };
   });
 }
@@ -154,10 +146,18 @@ export interface BoxaSend {
 }
 
 export function useBoxaSend(input: {
-  readonly environmentId: string;
+  readonly environmentId: EnvironmentId;
   readonly threadKey: string;
   readonly draftTarget: ComposerThreadTarget;
-  readonly thread: { readonly id: string; readonly projectId: string | null } | undefined;
+  readonly thread:
+    | {
+        readonly id: ThreadId;
+        readonly projectId: string | null;
+        /** The mode the server has for it. */
+        readonly runtimeMode: RuntimeMode;
+        readonly lineage: { readonly parentThreadId: string | null };
+      }
+    | undefined;
   /** The thread's messages on the server. */
   readonly messages: ReadonlyArray<{ readonly id: string; readonly text: string }> | undefined;
   readonly projectId: string | null;
@@ -168,7 +168,8 @@ export function useBoxaSend(input: {
   /** What T3 would use by itself. */
   readonly runtimeMode: RuntimeMode;
   readonly composerRef: ComposerHandleRef;
-  readonly reportError: (message: string) => void;
+  /** Null removes the last one. */
+  readonly reportError: (message: string | null) => void;
 }): BoxaSend {
   const { environmentId, threadKey, projectId, provider, multipleModels, composerRef } = input;
   const { draftTarget, draftMode } = input;
@@ -194,7 +195,11 @@ export function useBoxaSend(input: {
   const allowed = config && allowedModes(config, snapshot, scope, provider?.supportedRuntimeModes);
 
   // A choice made in another tab or in the compiled Lab can lower what this tab's draft says.
-  const saved = lowestOf([draftMode, storedMode, supervisedInTab ? SUPERVISED : null]);
+  const chosen = lowestOf([draftMode, storedMode, supervisedInTab ? SUPERVISED : null]);
+  // A side chat or a fork goes on in the mode it was given until the user picks one in it.
+  const { thread } = input;
+  const inherited = thread?.lineage.parentThreadId ? thread.runtimeMode : null;
+  const saved = chosen ?? (autoGranted ? null : inherited);
   let runtimeMode = input.runtimeMode;
   if (config && (multipleModels || instance === null)) runtimeMode = SUPERVISED;
   else if (config && allowed && kind !== "other") {
@@ -209,15 +214,15 @@ export function useBoxaSend(input: {
     config !== null &&
     kind !== "other" &&
     !multipleModels &&
-    saved !== null &&
-    isLower(saved, draftMode ?? "full-access");
+    chosen !== null &&
+    isLower(chosen, draftMode ?? "full-access");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- brings a lower choice from another tab or the compiled Lab into T3's draft, the one place every client reads
   useLayoutEffect(() => {
     if (adopts && (draftHasContent || !mayReplaceOtherTabsDraft())) {
-      setDraftMode(draftTarget, saved);
+      setDraftMode(draftTarget, chosen);
     }
-  }, [adopts, draftHasContent, draftTarget, saved]);
-  const supervisedOnHost = config !== null && kind === "host" && saved === SUPERVISED;
+  }, [adopts, draftHasContent, draftTarget, chosen]);
+  const supervisedOnHost = config !== null && kind === "host" && chosen === SUPERVISED;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a tab that shows a lower choice from T3's draft keeps it when it gets the compiled Lab
   useLayoutEffect(() => {
     if (supervisedOnHost) keepSupervisedInCompiledLab(key);
@@ -236,6 +241,13 @@ export function useBoxaSend(input: {
       live.current = null;
     };
   }, [threadKey, runtimeMode, multipleModels]);
+  const threadId = thread?.id;
+  const shows = config !== null && kind !== "other" && !multipleModels;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed mode for T3's commands that go around the composer
+  useLayoutEffect(
+    () => (shows && threadId ? showMode({ environmentId, threadId }, runtimeMode) : undefined),
+    [shows, environmentId, threadId, runtimeMode],
+  );
   // Counts the scopes shown, so leaving one and coming back does not revive an old check.
   const visit = useRef({ key: "", count: 0 });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- numbers the committed scope for a check that reads it after waiting for the picker
@@ -288,13 +300,35 @@ export function useBoxaSend(input: {
     modeChange: (native) => (mode) => {
       if (!config || (kind === "other" && !multipleModels)) return native(mode);
       if (multipleModels || !allowed?.includes(mode)) return;
-      forgetStoredMode(draftTarget);
-      if (kind !== "host") return native(mode);
-      chooseOnHost(scope, mode === "auto" ? "auto" : "supervised");
-      // Auto goes into the draft only in place of a lower choice, which would win otherwise.
-      if (mode !== "auto" || (draftMode !== null && isLower(draftMode, mode))) return native(mode);
-      cancelHeldSend(draftTarget);
-      requestAnimationFrame(() => composerRef.current?.focusAtEnd());
+      const apply = () => {
+        forgetStoredMode(draftTarget);
+        if (kind !== "host") return native(mode);
+        chooseOnHost(scope, mode === "auto" ? "auto" : "supervised");
+        // Auto goes into the draft only in place of a lower choice, which would win otherwise.
+        if (mode !== "auto" || (draftMode !== null && isLower(draftMode, mode))) {
+          return native(mode);
+        }
+        cancelHeldSend(draftTarget);
+        requestAnimationFrame(() => composerRef.current?.focusAtEnd());
+      };
+      const ref = threadId && { environmentId, threadId };
+      if (!ref || !wouldQueueRunHigher(ref, mode)) return apply();
+      // The screen shows the lower mode only once the queued messages have it too.
+      const started = visit.current.count;
+      const lower = async () => {
+        try {
+          await lowerQueue(ref, mode);
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
+        input.reportError(null);
+        if (visit.current.count === started) return apply();
+        // T3's own handler already belongs to the thread the user went to.
+        forgetStoredMode(draftTarget);
+        if (kind === "host") chooseOnHost(scope, mode === "auto" ? "auto" : "supervised");
+        setDraftMode(draftTarget, mode);
+      };
+      void lower();
     },
     beforeSend: ({ selection, detached }) => {
       if (!config || !picker || multipleModels) return null;
@@ -315,7 +349,7 @@ export function useBoxaSend(input: {
       }
       if (kind === "host" && isAutoGranted(scope)) return null;
       if (projectId === null || input.thread?.projectId !== projectId) {
-        return Promise.resolve(refuse("This thread does not belong to the selected Project."));
+        return Promise.resolve(refuse(NO_PROJECT));
       }
       const target = { environment: environmentId, project: projectId, instance };
       const started = visit.current.count;

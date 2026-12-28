@@ -152,6 +152,8 @@ step_upload() { candidate send.cjs upload; }
 step_outage() { candidate send.cjs outage; }
 step_down() { candidate send.cjs restart; }
 step_pending() { candidate pending.cjs Claude-on-HOST Codex-on-HOST; }
+# The queue, Resume, /compact and a side chat, which do not go through the composer's check.
+step_paths() { candidate paths.cjs; }
 # How often the page asks the picker to prepare the models, and what that never does.
 step_preheat() { candidate preheat.cjs asleep tabs replaced; }
 step_pending_boxa() { candidate pending.cjs Claude-in-Boxa Codex-in-Boxa; }
@@ -215,7 +217,7 @@ step_measure6() { measure without compiled with; }
 step_measured() { run measured.cjs; }
 
 steps=(seed modes restarts host switch hostswitch careful wake refused lowered upload outage down
-  pending pending_boxa preheat panel offers server)
+  pending pending_boxa paths preheat panel offers server)
 if [[ ${1:-} == list ]]; then
   echo "${steps[@]}"
   exit

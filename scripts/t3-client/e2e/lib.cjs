@@ -142,29 +142,46 @@ const query = (sql, ...values) => {
 };
 const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 
-/** Every turn with this text that reached a real CLI, with the permission it was really given. */
-function received(text) {
+const codexMode = ({ approvalPolicy, sandboxPolicy, approvalsReviewer }) => `${JSON.stringify(approvalPolicy).replaceAll('"', "")}/${sandboxPolicy.type}/${approvalsReviewer}`;
+/** Every turn that reached a real CLI, with the permission it was really given. `key` is its own place. */
+function turnsAtCli() {
   const found = [];
   for (const name of fs.readdirSync(FAKE + "stdin").filter((file) => file.endsWith(".in")).sort()) {
     const [cli, where] = name.split(".");
     const started = fs.readFileSync(FAKE + "stdin/" + name.replace(/in$/, "args"), "utf8");
     if (started.includes("--no-session-persistence")) continue; // titles and probes, not turns
     let mode = /--permission-mode=(\S+)/.exec(started)?.[1] ?? "default";
-    for (const line of fs.readFileSync(FAKE + "stdin/" + name, "utf8").split("\n")) {
+    const threads = {}; // one Codex serves many
+    for (const [number, line] of fs.readFileSync(FAKE + "stdin/" + name, "utf8").split("\n").entries()) {
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
       if (entry.request?.subtype === "set_permission_mode") mode = entry.request.mode;
-      // Claude gets a message that declines a waiting approval as the reason of the refusal.
-      const reason = entry.type === "control_response" && entry.response?.response?.behavior === "deny" && entry.response.response.message;
-      const content = cli === "claude" ? reason || (entry.type === "user" && entry.message?.content) : entry.method === "turn/start" && entry.params.input;
-      if (!content || !JSON.stringify(content).includes(text)) continue;
+      let content, as;
+      if (cli === "claude") {
+        // Claude gets a message that declines a waiting approval as the reason of the refusal.
+        const reason = entry.type === "control_response" && entry.response?.response?.behavior === "deny" && entry.response.response.message;
+        content = reason || (entry.type === "user" && entry.message?.content);
+        if (reason) as = "refusal";
+      } else if (/^turn\/(start|steer)$/.test(entry.method)) {
+        const { threadId, input } = entry.params;
+        if (entry.method === "turn/start") threads[threadId] = codexMode(entry.params);
+        else as = "steer"; // it carries no permission and runs in that of its turn
+        mode = threads[threadId];
+        content = input;
+      } else if (entry.method === "thread/compact/start") {
+        mode = threads[entry.params.threadId];
+        content = "/compact";
+      }
+      if (!content) continue;
       const images = Array.isArray(content) ? content.filter((part) => /image/i.test(part.type)).length : 0;
-      if (cli === "codex") mode = `${JSON.stringify(entry.params.approvalPolicy).replaceAll('"', "")}/${entry.params.sandboxPolicy.type}/${entry.params.approvalsReviewer}`;
-      found.push({ cli, where, mode, images, ...(reason ? { as: "refusal" } : {}) });
+      found.push({ key: name + ":" + number, cli, where, mode, images, ...(as ? { as } : {}), text: JSON.stringify(content) });
     }
   }
   return found;
 }
+/** Those with this text. */
+const received = (text) => turnsAtCli().filter((turn) => turn.text.includes(text)).map(({ text: _, key: _key, ...turn }) => turn);
+
 /** Starts or stops the stand-in of a Boxa. Stopping ends everything that runs in it, like a real one. */
 const sleep = (name, asleep = true) => {
   const boxes = JSON.parse(fs.readFileSync(FAKE + "boxes.json"));
@@ -430,7 +447,7 @@ async function runParts(kind, parts, names, { attached = false } = {}) {
       check(name, false, error.stack.split("\n").slice(0, 3).join(" "));
       await tab.shot("error-" + name).catch(() => {});
     }
-    for (const each of ["hold", "hold-ps", "hold-answer", "fail", "stranger"]) flag(each, false);
+    for (const each of ["hold", "hold-ps", "hold-answer", "fail", "stranger", "hold-turn"]) flag(each, false);
   }
   const problems = [...new Set(tab.logs)].filter((line) => !/favicon|Blocked autofocusing/.test(line));
   say("errors in the browser's console:", JSON.stringify(problems.slice(0, 8)));
@@ -453,4 +470,4 @@ async function finish(code) {
   process.exit(code ?? (failures ? 1 : 0));
 }
 
-module.exports = { finish, stopPicker, startPicker, atPicker, statusRequests, preheats, arrival, createThread, MODE, T3, environment, LAUNCHER, received, sleep, isRunning, flag, boundary, since, picture, open, client, mode, waitMode, offered, choose, write, attach, draft, PERMISSIONS, button, NOTICE, cliOf, unique, knownMode, outcome, expectOutcome, turn, pressEnter, clear, runParts, randomUUID, withRpc, runs, thread, messages, poll, settledRuns, HOME, LAB, FAKE, OUT, wait, say, check, page, query, lines, EDITOR, execFileSync, fs };
+module.exports = { finish, turnsAtCli, AT_CLI, ITEMS, NAME, stopPicker, startPicker, atPicker, statusRequests, preheats, arrival, createThread, MODE, T3, environment, LAUNCHER, received, sleep, isRunning, flag, boundary, since, picture, open, client, mode, waitMode, permissions, dismiss, offered, choose, write, attach, draft, PERMISSIONS, button, NOTICE, cliOf, unique, knownMode, outcome, expectOutcome, turn, pressEnter, clear, runParts, randomUUID, withRpc, runs, thread, messages, poll, settledRuns, HOME, LAB, FAKE, OUT, wait, say, check, page, query, lines, EDITOR, execFileSync, fs };

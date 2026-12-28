@@ -1,5 +1,6 @@
 import { createPickerFrame } from "./frame";
 import { registeredProject, type PickerSnapshot } from "./policy";
+import { NO_ANSWER, NOT_REGISTERED, OFFLINE } from "./texts";
 
 export interface WakeTarget {
   readonly environment: string;
@@ -26,7 +27,6 @@ const POLL_MS = 10_000;
 const PREHEAT_MS = 40_000;
 const PREHEAT_AGAIN_MS = 5_000;
 const IN_USE_MS = 60_000;
-const OFFLINE = "Boxa's picker is not available. Open the Lab from its shortcut and send again.";
 
 type Reply = Readonly<Record<string, unknown>>;
 
@@ -159,7 +159,7 @@ export function createPicker(origin: string | null): Picker {
           frame.remove();
           bridge = null;
         }
-        reject(new Error("Boxa did not answer in time. Check it in Projects, then send again."));
+        reject(new Error(NO_ANSWER));
       }, timeoutMs);
       port1.onmessage = ({ data }: MessageEvent<Reply | null>) => {
         clearTimeout(timeout);
@@ -259,7 +259,7 @@ export function createPicker(origin: string | null): Picker {
         const next = readSnapshot(await request({ action: "sleep" }, STATUS_MS));
         if (!registeredProject(next, environment, project)) {
           publish(next);
-          throw new Error("This Project is no longer registered in Boxa. Check it in Projects.");
+          throw new Error(NOT_REGISTERED);
         }
       }),
   };

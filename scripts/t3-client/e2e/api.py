@@ -1,5 +1,6 @@
 """Offline stand-in for both model APIs. Asks for one harmless command if the message says RUNTOOL, then
-answers, with a shell block if it says CODEBLOCK. fake/usage sets the input tokens it reports to Claude."""
+answers, with a shell block if it says CODEBLOCK. A turn whose message says HOLDTURN gets its answer only when
+fake/hold-turn is gone. fake/usage sets the input tokens it reports to Claude."""
 import json
 import time
 import uuid
@@ -11,6 +12,8 @@ def log(**k):
     with open(LOG,"a") as f: f.write(json.dumps({"t":time.time(),**k})+"\n")
 def usage():
     f=Path("/home/tester/fake/usage"); return int(f.read_text()) if f.exists() else 10
+def hold(text):
+    while "HOLDTURN" in text and Path("/home/tester/fake/hold-turn").exists(): time.sleep(.1)
 def fill(s):
     t=s.get("type"); t=t[0] if isinstance(t,list) else t
     if "enum" in s: return s["enum"][0]
@@ -51,6 +54,7 @@ class H(BaseHTTPRequestHandler):
         if "RUNTOOL" in text and "Bash" in tools and not done:
             call={"command":"echo boxa-proof-$BOX","description":"Print a marker"}
         log(api="claude",box=box,model=b.get("model"),tools=tools,call=bool(call),result=json.dumps(done)[:300],images=images,text=text[-160:],effort=b.get("output_config"),hist=json.dumps(b).count("RUNTOOL phase one"),demo=[n for n in ("relayed","eagerone") if n in json.dumps(b)])
+        hold(text)
         ev=[]
         def e(t,**k): ev.append(f"event: {t}\ndata: {json.dumps({'type':t,**k})}\n\n")
         e("message_start",message={"id":"msg_"+uuid.uuid4().hex,"type":"message","role":"assistant","model":b.get("model"),"content":[],"stop_reason":None,"stop_sequence":None,"usage":{"input_tokens":usage(),"output_tokens":1}})
@@ -84,6 +88,7 @@ class H(BaseHTTPRequestHandler):
             elif "shell" in tools: call=("shell",{"command":["sh","-c","echo boxa-proof-$BOX"]})
             elif "exec" in tools or "functions.exec" in tools: call=("exec",None)
         log(api="codex",box=box,model=b.get("model"),tools=tools,call=bool(call),result=json.dumps(done)[:300],images=images,text=text[-160:],effort=b.get("reasoning"),t3="t3-code" in json.dumps(b),hist=json.dumps(b).count("RUNTOOL phase one"),demo=[n for n in ("relayed","eagerone") if n in json.dumps(b)])
+        hold(text)
         rid="resp_"+uuid.uuid4().hex
         if call and call[1] is None:
             item={"type":"custom_tool_call","id":"ctc_1","call_id":"call_"+uuid.uuid4().hex[:12],"name":"exec",**({"namespace":"functions"} if "functions.exec" in tools else {}),"input":"const r = await tools.exec_command({cmd:'echo boxa-proof-$BOX'}); text(r.output ?? JSON.stringify(r));"}
