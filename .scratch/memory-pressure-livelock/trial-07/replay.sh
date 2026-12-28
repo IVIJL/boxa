@@ -334,6 +334,69 @@ finish 1 local 1 0 gap
 check 'a sampler slower than the gap limit never warns' '0 unknown' \
     "$warns $TRIAL_STATE"
 
+# --- refuted property: "a short spike stays quiet" ---
+# The same 2 s spike (80 % full, raw 99 %, 1.6 s of stall and 100 max hits in
+# total) at 100 offsets into a tick. Not part of the table above and not in its
+# "false" count. The check records what this prototype does, not what it should
+# do. It is no estimate of how often false alarms would happen in real use.
+offset_warns=0
+offset_runs=
+offset_kinds=
+run_from=0
+run_state=
+offset_run_end() { # <last offset in 1/100 s>
+    printf '| %s-%s ms | %s | %s |\n' $(( run_from * 10 )) $(( $1 * 10 )) \
+        $(( $1 - run_from + 1 )) "$run_state"
+    offset_runs="$offset_runs${offset_runs:+ }$(( run_from * 10 ))-$(( $1 * 10 )):$run_state"
+}
+echo
+echo '| 2 s spike starts this far into a tick | offsets | result |'
+for (( p = 0; p < 100; p++ )); do
+    begin "offset-$p" $(( 1000 + p )) never
+    seg 10 99 0 0 0
+    seg 1 99 $(( 8 * (100 - p) )) $(( 8 * (100 - p) )) $(( 50 - p / 2 ))
+    seg 1 99 800 800 50
+    seg 1 99 $(( 8 * p )) $(( 8 * p )) $(( p / 2 ))
+    offset_warns=$(( offset_warns + warns ))
+    [ -z "$kinds" ] || [[ " $offset_kinds " = *" $kinds "* ]] \
+        || offset_kinds="$offset_kinds${offset_kinds:+ }$kinds"
+    if [ "$warns" -eq 0 ]; then state=quiet; else state=warns; fi
+    if [ "$state" != "$run_state" ]; then
+        [ -z "$run_state" ] || offset_run_end $(( p - 1 ))
+        run_from=$p
+        run_state=$state
+    fi
+done
+offset_run_end 99
+printf 'offsets: %s warnings (%s) in 100 offsets, "short spikes stay quiet" is refuted\n' \
+    "$offset_warns" "${offset_kinds:--}"
+check 'measured spike offsets' \
+    '51 local 0-240:quiet 250-750:warns 760-990:quiet' \
+    "$offset_warns $offset_kinds $offset_runs"
+
+# --- counterexample: the escalation does not prove 10 s of continuous stall ---
+# TRIAL_RUN_US is the age of the incident. It also counts the four healthy
+# seconds. The checks record the measured behaviour.
+echo
+echo '| 3 + 4 + 3, second | window | TRIAL_RUN_US | level | event so far |'
+trace_row() { # <expected window, TRIAL_RUN_US, level, warnings, escalations>
+    ms $(( now - t0 ))
+    printf '| %s | %s | %s | %s | %s |\n' "$MS" "$TRIAL_HITS" "$TRIAL_RUN_US" \
+        "$TRIAL_LEVEL" "warn ${kinds:--} at $detect us, escalated at $escalated us"
+    check "3 + 4 + 3 at $MS" "$1" \
+        "$TRIAL_HITS $TRIAL_RUN_US $TRIAL_LEVEL $warns $escalations"
+}
+begin '3 + 4 + 3' 1000 never
+seg 10 99 0 0 0
+seg 3 99 800 800 50
+trace_row '..LLL 3000000 1 1 0'
+seg 4 99 0 0 0
+trace_row 'L.... 7000000 1 1 0'
+seg 3 99 800 800 50
+trace_row '..LLL 10000000 2 1 1'
+check '3 + 4 + 3 times' '13000000 local 20000000' "$detect $kinds $escalated"
+echo
+
 # --- malformed input under `set -euo pipefail`: no warning, no exit ---
 # shellcheck disable=SC2016 # Literal text: it must never be expanded.
 bad_values=('' x -5 08 1e9 99999999999999999999999999 ' ' '$(id)' 'a[$(id)]' 0x10)
@@ -418,7 +481,7 @@ ms "$clean_worst"
 printf 'worst local delay with clean samples: %s s' "$MS"
 ms "$worst_local"
 printf ', with an outage or a slow sampler: %s s\n' "$MS"
-printf 'malformed ticks: %s with %s warnings; false: %s, missed: %s\n' \
+printf 'malformed ticks: %s with %s warnings; original scenarios only: false: %s, missed: %s\n' \
     "$bad_ticks" "$bad_warns" "$sum_false" "$sum_missed"
 printf 'REPLAY pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

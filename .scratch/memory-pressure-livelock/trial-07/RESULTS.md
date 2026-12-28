@@ -2,6 +2,9 @@
 
 2026-12-28 · WSL 2, Docker Desktop, kernel 6.18 · [Issue 07](../issues/07-trial-live-pressure-warning.md) · [Design](../monitoring.md) · [P0](../P0.md) · [H6](../host-checks.md)
 
+Updated the same day after a review by Codex: launcher ownership, two more replay
+parts and corrected wording. Both verdicts stay.
+
 Isolated experiment. Nothing here is shipped, no real Project was sampled, no
 memory shortage was caused. Replay and fixtures cannot show how the sampler
 behaves under a real stall.
@@ -10,7 +13,7 @@ behaves under a real stall.
 
 | Question | Verdict | What decides it |
 | --- | --- | --- |
-| Detection | **No-go for activation in PID 1.** The signal logic works. The only sensible next step is a measurement on a disposable host target (H6). | With clean samples a sustained local stall is reported in 2.25–5 s, 0 false warnings, also when the tool never returns and no Job exists. But the sampler lives in the stalled cgroup. At one sample per 2 s the warning takes 6 s, above 3 s it never comes. The December incident had full pressure above 90 %, and the sampling rate in such a state is unknown. A file read that does not return also holds the loop. |
+| Detection | **No-go for activation in PID 1.** Sustained stalls are detected, but a short spike can warn too. The only sensible next step is a measurement on a disposable host target (H6). | With clean samples a sustained local stall is reported in 2.25–5 s, also when the tool never returns and no Job exists. "Short spikes stay quiet" is **refuted**: the same 2 s spike warns at 51 of 100 offsets between two samples. The second level does not prove 10 s of continuous stall. And the sampler lives in the stalled cgroup. At one sample per 2 s the warning takes 6 s, above 3 s it never comes. The December incident had full pressure above 90 %, and the sampling rate in such a state is unknown. A file read that does not return also holds the loop. |
 | Delivery | **No-go.** | Standard output held the loop copy and TERM until the reader read again, and a closed one ended the copy. A fixed one-record file never held anything, but nobody outside the Container reads it. That needs a host transport, which does not exist and was not built. |
 | Sampling only while a Job runs | Cheap, but no answer to the question. | About 0.007 % of a core without a Job. It does not see an ordinary command, a terminal or a T3 tool, and those are the cases in question. |
 
@@ -21,14 +24,20 @@ A standing poll, a host transport and any activation each need a separate owner
 decision and a review of [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md).
 Nothing here cancels work.
 
+Criterion 1 of the issue is **not met** in the part "short spikes stay quiet".
+See [Refuted: short spikes stay quiet](#refuted-short-spikes-stay-quiet) and
+[The second level does not prove ten continuous seconds](#the-second-level-does-not-prove-ten-continuous-seconds).
+
 ## Repeat
 
 In the Boxa Container of this repo. Each command starts one disposable offline
-container `memp0-07-*` without Docker inside and removes it.
+container `memp0-07-*` with `--rm` and without Docker inside. Do not use the
+`run.sh` of `3996c8e`: after a name collision it would remove a container by
+name that it had not created (reproduced with a fake `docker` only).
 
 ```bash
 cd .scratch/memory-pressure-livelock/trial-07
-./run.sh replay            # 8 s, virtual clock
+./run.sh replay            # 9 s, virtual clock
 ./run.sh live              # 34 s, signals, failures, delivery
 ./run.sh cost              # 61 s, cost at 1 Hz
 ./run.sh pid1 idle TERM    # 4 s each, the loop copy is PID 1
@@ -36,10 +45,40 @@ cd .scratch/memory-pressure-livelock/trial-07
 ./run.sh pid1 sample INT
 ```
 
+The launcher removes a leftover only after a failed run and only with proof: the
+full ID from a private cidfile outside the checkout, and the random label of this
+run read back for that ID. It removes by full ID, never by name. Without proof it
+reports `UNVERIFIED` and does nothing. The exit status is always that of the run.
+
+`rt.py pid1` signals PID 1 only when PID 1 has the exact command line of the loop
+copy, carries the token of this run and is the parent of `rt.py`. Otherwise it
+ends with exit 3 before any signal. Never start it by hand.
+
+The test of both uses a fake `docker` that records its calls, a fake proc
+directory and a recorder of signal requests. It takes 22 s. Do not start it through
+`run.sh`, which is what it tests. From the root of the repo:
+
+```bash
+tar -c --exclude=__pycache__ -C .scratch/memory-pressure-livelock trial-07 |
+  timeout -k 10 190 docker run -i --rm --pull never \
+    --name "memp0-07r-$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')" \
+    --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges -u 65534:65534 \
+    --tmpfs /tmp:exec,mode=1777 -e HOME=/tmp/home -e TMPDIR=/tmp \
+    -e PYTHONDONTWRITEBYTECODE=1 -w /tmp golang:1.22 \
+    taskset -c 0-1 timeout -k 5 180 bash -c '
+      if command -v docker >/dev/null || [ -S /var/run/docker.sock ]; then
+        echo ABORT; exit 9
+      fi
+      mkdir -p /tmp/home /tmp/w && cd /tmp/w && tar -x &&
+        python3 -B trial-07/launcher_test.py'
+```
+
 `classify.sh` is the classifier. It uses the functions of the shipped hook
 unchanged for reading, for the interval check and for local / wider / mixed /
 unknown, and adds the five-sample window. `loop.sh` is the copied loop,
-`replay.sh` the replay, `rt.py` the measurements, `sink.py` the stub receiver.
+`replay.sh` the replay, `rt.py` the measurements, `sink.py` the stub receiver,
+`launcher_test.py` the test of `run.sh` and of the refusals of `rt.py pid1`.
 
 ## Cost (measured, 55 s window, 2 CPUs, all variants at once)
 
@@ -130,7 +169,9 @@ A missed alarm is a real stall in the trace without its own warning.
 | local 90 %, sampler runs every 3000 ms | 20.00 | 29.00 | 9.00 | 32.00 | 32.00 | never | local | 0 | 0 | 0 | 0 |
 | local 90 %, sampler runs every 3500 ms | 20.00 | - | - | - | - | 62.00:local | - | 0 | 12 | 0 | 1 |
 
-False warnings: 0. Missed: 4, all visible above:
+False warnings: 0 **in these original scenarios only**. Their spikes start exactly on
+a sample, and the next section shows that the start decides the result.
+Missed: 4, all visible above:
 
 1. **P0 rearm rule.** "No new max hits" keeps the incident open as long as a
    warm cache raises `max`, so the second incident stays silent. The rule of the
@@ -141,9 +182,51 @@ False warnings: 0. Missed: 4, all visible above:
 3. and 4. **Lost reader, missing max counter.** Unknown by design, no warning.
 
 Also: after an outage the count starts again. If the kernel published PSI
-totals only every 2 s, detection would take 6 s. The probe for that saw no
-change of the counter it read, so it is **inconclusive**. All 240 malformed
+totals only every 2 s, detection would take 6 s. The side probe in `rt.py cost` read
+`cpu.pressure`, not `memory.pressure`, and saw no change. It is **inconclusive** and says
+nothing about how often `memory.pressure` changes. It was not repeated. All 240 malformed
 ticks gave unknown, no warning, and the loop did not end.
+
+### Refuted: short spikes stay quiet
+
+One 2 s spike at 80 % full stall and raw 99 %, always 1.6 s of stall and 100
+`max` hits in total. Only its start between two samples changes, from 0 to 990 ms in
+steps of 10 ms. Not part of the table above.
+
+| Start after a sample | Offsets | Result |
+| --- | ---: | --- |
+| 0–240 ms | 25 | quiet |
+| 250–750 ms | 51 | **`warn local`** |
+| 760–990 ms | 24 | quiet |
+
+From 250 to 750 ms the spike touches three intervals, each with at least 20 %
+stall, and three hits of five are a warning. So the property does not hold in
+general. This is a refuted property of the prototype, **not** an estimate of how
+often false alarms would happen in real use. Thresholds and classifier were not
+changed because of it.
+
+### The second level does not prove ten continuous seconds
+
+Trace: 10 s quiet, 3 s stall, 4 s healthy, 3 s stall.
+
+| Second | Window | `TRIAL_RUN_US` | What happened |
+| ---: | --- | ---: | --- |
+| 13 | `..LLL` | 3,000,000 | `warn local` |
+| 17 | `L....` | 7,000,000 | four healthy intervals were added |
+| 20 | `..LLL` | 10,000,000 | **escalated** after 3 s + 3 s with 4 healthy seconds between |
+
+Three things that must be kept apart:
+
+- **Open incident.** `TRIAL_RUN_US` is its age, counted from the first hit while at
+  least one hit is left in the window. It is not stall time. After five quiet
+  intervals the count starts again, although the incident itself is still open.
+- **Continuous trouble.** The fixture does not measure it. Where the table above says
+  "escalated", it means only the age of the incident.
+- **Healthy interval before a new warning (rearm).** A separate count. The rule of the
+  shipped hook of issue 03 stays unchanged.
+
+Do not take this timer over into issues 08 or 09. No ending of work may ever be
+derived from it.
 
 ## Failures (measured, sleeper 2 s, 9 s each)
 
@@ -210,7 +293,24 @@ A real Docker log driver. Real sleep/wake. Battery, several
 Projects at once, native Linux, macOS. The real image and entrypoint, the user
 `node`, a desktop notification. Traces are made up, not recorded from an incident.
 
+How often real spikes fall into the range that warns. Spikes of another length or
+strength at other offsets.
+
+The rescue cleanup of `run.sh` ran only against the fake `docker`, never against a real
+leftover. An interrupted `run.sh` (Ctrl+C) does no rescue. The checked `rt.py pid1`
+ran only with a fake proc directory. The three PID 1 runs below are older than the
+check and were not repeated.
+
+## Independent check by Codex
+
+Codex repeated the replay of `3996c8e` (85 of 85, all 37 rows equal) and the delivery
+part (25 of 25, warning in the file at 2.71 s, taken over at 2.91 s) and confirmed both
+no-go verdicts. It found the launcher error, the refuted spike property and the
+escalation counterexample. It did not repeat cost, the full live part, the signals to PID 1 or H6.
+
 ## Runs
+
+Runs of `3996c8e`. Live, cost and pid1 were not repeated after the review.
 
 | Run | Result | Wall |
 | --- | --- | ---: |
@@ -223,4 +323,15 @@ Projects at once, native Linux, macOS. The real image and entrypoint, the user
 | replay, with the time of a tick added | 85 passed, 0 failed, same table | 7.8 s |
 | **Total** | | **154.1 s** |
 
-After the last runs only two output labels were reworded.
+After these runs only two output labels were reworded.
+
+Runs after the review:
+
+| Run | Result | Wall |
+| --- | --- | ---: |
+| launcher test and `pid1` refusals, direct command | 78 passed, 0 failed | 21.8 s |
+| replay through the fixed `run.sh` | 90 passed, 0 failed, the 37 rows are byte-identical | 9.4 s |
+| **Total** | | **31.2 s** |
+
+The replay has five new checks: one for the offsets, four for the escalation trace. It
+now counts 62 variables instead of 61, because the run token is one more.

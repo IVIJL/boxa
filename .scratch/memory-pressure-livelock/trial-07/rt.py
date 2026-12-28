@@ -1,8 +1,9 @@
 """Real-time measurements of the loop copy (issue 07). Run only through run.sh.
 
 usage: rt.py cost | live | pid1 <TERM|INT>
-All signals go to processes started here (or, for pid1, to PID 1 of the own
-disposable container).
+All signals go to processes started here. The one exception is pid1: it signals
+PID 1 of its own disposable container, and only after signal_own_loop() has
+verified that PID 1 is the loop copy of this very run.
 """
 
 import ctypes
@@ -210,6 +211,8 @@ def cost():
     t0 = time.monotonic()
     counts = {name: set() for name in loops}
     sleepers = {name: set() for name in loops}
+    # This probe reads cpu.pressure, not memory.pressure. It was inconclusive and
+    # says nothing about how often the kernel publishes the memory totals.
     psi_file = "/sys/fs/cgroup/cpu.pressure"
     psi, stamps = [], []
     while time.monotonic() - t0 < window:
@@ -695,27 +698,68 @@ def untrusted():
 # --------------------------------------------------------------------- pid1
 
 
-def pid1(name):
-    """Child of PID 1, which is the loop copy itself in this container."""
-    time.sleep(2.2)
-    for _ in range(5):
-        subprocess.run(["bash", "-c", "(sleep 0.3 &)"], check=True)
-    held = len([k for k in children(1) if k[1] == "sleep"])
-    time.sleep(1.0)
-    kids = [k for k in children(1) if k[2] != os.getpid()]
-    print(f"PID 1 is {slurp('/proc/1/cmdline').split(chr(0))[:3]}, held {held} sleep children, "
-          f"now {kids}, zombies {sum(k[0] == 'Z' for k in kids)}")
-    print(f"signal {name} at {time.time():.6f}", flush=True)
-    os.kill(1, getattr(signal, "SIG" + name))
-    time.sleep(5)
-    print("FAIL PID 1 is still there after 5 s", flush=True)
-    os.kill(1, signal.SIGKILL)
+def refusal(proc, token, parent):
+    """Why PID 1 is not proven to be the loop copy of this run, or None."""
+    if not re.fullmatch(r"[0-9a-f]{32}", token or ""):
+        return "no run token in the environment, not started by run.sh"
+    if parent != 1:
+        return f"the parent of this process is {parent}, not PID 1"
+    try:
+        with open(os.path.join(proc, "1", "cmdline"), "rb") as fh:
+            argv = fh.read().split(b"\0")
+        with open(os.path.join(proc, "1", "environ"), "rb") as fh:
+            env = fh.read().split(b"\0")
+    except OSError as err:
+        return f"PID 1 cannot be read: {err.strerror}"
+    if argv not in ([b"bash", b"trial-07/loop.sh", variant, b""] for variant in (b"idle", b"sample")):
+        return f"PID 1 is not the loop copy of the trial: {argv[:4]}"
+    tokens = [entry for entry in env if entry.startswith(b"TRIAL_RUN_TOKEN=")]
+    if tokens != [b"TRIAL_RUN_TOKEN=" + token.encode()]:
+        return "PID 1 does not carry the token of this run"
+    return None
+
+
+def signal_own_loop(name, proc, token, parent, send):
+    """Verifies PID 1, then sends one signal. Returns the reason of a refusal."""
+    reason = refusal(proc, token, parent)
+    if reason is None:
+        print(f"signal {name} at {time.time():.6f}", flush=True)
+        send(1, getattr(signal, "SIG" + name))
+    return reason
+
+
+def pid1(name, proc, token, parent, send, settle=2.2, grace=5.0):
+    """Child of PID 1, which is the loop copy itself in this container.
+
+    The tests pass a fake proc directory and a recorder as arguments. main()
+    always passes the real ones, so nothing outside can switch the check off.
+    """
+    time.sleep(settle)
+    reason = refusal(proc, token, parent)
+    if reason is None:
+        for _ in range(5):
+            subprocess.run(["bash", "-c", "(sleep 0.3 &)"], check=True)
+        held = len([k for k in children(1) if k[1] == "sleep"])
+        time.sleep(1.0)
+        kids = [k for k in children(1) if k[2] != os.getpid()]
+        print(f"PID 1 is the loop copy of this run, held {held} sleep children, "
+              f"now {kids}, zombies {sum(k[0] == 'Z' for k in kids)}")
+        reason = signal_own_loop(name, proc, token, parent, send)
+    if reason is not None:
+        print(f"REFUSED, no signal sent: {reason}", file=sys.stderr, flush=True)
+        return 3
+    time.sleep(grace)
+    # No SIGKILL here: from inside the container the kernel ignores it for PID 1.
+    print(f"FAIL PID 1 is still there after {grace:.0f} s", flush=True)
+    return 1
 
 
 def main():
     if sys.argv[1] == "pid1":
-        pid1(sys.argv[2])
-        return 0
+        if sys.argv[2:] not in (["TERM"], ["INT"]):
+            print("usage: rt.py pid1 <TERM|INT>", file=sys.stderr)
+            return 2
+        return pid1(sys.argv[2], "/proc", os.environ.get("TRIAL_RUN_TOKEN"), os.getppid(), os.kill)
     if sys.argv[1] == "cost":
         cost()
     else:
@@ -725,4 +769,5 @@ def main():
     return 1 if results["fail"] else 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

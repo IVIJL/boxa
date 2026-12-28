@@ -17,7 +17,7 @@ BOXA_MEMHOOK_NO_MAIN=1
 TRIAL_RAW_PCT=90            # raw usage of a finite cap for a local warning
 TRIAL_WINDOW=5              # valid samples kept
 TRIAL_NEED=3                # hits in the window for a warning
-TRIAL_ESCALATE_US=10000000  # sustained incident for the second level
+TRIAL_ESCALATE_US=10000000  # TRIAL_RUN_US for the second level, see trial_tick
 TRIAL_GAP_US=3000000        # a longer interval is a clock gap: unknown
 TRIAL_MIN_STEP_US=500000    # a shorter interval is not a sample
 # 1 = P0 rule: rearm needs healthy time without a new max hit.
@@ -170,6 +170,15 @@ trial_tick() {
     [ "${#TRIAL_HITS}" -le "$TRIAL_WINDOW" ] || TRIAL_HITS=${TRIAL_HITS#?}
     any=${TRIAL_HITS//./}
     limit_hits=${any//[!LM]/}
+    # Three different things:
+    # - TRIAL_RUN_US is the age of the incident, not stall time. It counts from
+    #   the first hit while at least one hit is left in the window, so up to
+    #   four fully healthy intervals in a row are added too. "3 + 4 + 3" in
+    #   replay.sh escalates after 3 s + 3 s of stall.
+    # - Continuous trouble is not measured anywhere in this fixture.
+    # - TRIAL_HEALTHY_US below is the healthy interval needed before a new
+    #   warning (rearm). It does not depend on TRIAL_RUN_US.
+    # Do not reuse this timer, and never derive an end of work from it.
     if [ -n "$any" ]; then
         TRIAL_RUN_US=$(( TRIAL_RUN_US + MEMHOOK_STALL_ELAPSED ))
     else
