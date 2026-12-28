@@ -34,6 +34,30 @@ reuse a working Project, its volumes, a development stack or the active Lab.
 | H6. Observer | Only in the isolated prototype. Compare idle cost, one and several Projects, TERM/INT latency, output backpressure, stale and missed samples, absent Lab, and detection vs notification time. Measure wakeups over time before proposing an always-running poll. |
 | H7. Managed work | Two harmless contenders. Simulate launcher loss and an uncertain control reply. A dedicated enrolled task may expire under its explicit test deadline. The other service and an unrelated Job survive. Verify reservation recovery and no user-wide signals. |
 
+### H4a. Limits of the normal stop (issue 05)
+
+A separate disposable check, not run. `tests/stop-bounds.sh` proves the decisions
+of `boxa stop` with a fake `docker`. These branches need a real engine. Use the
+throwaway Project of H4, one branch at a time, and simulate every delay with a
+sleeping process, never with memory pressure:
+
+- An inner cleanup that outlives its limit. Confirm that the helper keeps
+  running in the Container after its client has ended, that the outer Container
+  and the volume stay, and that a second `boxa stop` finishes.
+- Compose services with a configured `stop_grace_period`, two services in one
+  project and one unmanaged Inner container. Compare the real time of the
+  cleanup with the derived limit. Confirm that Docker reports the grace of a
+  Compose service as `Config.StopTimeout` and an unset one as empty.
+- A really paused Container: Docker's answer to `exec` and to `stop`, the line
+  that names it, the removal.
+- An outer stop that ends after its client. Confirm that the next check by full
+  ID shows the end and the removal goes on.
+- Ctrl+C in a real terminal during the inner cleanup and during
+  `stop --all`. No Docker client may be left, and the terminal stays usable.
+- An Agent-browser session whose closeout needs `sudo`, with and without cached
+  credentials.
+- SIGKILL of the CLI as T3 Lab's timeout does it, against this Project only.
+
 ## Exit and report
 
 Remove only the agreed test artifacts after verification. Never infer ownership

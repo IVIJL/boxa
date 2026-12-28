@@ -125,6 +125,72 @@ uses that configured deadline rather than shortening it; direct Docker or
 `SIGTERM` shutdown remains bounded by the same outer deadline even if an inner
 stop fails or stalls.
 
+### Time limits
+
+Every step of `boxa stop` has its own limit, so a frozen Container or a silent
+Docker cannot block it forever. There is no total limit. Each limit has another
+0.5 s to end the Docker client. The constants are in `lib/deadline.sh`.
+
+| Step | Limit |
+| --- | --- |
+| Work before the command: Memory limit check, shared config check | 10 s together, from the start of the command |
+| `docker ps`, `docker inspect` | 3 s |
+| Short check in the Container | 2 s |
+| Allow-for teardown | 15 s |
+| Agent-browser closeout | 20 s |
+| Check of the inner Docker, also reads the configured stop grace | 10 s |
+| Inner cleanup | 120 s, or the configured grace plus 60 s if that is longer |
+| Outer `docker stop` | the Container's own stop timeout (45 s) plus 15 s |
+| Archiving of OOM events before the removal | 10 s |
+| `docker rm`, `docker volume rm` | 10 s each |
+| Stop of idle Traefik and DNS | 25 s each |
+| Closeout notification of `--all --reason` | 10 s |
+
+The configured grace is the largest sum of stop grace periods in one group. A
+group is one Compose project, or all unmanaged Inner containers together. A
+container without a configured grace counts as 10 s.
+
+No step is cut short for a caller that waits less. T3 Lab waits 480 s for
+`boxa stop`. When the stop of one Container can take longer than that, a note
+with both numbers is printed before the inner cleanup starts.
+
+### Outcomes
+
+| Situation | What happens | Exit |
+| --- | --- | --- |
+| Ended and removed | `Stopped:` | 0 |
+| The inner cleanup failed, or the Container is paused | outer stop and removal go on, with an error | 1 |
+| The Container or the inner cleanup gives no answer in time | `UNKNOWN`: no outer stop, no removal, no data deleted. The cleanup may still run inside | 1 |
+| The outer stop gives no answer in time | if the same Container has ended, the removal goes on. Otherwise `UNKNOWN`, nothing is removed | 0 or 1 |
+| The OOM archiving or the removal gives no answer in time | `UNKNOWN`, no data deleted | 1 |
+| The deletion of a volume gives no answer in time | `UNKNOWN`, the volume is named, the other data is deleted | 1 |
+| Somebody else removed the Container meanwhile | a note. With `--clean` its data stays and the exit status is 1 | 0 |
+| The Container was replaced or started again meanwhile | it is left alone, with an error | 1 |
+| Docker gives no answer to the first question | "Docker did not answer in time", nothing is stopped | 1 |
+| Docker gives no answer about idle Traefik or DNS | they are left as they are and named | 1 |
+
+`UNKNOWN` does not mean that Docker cancelled anything. Check the Container with
+the command that `boxa stop` prints, for example
+`docker inspect -f '{{.State.Status}}' <full ID>`, and run `boxa stop <project>`
+again. An Allow-for or Agent-browser closeout without an answer is named and does
+not change the outcome. With `--all` every Container has its own worker, so a
+silent one costs its own limits and the others are still stopped and reported.
+
+### Signals
+
+Ctrl+C, and also TERM, INT or HUP to the main `boxa` process alone, ends the
+running Docker clients at once and starts nothing after them. SIGKILL of the main
+process, which is what the timeout of T3 Lab does, leaves a running client to its
+own limit. Nothing is started after it either. In all these cases work that
+Docker already got may still finish: the inner cleanup can go on in the
+Container.
+
+The closeout helpers have no terminal input. If a Container to stop has an
+Agent-browser session and `sudo` needs a password for its closeout, `boxa stop`
+asks for it on the terminal before it stops anything, without a time limit; macOS
+needs no `sudo` here. Without a terminal or without the password the stop goes on
+and only that closeout fails.
+
 ## Windows shutdown hook
 
 When Windows shuts down or restarts, WSL2 is terminated abruptly without sending

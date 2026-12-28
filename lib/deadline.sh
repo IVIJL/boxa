@@ -11,6 +11,15 @@
 #
 # Without _boxa::deadline_start nothing here changes a command.
 #
+# `boxa ls` has one total. `boxa stop` has none, because a service may have a
+# long configured stop grace: only the work before the command has a share, and
+# after it every step has its own limit. The deadline still runs, so that a call
+# without an answer is told apart from a failed one and the time since CLI entry
+# is known. Two more things here serve `boxa stop` only:
+#   _boxa::bounded_stream   passes the output on while the command runs
+#   _boxa::run_guarded      ends the running clients also when a signal reaches
+#                           the main boxa process alone
+#
 # A call runs only when its whole limit plus the cleanup grace still fits
 # before the deadline. A timed-out call therefore always had its full limit,
 # and the sum of all calls and their cleanup never passes the deadline,
@@ -29,7 +38,9 @@
 # `kill`, so behavior is the same with and without GNU `timeout` (macOS has
 # none). `timeout` is not used, and no call is unbounded on a host without it.
 # What stays outside: SIGKILL of boxa itself leaves a waiting client behind.
-# A signal sent to the main boxa process alone, not to its group as a terminal
+# For `boxa stop` that client still ends at its own limit, and nothing is
+# started after it, see _BOXA_BOUNDED_MAIN_PID. Without _boxa::run_guarded a
+# signal sent to the main boxa process alone, not to its group as a terminal
 # does, leaves the running client to its own limit and grace. A process in
 # uninterruptible sleep outlives its SIGKILL. Boxa does not wait for it past
 # the grace.
@@ -40,6 +51,7 @@
 BOXA_DOCKER_QUERY_LIMIT_MS=3000     # ps, inspect, info and the like
 BOXA_DOCKER_PROBE_LIMIT_MS=2000     # exec into one Container
 BOXA_DOCKER_UPDATE_LIMIT_MS=2000    # update of one Container's limits
+BOXA_DOCKER_REMOVE_LIMIT_MS=10000   # rm of one Container or one volume
 BOXA_BOUNDED_GRACE_MS=500           # end of the children after a timeout
 
 # `boxa ls`: the whole command, and the part of it that the work before the
@@ -49,6 +61,30 @@ BOXA_BOUNDED_GRACE_MS=500           # end of the children after a timeout
 BOXA_LIST_TOTAL_MS=15000
 # shellcheck disable=SC2034 # Read by docker-run.sh.
 BOXA_LIST_SWEEP_SHARE_MS=7000
+
+# `boxa stop`. The grace above comes on top of every limit. No step is cut
+# short to fit a caller.
+# shellcheck disable=SC2034 # Read by docker-run.sh.
+{
+    BOXA_STOP_SWEEP_SHARE_MS=10000      # work before the command, from CLI entry
+    BOXA_STOP_TOTAL_MS=9000000000000    # no total, every step has its own limit
+    BOXA_STOP_ALLOW_FOR_LIMIT_MS=15000  # Allow-for teardown in the Container
+    BOXA_STOP_BROWSER_LIMIT_MS=20000    # Agent-browser closeout script
+    BOXA_STOP_READY_LIMIT_MS=10000      # inner Docker check, reads the grace too
+    # The inner cleanup gets the larger of the minimum and the largest sum of
+    # configured stop grace in one group plus the margin. A group is a Compose
+    # project, or all unmanaged Inner containers.
+    BOXA_STOP_CLEANUP_MIN_MS=120000
+    BOXA_STOP_CLEANUP_MARGIN_MS=60000
+    # The outer `docker stop` gets the stop timeout of the Container plus the
+    # margin. Boxa creates its Containers with the default below.
+    BOXA_STOP_OUTER_DEFAULT_S=45
+    BOXA_STOP_OUTER_MARGIN_MS=15000
+    BOXA_STOP_OOM_LIMIT_MS=10000        # OOM sweep script before a removal
+    BOXA_STOP_INFRA_LIMIT_MS=25000      # stop of idle Traefik or DNS
+    BOXA_STOP_NOTIFY_LIMIT_MS=10000     # notification of `stop --all --reason`
+    BOXA_STOP_CALLER_WAIT_MS=480000     # what T3 Lab's stop_box waits
+}
 
 # Exit statuses of a bounded call on top of the command's own.
 BOXA_BOUNDED_TIMED_OUT=124
@@ -60,6 +96,10 @@ _BOXA_DEADLINE_END_MS=      # empty = no deadline
 _BOXA_DEADLINE_ELAPSED_MS=0
 _BOXA_DEADLINE_LAST_MS=
 _BOXA_DEADLINE_CLOCK_MS=
+
+# PID of the main boxa process. When set, no bounded call starts any more once
+# that process is gone, for example killed by the timeout of its caller.
+_BOXA_BOUNDED_MAIN_PID=
 
 # Read a millisecond clock without a fork. Linux and WSL have a monotonic one
 # in /proc/uptime (BOXA_UPTIME_FILE is the test seam). macOS offers none to
@@ -134,7 +174,12 @@ _boxa::bounded_supervise() {
     set -m
     [ -z "$stopped" ] || exit 143
     # `command` skips the docker function of _boxa::bound_docker_calls.
-    command "$@" </dev/null 2>&9 9>&- &
+    if [ -n "$live" ]; then
+        command "$@" <"${_BOXA_BOUNDED_STDIN:-/dev/null}" >&"$live" {live}>&- \
+            2>&9 9>&- &
+    else
+        command "$@" </dev/null 2>&9 9>&- &
+    fi
     child=$!
     set +m
     # The signal may have come between the start and the assignment.
@@ -163,7 +208,9 @@ _boxa::bounded_interrupted() {
 _boxa::bounded_exec() (
     limit_ms="$1"
     shift
-    out='' rc='' status=0 supervisor='' interrupted=''
+    out='' rc='' status=0 supervisor='' interrupted='' live=''
+    # The output of a streamed command goes to the caller, not into the pipe.
+    [ -z "${_BOXA_BOUNDED_STREAM:-}" ] || exec {live}>&1
     printf -v limit '%d.%03d' "$((limit_ms / 1000))" "$((limit_ms % 1000))"
     printf -v grace '%d.%03d' "$((BOXA_BOUNDED_GRACE_MS / 1000))" \
         "$((BOXA_BOUNDED_GRACE_MS % 1000))"
@@ -197,6 +244,17 @@ _boxa::bounded_exec() (
     exit "$BOXA_BOUNDED_TIMED_OUT"
 )
 
+# False once the main process that _BOXA_BOUNDED_MAIN_PID names is gone. A
+# killed one stays a zombie until its parent collects it.
+_boxa::main_runs() {
+    local line=''
+    [ -n "$_BOXA_BOUNDED_MAIN_PID" ] || return 0
+    kill -0 "$_BOXA_BOUNDED_MAIN_PID" 2>/dev/null || return 1
+    { read -r line < "/proc/$_BOXA_BOUNDED_MAIN_PID/stat"; } 2>/dev/null || return 0
+    line="${line##*) }"
+    case "${line%% *}" in Z|X) return 1 ;; esac
+}
+
 # Run a command under its own limit and the active deadline. Returns
 # BOXA_BOUNDED_NOT_STARTED, without starting it, when the limit and the grace
 # no longer fit. Without a deadline only the call's own limit applies.
@@ -204,6 +262,7 @@ _boxa::bounded_exec() (
 _boxa::bounded_call() {
     local limit_ms="$1"
     shift
+    _boxa::main_runs || return "$BOXA_BOUNDED_NOT_STARTED"
     _boxa::deadline_sample
     if [ -n "$_BOXA_DEADLINE_END_MS" ] \
         && [ "$((_BOXA_DEADLINE_ELAPSED_MS + limit_ms + BOXA_BOUNDED_GRACE_MS))" \
@@ -211,6 +270,16 @@ _boxa::bounded_call() {
         return "$BOXA_BOUNDED_NOT_STARTED"
     fi
     _boxa::bounded_exec "$limit_ms" "$@"
+}
+
+# Like _boxa::bounded_call, but the output of the command goes on as it comes
+# and its input is <stdin file>. After a timeout the output so far has been
+# seen, only the status is missing.
+# Usage: _boxa::bounded_stream <limit_ms> <stdin file> <command> [args...]
+_boxa::bounded_stream() {
+    local limit_ms="$1" _BOXA_BOUNDED_STDIN="$2" _BOXA_BOUNDED_STREAM=1
+    shift 2
+    _boxa::bounded_call "$limit_ms" "$@"
 }
 
 # Bound every `docker` call that this process makes from now on, including the
@@ -225,7 +294,82 @@ _boxa::bound_docker_calls() {
         case "${1:-}" in
             exec) limit_ms="$BOXA_DOCKER_PROBE_LIMIT_MS" ;;
             update) limit_ms="$BOXA_DOCKER_UPDATE_LIMIT_MS" ;;
+            rm|volume) limit_ms="$BOXA_DOCKER_REMOVE_LIMIT_MS" ;;
         esac
         _boxa::bounded_call "$limit_ms" docker "$@"
     }
+}
+
+# --- Signals to the main process alone ---------------------------------------
+
+# Bash runs a trap only after a foreground child has ended, so a signal that
+# reaches the main shell alone would leave its bounded calls running. These two
+# therefore do the work in a process group of its own while this shell only
+# waits, which a signal does interrupt. That signal then ends the whole group:
+# TERM reaches every _boxa::bounded_exec and its supervisor in it, as a signal
+# to boxa's own group does for `boxa ls`.
+
+# Runs in the signal traps below. A second signal takes its default action.
+_boxa::guard_interrupted() {
+    [ -n "$guarded" ] || return 0
+    trap - HUP INT TERM
+    kill -TERM -- "$guarded" 2>/dev/null || true
+    kill "-$caught" "$BASHPID"
+}
+
+# Run a function, with its output passed on and without terminal input. Its
+# exit status goes into _BOXA_GUARDED_RC and this returns 0, so that the caller
+# needs no `||`, which would switch off `set -e` inside the function. The
+# function runs in a subshell: variables that it sets are lost.
+# Resets the traps for HUP, INT and TERM.
+# Usage: _boxa::run_guarded <function> [args...]
+_boxa::run_guarded() {
+    local guarded='' caught='' signal
+    _BOXA_GUARDED_RC=0
+    for signal in HUP INT TERM; do
+        # shellcheck disable=SC2064 # The value is fixed now.
+        trap "caught=$signal; _boxa::guard_interrupted" "$signal"
+    done
+    set -m
+    (
+        set +m
+        # Outside the terminal's foreground group these would stop the work: a
+        # write after `stty tostop`, or a helper that asks for a password.
+        trap '' TTOU TTIN
+        "$@"
+    ) </dev/null &
+    guarded="-$!"
+    set +m
+    [ -z "$caught" ] || _boxa::guard_interrupted
+    wait "${guarded#-}" || _BOXA_GUARDED_RC=$?
+    trap - HUP INT TERM
+}
+
+# The same, with the output in _BOXA_GUARDED_OUT, trailing newlines removed.
+_boxa::capture_guarded() {
+    local guarded='' caught='' signal fd status part
+    _BOXA_GUARDED_OUT=''
+    _BOXA_GUARDED_RC=''
+    for signal in HUP INT TERM; do
+        # shellcheck disable=SC2064 # The value is fixed now.
+        trap "caught=$signal; _boxa::guard_interrupted" "$signal"
+    done
+    exec {fd}< <(_boxa::run_guarded "$@"; printf '\0%s\n' "$_BOXA_GUARDED_RC")
+    guarded=$!
+    [ -z "$caught" ] || _boxa::guard_interrupted
+    # A signal just before `read` blocks does not wake it, so it wakes up by
+    # itself. A partial read stays in the variable.
+    while :; do
+        status=0
+        IFS= read -r -d '' -t 1 -u "$fd" part || status=$?
+        _BOXA_GUARDED_OUT+="$part"
+        [ "$status" -gt 128 ] || break
+    done
+    read -r -u "$fd" _BOXA_GUARDED_RC || true
+    exec {fd}<&-
+    trap - HUP INT TERM
+    [[ "$_BOXA_GUARDED_RC" =~ ^[0-9]+$ ]] || _BOXA_GUARDED_RC=1
+    while [[ "$_BOXA_GUARDED_OUT" == *$'\n' ]]; do
+        _BOXA_GUARDED_OUT="${_BOXA_GUARDED_OUT%$'\n'}"
+    done
 }
