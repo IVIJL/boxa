@@ -49,7 +49,9 @@ def packaged_runtime():
     if not dest.exists():
         install(dest)
     lab = preferences.load()
-    settings = {"claudeContextDisplayLimit": lab["claudeContextDisplayLimit"], "send": {
+    look = ("showBranch", "showUsageLimits", "showContextWindow", "showRemaining", "keepComposerContext")
+    settings = {"claudeContextDisplayLimit": lab["claudeContextDisplayLimit"],
+                "look": {name: lab[name] for name in look}, "send": {
         "picker": "http://127.0.0.1:39831", "boxaRuntimeMode": lab["boxaRuntimeMode"],
         "hostComposerMode": preferences.desktop()["hostComposerMode"]}}
     with tarfile.open(PACKAGE) as tar:

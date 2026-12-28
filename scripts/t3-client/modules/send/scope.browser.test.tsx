@@ -179,7 +179,7 @@ it("stops a Boxa but not a Supervised HOST when the Lab names no picker", async 
   await using lab = await open({ instance: BOXA }, { send: {} });
   expect(lab.mode()).toBe(SUPERVISED);
   expect(await lab.send()).toBe(false);
-  expect(lab.errors).toEqual([expect.stringContaining("picker is not available")]);
+  expect(lab.errors).toEqual([expect.stringContaining("nespojilo se službou")]);
   await lab.show({ instance: HOST });
   expect(lab.send()).toBeNull();
 });
@@ -398,7 +398,7 @@ it("shows a lower mode only once the queued messages have it too", async () => {
   await drainMessages();
   expect(lab.mode()).toBe("full-access");
   answer.reject(new Error("has an active turn"));
-  await vi.waitFor(() => expect(lab.errors.at(-1)).toMatch(/queued message would still start/));
+  await vi.waitFor(() => expect(lab.errors.at(-1)).toMatch(/začala i zpráva ve frontě/));
   expect(lab.mode()).toBe("full-access");
 
   answer = Promise.withResolvers<void>();
@@ -457,11 +457,11 @@ describe("the last look before a message leaves", () => {
     await vi.waitFor(() => expect(lab.mode()).toBe(SUPERVISED));
     uploads.reject(new Error("T3 reports this one"));
     expect(await waiting).toMatchObject({ _tag: "Failure" });
-    expect(sent.requireSameMode).toThrow("Permissions changed");
+    expect(sent.requireSameMode).toThrow("Oprávnění se změnila");
     const next = lab.boxa();
     expect(await next.recheckMode(Promise.resolve())).toBeNull();
     await lab.show({ thread: "elsewhere" });
-    expect(sent.requireSameMode).toThrow("Permissions changed");
+    expect(sent.requireSameMode).toThrow("Oprávnění se změnila");
     expect(next.requireSameMode).not.toThrow();
   });
 });

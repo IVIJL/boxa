@@ -418,7 +418,7 @@ async function turn(tab, title, id, shown, what = "turn") {
   check(`${title}: still ${shown} after it`, (await mode(tab)) === shown, await mode(tab));
 }
 
-const NOTICE = 'document.body.innerText.includes("This Project\'s Boxa is asleep")';
+const NOTICE = 'document.body.innerText.includes("Boxa spí")';
 async function pressEnter(tab) {
   await tab.js(EDITOR + ".focus()");
   await tab.enter();

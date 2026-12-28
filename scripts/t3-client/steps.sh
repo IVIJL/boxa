@@ -58,8 +58,10 @@ case $1 in
     rm -rf "$web/src/boxa"
     cp -r "$root/stock/." "$src/"
     cp -r /in/modules "$web/src/boxa"
-    # The module tests run the Lab's real bridge.
+    # The module tests run the Lab's real bridge and compare with its compiled client.
     cp /in/bridge.js "$web/src/boxa/send/testing/bridge.js.txt"
+    mkdir "$web/src/boxa/testing"
+    cat /in/wake.js /in/boxa-lab.js >"$web/src/boxa/testing/compiled.js.txt"
     cd "$src"
     for patch in /in/patches/*.patch; do
       git apply --verbose "$patch" # strict: any other context is an error
@@ -87,9 +89,10 @@ case $1 in
     echo "Vite still finds new dependencies" >&2
     exit 1
     ;;
-  test-logic) vitest src/boxa/send/policy.logic src/boxa/threadContext/threadContext.logic ;;
+  test-logic) vitest src/boxa/send/policy.logic src/boxa/threadContext/threadContext.logic src/boxa/look src/boxa/texts ;;
   test-send) vitest src/boxa/send/{commands,picker,scope,send}.browser src/boxa/send/testing ;;
   test-context) vitest src/boxa/threadContext/threadContext.browser src/boxa/threadContext/testing src/boxa/together ;;
+  test-projects) vitest src/boxa/projects ;;
   build)
     # Without any cache of an earlier build, then what T3's release does before it packs the client:
     # production icons, no source maps, no .well-known (GitHub's artifact upload skips hidden files).
@@ -107,6 +110,12 @@ case $1 in
     mv "$web/dist" "$root/client"
     ;;
   pack)
+    # What the package says about a Boxa has to be Czech. The module test compares all the other texts.
+    # shellcheck disable=SC2016 # backticks of JavaScript
+    grep -rhoP --include='*.js' '["`][^"`]{0,300}\bBox(a|u|y|ou)\b[^"`]{0,300}["`]' "$root/client" | sort -u >/tmp/texts
+    cat /tmp/texts
+    (($(wc -l </tmp/texts) >= 16))
+    if grep -wiE 'the|is|was|were|not|your|this|and|has|with|before' /tmp/texts; then exit 1; fi
     mkdir -p "$root/release"
     rm -f "$root/release/"*
     python3 -I /in/pack.py pack "$root/client" --meta /in/meta.json --license "$src/LICENSE" \

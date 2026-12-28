@@ -1,4 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- Boxa copy is English only and stays out of T3's catalogs.
+import { expiredAgo, JUST_EXPIRED, LOCALE, timeLeft } from "./texts";
+
 /** The fields Boxa reads from T3's snapshot. Everything else passes through untouched. */
 export interface UsageSnapshot {
   readonly usedTokens: number;
@@ -75,21 +76,18 @@ export function promptCacheOf(
 export function describePromptCache(
   cache: PromptCache,
   now: number,
-  locale: string | undefined,
 ): { readonly text: string; readonly tone: ContextTone } {
   const left = cache.expiresAt - now;
   if (left > 0) {
-    const until = new Date(cache.expiresAt).toLocaleTimeString(locale, {
-      hour: "numeric",
+    const until = new Date(cache.expiresAt).toLocaleTimeString(LOCALE, {
+      hour: "2-digit",
       minute: "2-digit",
     });
     return {
-      text: `${Math.ceil(left / MINUTE)} min · ${until}`,
+      text: timeLeft(Math.ceil(left / MINUTE), until),
       tone: left <= 10 * MINUTE ? "warning" : "success",
     };
   }
   const minutes = Math.floor(-left / MINUTE);
-  if (minutes === 0) return { text: "Just expired", tone: "error" };
-  const ago = minutes >= 60 ? `${Math.floor(minutes / 60)} h` : `${minutes} min`;
-  return { text: `Expired ${ago} ago`, tone: "error" };
+  return { text: minutes === 0 ? JUST_EXPIRED : expiredAgo(minutes), tone: "error" };
 }

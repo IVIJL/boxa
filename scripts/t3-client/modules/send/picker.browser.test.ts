@@ -40,7 +40,7 @@ it("opens one hidden frame and sends the four fields of a wake", async () => {
   await picker.wake(TARGET);
   await picker.wake(TARGET);
   expect(double.wakes()).toEqual([TARGET, TARGET]);
-  expect(document.querySelectorAll("iframe[title='Boxa picker']")).toHaveLength(1);
+  expect(document.querySelectorAll("iframe[title='Boxa Lab']")).toHaveLength(1);
 });
 
 it("gives up on a frame that never answers and opens a new one next time", async () => {
@@ -50,8 +50,8 @@ it("gives up on a frame that never answers and opens a new one next time", async
   const first = picker.wake(TARGET);
   expect(await state(first)).toBe("waiting");
   vi.advanceTimersByTime(6_000);
-  expect(await state(first)).toMatch(/picker is not available/);
-  expect(document.querySelector("iframe[title='Boxa picker']")).toBeNull();
+  expect(await state(first)).toMatch(/nespojilo se službou/);
+  expect(document.querySelector("iframe[title='Boxa Lab']")).toBeNull();
   double.setSilent(false);
   await picker.wake(TARGET);
   expect(double.wakes()).toHaveLength(1);
@@ -86,9 +86,9 @@ it("drops the answer of a wake that ran out of time", async () => {
   const late = picker.wake(TARGET);
   expect(await state(late)).toBe("waiting");
   vi.advanceTimersByTime(180_000);
-  expect(await state(late)).toMatch(/did not answer in time/);
+  expect(await state(late)).toMatch(/Vypršel čas/);
   held.finish();
-  expect(await state(late)).toMatch(/did not answer in time/);
+  expect(await state(late)).toMatch(/Vypršel čas/);
   expect(double.wakes()).toHaveLength(1);
   double.answerWakes({ ready: true });
   await picker.wake(TARGET);
@@ -123,7 +123,7 @@ it("trusts a ready message only from its own frame and origin", async () => {
   double.setSilent(true);
   const wake = picker.wake(TARGET);
   await state(wake);
-  const frame = document.querySelector<HTMLIFrameElement>("iframe[title='Boxa picker']")!;
+  const frame = document.querySelector<HTMLIFrameElement>("iframe[title='Boxa Lab']")!;
   const data = "boxa.bridge.ready";
   const announce = (init: MessageEventInit) =>
     window.dispatchEvent(new MessageEvent("message", { data, ...init }));
@@ -131,7 +131,7 @@ it("trusts a ready message only from its own frame and origin", async () => {
   announce({ origin: double.origin, source: window });
   expect(await state(wake)).toBe("waiting");
   vi.advanceTimersByTime(6_000);
-  expect(await state(wake)).toMatch(/not available/);
+  expect(await state(wake)).toMatch(/nespojilo se službou/);
 });
 
 it("polls only while someone listens and never lets an old poll undo a wake", async () => {
@@ -160,15 +160,15 @@ it("confirms a registered Project and reports one that is gone", async () => {
   using lab = open();
   const { double, picker } = lab;
   await picker.confirmProject("env", "project");
-  await expect(picker.confirmProject("env-2", "project")).rejects.toThrow("no longer registered");
+  await expect(picker.confirmProject("env-2", "project")).rejects.toThrow("není v nabídce");
   double.setProjects([]);
-  await expect(picker.confirmProject("env", "project")).rejects.toThrow("no longer registered");
+  await expect(picker.confirmProject("env", "project")).rejects.toThrow("není v nabídce");
   expect(double.wakes()).toEqual([]);
 });
 
 it("refuses at once when the Lab's tag names no picker", async () => {
   const picker = createPicker(null);
-  await expect(picker.wake(TARGET)).rejects.toThrow("picker is not available");
+  await expect(picker.wake(TARGET)).rejects.toThrow("nespojilo se službou");
 });
 
 /** Whether each status request asked for a preparation. */

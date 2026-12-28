@@ -26,8 +26,8 @@ file.write_text(json.dumps({**json.loads(file.read_text()), "hostComposerMode": 
 PY
 }
 
-browser() {
-  chromium --headless=new --no-sandbox --remote-debugging-port=9222 --user-data-dir="$HOME/profile" \
+browser() { # [PROFILE]
+  chromium --headless=new --no-sandbox --remote-debugging-port=9222 --user-data-dir="$HOME/${1:-profile}" \
     --window-size=1600,1000 --password-store=basic --no-first-run --disable-background-networking \
     about:blank >"$fake/chromium.log" 2>&1 &
   for _ in {1..100}; do
@@ -159,19 +159,7 @@ step_preheat() { candidate preheat.cjs asleep tabs replaced; }
 step_pending_boxa() { candidate pending.cjs Claude-in-Boxa Codex-in-Boxa; }
 
 # --- What must be as before ---
-# The compiled Lab turned the Context row on in this browser. The package does not do that by itself, so
-# a browser that never saw the compiled Lab shows the row only after T3's own setting is switched on.
-step_panel() {
-  api
-  start compiled
-  browser
-  run modes.cjs compiled
-  stop
-  start candidate
-  run send.cjs panel
-  browser_stop
-  stop
-}
+step_panel() { candidate send.cjs panel; }
 step_offers() {
   local kind
   api
@@ -189,6 +177,17 @@ step_server() { # the same official server behind both clients
   sha256sum "$fake/official" "$lab"/runtime-*/t3 "$lab/packaged/t3"
   cmp "$fake/official" "$lab"/runtime-*/t3
   cmp "$fake/official" "$lab/packaged/t3"
+}
+
+# --- Projekty and the look ---
+# In a browser that never saw the Lab. The test ends the server through the panel, so it comes last.
+step_projects() {
+  api
+  start candidate
+  browser fresh
+  run projects.cjs look panel stranger send control thread quit
+  browser_stop
+  stop
 }
 
 # --- Times ---
@@ -217,7 +216,7 @@ step_measure6() { measure without compiled with; }
 step_measured() { run measured.cjs; }
 
 steps=(seed modes restarts host switch hostswitch careful wake refused lowered upload outage down
-  pending pending_boxa paths preheat panel offers server)
+  pending pending_boxa paths preheat panel offers server projects)
 if [[ ${1:-} == list ]]; then
   echo "${steps[@]}"
   exit

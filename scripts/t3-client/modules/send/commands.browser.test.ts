@@ -166,7 +166,7 @@ it.each(STARTS.slice(1))(
       question: "message",
       keepsMode: true,
     });
-    expect(await lab.run(command, input)).toMatch(/running turn/);
+    expect(await lab.run(command, input)).toMatch(/Běžící úloha má vyšší/);
     expect(lab.reached).toEqual([]);
   },
 );
@@ -227,7 +227,7 @@ it("reads the mode on screen after the Boxa has started", async () => {
   using _shown = { [Symbol.dispose]: showMode(lab.ref, "approval-required") };
   wake.finish();
   expect(await queue).toBe("done");
-  expect(await turn).toMatch(/Permissions changed/);
+  expect(await turn).toMatch(/Oprávnění se změnila/);
   expect(lab.reached).toEqual(["mode approval-required", "resumeThreadQueue"]);
 });
 
@@ -239,7 +239,9 @@ it("starts new threads of a side chat or of several models in their own Boxa and
   expect(await lab.run("startTurn", input)).toBe("done");
   expect(lab.picker.wakes()).toEqual([wakeOf(CODEX), wakeOf(CODEX)]);
   const homeless = { createThread: { ...createThread, projectId: null } };
-  expect(await lab.run("startTurn", { ...input, bootstrap: homeless })).toMatch(/does not belong/);
+  expect(await lab.run("startTurn", { ...input, bootstrap: homeless })).toMatch(
+    /nesouhlasí s vybranou Boxou/,
+  );
   expect(lab.reached).toEqual(["startTurn", "startTurn"]);
 });
 
@@ -251,10 +253,12 @@ it("sends nothing into a turn that runs higher than the screen says", async () =
     question: "message",
   });
   const steer = { runtimeMode: "approval-required" };
-  expect(await lab.run("promoteQueuedRun")).toMatch(/higher permissions/);
-  expect(await lab.run("respondToUserInput", { requestId: "question" })).toMatch(/higher perm/);
-  expect(await lab.run("composerTurn", steer)).toMatch(/higher permissions/);
-  expect(await lab.run("composerTurn", { ...steer, dispatchMode: "steer" })).toMatch(/higher/);
+  expect(await lab.run("promoteQueuedRun")).toMatch(/vyšší oprávnění/);
+  expect(await lab.run("respondToUserInput", { requestId: "question" })).toMatch(/vyšší oprávnění/);
+  expect(await lab.run("composerTurn", steer)).toMatch(/vyšší oprávnění/);
+  expect(await lab.run("composerTurn", { ...steer, dispatchMode: "steer" })).toMatch(
+    /vyšší oprávnění/,
+  );
   expect(lab.reached).toEqual([]);
   expect(await lab.run("composerTurn", { ...steer, dispatchMode: "queue" })).toBe("done");
   expect(await lab.run("composerTurn", { ...steer, dispatchMode: "restart" })).toBe("done");
@@ -280,19 +284,25 @@ it("lowers waiting messages with the screen, or says that they stay as they are"
     queue: [BOXA],
     keepsMode: true,
   });
-  await expect(lowerQueue(busy.ref, "auto")).rejects.toThrow(/queued message would still start/);
+  await expect(lowerQueue(busy.ref, "auto")).rejects.toThrow(/začala i zpráva ve frontě/);
 });
 
 it("never lets HOST run above Auto", async () => {
   using lab = openThread({ on: HOST, server: "full-access", shown: "auto" });
-  expect(await lab.run("startTurn", { runtimeMode: "full-access" })).toMatch(/Permissions changed/);
+  expect(await lab.run("startTurn", { runtimeMode: "full-access" })).toMatch(
+    /Oprávnění se změnila/,
+  );
   expect(await lab.run("resumeThreadQueue")).toBe("done");
   expect(lab.reached).toEqual(["mode auto", "resumeThreadQueue"]);
   expect(lab.picker.requests).toEqual([]);
   using unseen = openThread({ on: HOST, server: "full-access" });
-  expect(await unseen.run("startTurn", { runtimeMode: "full-access" })).toMatch(/at most in Auto/);
+  expect(await unseen.run("startTurn", { runtimeMode: "full-access" })).toMatch(
+    /nejvýš v režimu Auto/,
+  );
   using mixed = openThread({ server: "auto", shown: "full-access", queue: [HOST] });
-  expect(await mixed.run("setRuntimeMode", { runtimeMode: "full-access" })).toMatch(/for HOST/);
+  expect(await mixed.run("setRuntimeMode", { runtimeMode: "full-access" })).toMatch(
+    /zpráva pro HOST/,
+  );
   expect(mixed.reached).toEqual([]);
   expect(await mixed.run("setRuntimeMode", { runtimeMode: "approval-required" })).toBe("done");
   using edited = openThread({ server: "full-access", shown: "full-access", queue: [BOXA] });

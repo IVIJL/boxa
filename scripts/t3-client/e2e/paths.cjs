@@ -64,7 +64,7 @@ lib.runParts("candidate", {
       await queueBehindTurn(tab, id, like, words);
       await permissions(tab);
       await tab.click(ITEMS + `.find((e) => ${NAME}(e) === "Supervised")`);
-      const refused = 'document.body.innerText.includes("The permissions stay as they were")';
+      const refused = 'document.body.innerText.includes("Oprávnění zůstávají")';
       if (shown === FULL) await tab.until(refused);
       else await waitMode(tab, shown, 5000);
       await dismiss(tab);

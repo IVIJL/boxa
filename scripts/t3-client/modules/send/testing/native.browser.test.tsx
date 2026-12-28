@@ -43,7 +43,7 @@ it.each([CLAUDE_BOXA, CLAUDE_HOST, CODEX_BOXA, CODEX_HOST])(
     await app.attachImage("shot.png");
     await app.pressEnter();
     await vi.waitFor(() => expect(app.sent()).toHaveLength(2));
-    expect(document.querySelector("iframe[title='Boxa picker']")).toBeNull();
+    expect(document.querySelector("iframe[title='Boxa Lab']")).toBeNull();
     // run.sh compares this line between both trees.
     console.log(`NATIVE ${JSON.stringify({ instanceId, draft, thread, sent: app.sent() })}`);
   },

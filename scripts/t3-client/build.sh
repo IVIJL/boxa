@@ -12,7 +12,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 name=${T3_CLIENT_BUILDER:-t3-client-build}
 cache=${T3_CLIENT_CACHE:-/tmp/t3-client-cache}
-steps=(extend types lint build pack warm test-logic test-send test-context)
+steps=(extend types lint build pack warm test-logic test-send test-context test-projects)
 [[ -f /etc/boxa/identity.json ]] || { echo "Run this inside the Boxa." >&2; exit 2; }
 # shellcheck source=guard.sh
 source "$here/guard.sh"
@@ -21,7 +21,7 @@ copy_in() { # the current files, so an edit counts without a new container
   local stage
   stage=$(mktemp -d)
   cp -r "$here"/{modules,patches,pins.env,steps.sh,pack.py,NOTICE.md,README.md} "$stage/"
-  cp "$here/../t3-host-lab/bridge.js" "$stage/"
+  cp "$here/../t3-host-lab/"{bridge,wake,boxa-lab}.js "$stage/"
   python3 -I "$here/meta.py" >"$stage/meta.json"
   chmod -R a+rX "$stage"
   docker exec "$name" rm -rf /in

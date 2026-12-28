@@ -148,7 +148,7 @@ export function installPicker(input: Parameters<typeof startPicker>[0]) {
     ...picker,
     [Symbol.dispose]: () => {
       active = null;
-      for (const frame of document.querySelectorAll("iframe[title='Boxa picker']")) frame.remove();
+      for (const frame of document.querySelectorAll("iframe[title='Boxa Lab']")) frame.remove();
     },
   };
 }

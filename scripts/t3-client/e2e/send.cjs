@@ -29,7 +29,7 @@ async function again(tab, title, { id, words, before }, shown) {
   await settledRuns(id, before.turns + 1, 60000);
   check(`${title}: one turn in all`, runs(id).length === before.turns + 1);
 }
-const messageLines = async (tab) => (await tab.text()).split("\n").filter((line) => /changed|not sent|not available|nezda|nemá|není|nejde|neodpov/i.test(line)).slice(0, 4);
+const messageLines = async (tab) => (await tab.text()).split("\n").filter((line) => /změnil|neodešla|nebyla odesl|nezda|nemá|není|nejde|neodpov/i.test(line)).slice(0, 4);
 
 const parts = {
   /** A sleeping Boxa: one start and one turn with the picture, whatever keys are pressed meanwhile. */

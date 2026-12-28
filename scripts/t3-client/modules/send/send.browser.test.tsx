@@ -38,10 +38,10 @@ vi.mock(
 );
 vi.mock("./frame", () => import("./testing/picker"));
 
-const ASLEEP = "This Project's Boxa is asleep. It starts when you send a message.";
-const STARTING = "Starting this Project's Boxa…";
-const CHANGED = /changed while Boxa was being checked/;
-const LEFT = /You left the thread while Boxa was being checked/;
+const ASLEEP = "Boxa spí. Spustí se při odeslání zprávy.";
+const STARTING = "Připravuji Boxu a ověřuji agenta…";
+const CHANGED = /oprávnění se během ověřování Boxy změnily/;
+const LEFT = /Vlákno se během ověřování Boxy změnilo/;
 const ALL = [CLAUDE_BOXA, CLAUDE_HOST, CODEX_BOXA, CODEX_HOST];
 
 function openLab(input: { readonly sleeping?: boolean; readonly registered?: boolean } = {}) {
@@ -353,7 +353,7 @@ describe.each([CLAUDE_BOXA, CODEX_BOXA])("in the Boxa of %s", (instanceId) => {
     await vi.waitFor(() => expect(app.editor.element().textContent).toBe(""));
     await pickPermission("Supervised");
     finishUpload();
-    await expect.element(shows(/Permissions changed before the message left/)).toBeVisible();
+    await expect.element(shows(/Oprávnění se změnila, než zpráva odešla/)).toBeVisible();
     await quiet();
     expect(app.sent()).toEqual([]);
     expect(app.editor.element().textContent).toContain("with a picture");
@@ -409,7 +409,7 @@ describe.each([CLAUDE_HOST, CODEX_HOST])("on HOST with %s", (instanceId) => {
     await app.type("host turn");
     picker.setOffline(true);
     await app.pressEnter();
-    await expect.element(shows(/picker|Panel Boxy/)).toBeVisible();
+    await expect.element(shows(/službou Boxy|Panel Boxy/)).toBeVisible();
     expect(app.sent()).toEqual([]);
     expect(app.editor.element().textContent).toContain("host turn");
     // Without the picker nothing vouches for the Project, so its default Auto is gone too.

@@ -91,11 +91,11 @@ it("keeps the provider's numbers in the tooltip", async () => {
   using _boxa = enableBoxa();
   await using _app = await openApp([boxa({ usedTokens: 320_000 })], NOW);
   await shows({ label: "Context: 80% used" });
-  expect(contextRow()!.getAttribute("aria-label")).toContain("Boxa scale, model window 1m");
+  expect(contextRow()!.getAttribute("aria-label")).toContain("stupnice Boxy · okno modelu 1m");
   await userEvent.hover(contextRow()!);
   await expect.element(page.getByText("320,000 of 400,000 tokens")).toBeVisible();
   await expect.element(page.getByText(/367/)).toBeVisible();
-  await expect.element(page.getByText("Boxa scale, model window 1m")).toBeVisible();
+  await expect.element(page.getByText("stupnice Boxy · okno modelu 1m")).toBeVisible();
 });
 
 it("changes only Claude in a Boxa or on HOST, and drops the old thread's countdown", async () => {
@@ -115,9 +115,7 @@ it("changes only Claude in a Boxa or on HOST, and drops the old thread's countdo
     NOW,
   );
   await shows({ value: "150k / 400k" });
-  await settle(() =>
-    expect(cacheRows()).toEqual([expect.stringMatching(/^Cache \(est\.\): 4 min/)]),
-  );
+  await settle(() => expect(cacheRows()).toEqual([expect.stringMatching(/^Cache · odhad: 4 min/)]));
 
   await app.open("host");
   await settle(() => expect(cacheRows()).toEqual([expect.stringMatching(/: 29 min/)]));
@@ -145,13 +143,13 @@ it("counts the cache down to its expiry and restarts on a new report", async () 
   await using app = await openApp([boxa({ promptCacheTtlMs: 300_000 })], NOW);
   const cacheReads = (pattern: RegExp) =>
     settle(() => expect(cacheRows()).toEqual([expect.stringMatching(pattern)]));
-  await cacheReads(/: 4 min · /);
+  await cacheReads(/: 4 min · do /);
   vi.advanceTimersByTime(3 * 60_000);
-  await cacheReads(/: 1 min · /);
+  await cacheReads(/: 1 min · do /);
   vi.advanceTimersByTime(75_000);
-  await cacheReads(/: Just expired$/);
+  await cacheReads(/: Právě vypršela$/);
   vi.advanceTimersByTime(2 * 60_000);
-  await cacheReads(/: Expired 2 min ago$/);
+  await cacheReads(/: Vypršela před 2 min$/);
 
   // An explicit expiry wins over the lifetime, an unknown lifetime falls back to an hour.
   const later = "2026-03-17T19:19:00.000Z";

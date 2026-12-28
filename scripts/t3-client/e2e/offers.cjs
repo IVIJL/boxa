@@ -18,7 +18,7 @@ lib.runParts(kind, {
       await wait(500);
       found[title] = { modes, providers };
     }
-    found.notice = await tab.js(`${NOTICE} || document.body.innerText.includes("Boxa spí")`);
+    found.notice = await tab.js(NOTICE);
     lib.check("providers and the sleep notice were found", found.notice && Object.values(found).every((entry) => entry === true || entry.providers.length > 0), found);
     fs.writeFileSync(`${OUT}offers-${kind}.json`, JSON.stringify(found, null, 1) + "\n");
   },

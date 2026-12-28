@@ -16,6 +16,8 @@ export interface Picker {
   readonly wake: (target: WakeTarget) => Promise<void>;
   /** Asks again whether the Project is registered. Starts nothing. */
   readonly confirmProject: (environment: string, project: string) => Promise<void>;
+  /** Reads the state of the Boxes now. Starts nothing. */
+  readonly refresh: () => void;
 }
 
 const EMPTY: PickerSnapshot = { environment: null, projects: [] };
@@ -113,7 +115,7 @@ export function createPicker(origin: string | null): Picker {
       if (origin === null) throw new Error(OFFLINE);
       const frame = createPickerFrame();
       frame.hidden = true;
-      frame.title = "Boxa picker";
+      frame.title = "Boxa Lab";
       frame.referrerPolicy = "no-referrer";
       const finish = () => {
         clearTimeout(timeout);
@@ -232,6 +234,7 @@ export function createPicker(origin: string | null): Picker {
       };
     },
     snapshot: () => current,
+    refresh: refreshSoon,
     wake: ({ environment, project, instance, model }) =>
       check(async () => {
         if (registeredProject(current, environment, project)?.sleeping) {

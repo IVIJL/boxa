@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Boxa copy is English only and stays out of T3's catalogs.
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { useEffect, useState } from "react";
 
@@ -14,14 +13,9 @@ import {
   type LiveTokenUsage,
   type PromptCache,
 } from "./threadContext.logic";
+import { CACHE_LABEL, CACHE_SOURCE, LOCALE, SCALE, scaleWithWindow } from "./texts";
 
 const CACHE_REFRESH_MS = 15_000;
-
-const CACHE_SOURCE: Record<PromptCache["source"], string> = {
-  expiry: "Expiry reported by T3",
-  ttl: "Cache lifetime reported by T3",
-  assumed: "T3 did not report a cache lifetime. Assuming 1 hour.",
-};
 
 /** T3's context row, with Boxa's scale and cache countdown for Claude. Otherwise T3's row as is. */
 export function BoxaThreadContext({
@@ -40,7 +34,7 @@ export function BoxaThreadContext({
   }
   const cache = promptCacheOf(usage, live);
   const cacheRow = cache ? (
-    <PromptCacheRow key={`${cache.source}:${cache.expiresAt}`} cache={cache} locale={locale} />
+    <PromptCacheRow key={`${cache.source}:${cache.expiresAt}`} cache={cache} />
   ) : null;
   if (config.displayLimit === 0) {
     return <ThreadDetailsContext usage={usage}>{cacheRow}</ThreadDetailsContext>;
@@ -50,8 +44,8 @@ export function BoxaThreadContext({
     scaled.modelWindow === scaled.usage.maxTokens
       ? null
       : scaled.modelWindow === null
-        ? "Boxa scale"
-        : `Boxa scale, model window ${formatContextWindowTokens(scaled.modelWindow, locale)}`;
+        ? SCALE
+        : scaleWithWindow(formatContextWindowTokens(scaled.modelWindow, locale));
   return (
     <ThreadDetailsContext usage={scaled.usage} tone={scaled.tone} note={note}>
       {cacheRow}
@@ -60,23 +54,17 @@ export function BoxaThreadContext({
 }
 
 // Keyed by its deadline, so a new report starts from a fresh clock.
-function PromptCacheRow({
-  cache,
-  locale,
-}: {
-  readonly cache: PromptCache;
-  readonly locale: string | undefined;
-}) {
+function PromptCacheRow({ cache }: { readonly cache: PromptCache }) {
   const [now, setNow] = useState(() => Date.now());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ticks the countdown until unmount.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), CACHE_REFRESH_MS);
     return () => clearInterval(timer);
   }, []);
-  const { text, tone } = describePromptCache(cache, now, locale);
+  const { text, tone } = describePromptCache(cache, now);
   return (
     <UsageRow
-      label="Cache (est.)"
+      label={CACHE_LABEL}
       fill={null}
       tone={tone}
       value={text}
@@ -84,7 +72,7 @@ function PromptCacheRow({
         <>
           <span className="text-foreground">{CACHE_SOURCE[cache.source]}</span>
           <span className="text-muted-foreground">
-            {new Date(cache.expiresAt).toLocaleString(locale)}
+            {new Date(cache.expiresAt).toLocaleString(LOCALE)}
           </span>
         </>
       }

@@ -55,7 +55,7 @@ it("wakes a Boxa and sends while Claude's context row stays on the 400k scale", 
     settle(() => expect(readContextRow()).toMatchObject({ value, bar }));
   const turns = () => commands.filter(({ type }) => type === "message.dispatch");
   await row("150k / 400k", "bg-warning");
-  await expect.element(page.getByText(/This Project's Boxa is asleep/).first()).toBeVisible();
+  await expect.element(page.getByText(/Boxa spí/).first()).toBeVisible();
 
   const wake = picker.holdWakes();
   await userEvent.click(page.getByTestId("composer-editor"));
