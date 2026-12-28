@@ -1,6 +1,6 @@
 # 08 — Reserve capacity for one explicitly managed heavy run per Project
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -16,11 +16,13 @@ ordinary tools and services. No cancellation in this issue.
 
 ## Acceptance criteria
 
-- [ ] Check live outer cap, Effective usage, proposed demand and reserve before setup, admission and after waits. Use the existing Project limit. Compare example reserves of 10/20/30% with small and large fixture limits. Never assume 8 GiB or substitute system RAM. Handle missing readings, unlimited cgroups and a changed limit explicitly.
-- [ ] Atomically reserve a unique run before expensive setup and launch. Bind it to one dedicated disposable Inner ID and generation with a run-specific handle. Return busy promptly or wait only within an explicit budget. A separate Project proceeds independently.
-- [ ] Handle a lost create/start reply, concurrent contenders, parent exit or SIGKILL, T3 interruption and cleanup in progress. A stale PID, name, timer, file lock or terminal Job record cannot free the slot. Confirm absence or completion of the actual workload. An uncertain result holds the slot and gives a bounded reconciliation path.
-- [ ] Demonstrate the two-contender race, controller failure, stale and replaced records, limit reduction during wait, unavailable Docker and unrelated ongoing services using deterministic fakes. No interference with other Projects or Jobs. Prove a normal completion permits the next run.
-- [ ] Document opt-in entry points, visible refusal and safe recovery. No blanket agent restrictions, hard-coded CPU IDs, host socket, broad process cleanup, service changes or automatic enrollment of existing commands.
+Checked for the isolated prototype against a fake engine only. This is not an approval to ship or install it, see the closing comment.
+
+- [x] Check live outer cap, Effective usage, proposed demand and reserve before setup, admission and after waits. Use the existing Project limit. Compare example reserves of 10/20/30% with small and large fixture limits. Never assume 8 GiB or substitute system RAM. Handle missing readings, unlimited cgroups and a changed limit explicitly.
+- [x] Atomically reserve a unique run before expensive setup and launch. Bind it to one dedicated disposable Inner ID and generation with a run-specific handle. Return busy promptly or wait only within an explicit budget. A separate Project proceeds independently.
+- [x] Handle a lost create/start reply, concurrent contenders, parent exit or SIGKILL, T3 interruption and cleanup in progress. A stale PID, name, timer, file lock or terminal Job record cannot free the slot. Confirm absence or completion of the actual workload. An uncertain result holds the slot and gives a bounded reconciliation path.
+- [x] Demonstrate the two-contender race, controller failure, stale and replaced records, limit reduction during wait, unavailable Docker and unrelated ongoing services using deterministic fakes. No interference with other Projects or Jobs. Prove a normal completion permits the next run.
+- [x] Document opt-in entry points, visible refusal and safe recovery. No blanket agent restrictions, hard-coded CPU IDs, host socket, broad process cleanup, service changes or automatic enrollment of existing commands.
 
 ## Blocked by
 
@@ -111,3 +113,17 @@ Points for the reviewer:
 - A refused `create` with a failed look and no container holds the slot until a `recheck` gets a verified empty listing from the recorded engine. With another engine ID it stays held, as before.
 
 Not proven: an error answer to `create` together with an existing container comes from the scenario of this prototype and its fake engine. Nothing claims that a version of Docker behaves so, that is a point for H7, which was not run. Also not proven: that a refused `create` cannot make its container after the verified empty look, when the slot is already free. The next `run` would then answer `BUSY slot=unknown` and touch nothing.
+
+2026-12-28 — Confirmation by Codex on `fdea9ac`, closing comment. `git diff --check 1b1e069..fdea9ac` is clean. 7 of 7 targeted scenarios passed in 9.24 s including setup and the check of the cleanup, in one offline container (local `golang:1.22`, UID 65534, tmpfs, no Docker CLI or socket), against `fake_docker.py` only. Six are its own, one is a case of the repository. H7 was not run.
+
+1. An error answer to `create` with the container of this run already made, launcher alone: one removal without force, absence verified, `NOT-STARTED slot=free`, and a new run passed.
+2. The same with a second client that only saw the container through `recheck` before the error came back. No start of the first run and no second `create` in either.
+3. Another client recorded the ID and the reply to `rm` was lost: `UNCERTAIN slot=held`, no second `rm`, the next `run` is `BUSY`. After the container was gone a check gave the slot back and the following run passed.
+4. Listings fail after the refusal while the container exists in the fake. The link survived, a `recheck` after the recovery removed it, and the next run passed.
+5. A live run of another client on the same engine, the Project listing works and the look by the own token fails: `UNCERTAIN slot=held`, after the recovery `recheck` confirmed that no container of this run exists. The other client ran on and cleaned up itself.
+6. The same collision with the failures the other way round: the Project listing fails, the look by the own token works, `NOT-STARTED slot=free` with the warning. In 5 and 6 a further `run` during the other client's run refused the work without a `create` or `rm`. Both orders the last comment named as untested are now checked against the fake.
+7. `an_old_empty_look_does_not_free_a_container_seen_since` passed. The change of `Slot.release` is justified for this race: an older empty look does not free the slot after a second client recorded the ID.
+
+The orchestrator ran the 20 targeted cases on `fdea9ac`, Codex these seven scenarios, and the two sets overlap. No run has all 71 cases green on one commit: 66 of 66 ran on `1b1e069`, and 51 of the 71 did not run again after the last change. Together with the earlier evidence the owner and Codex take the five criteria as met **for the isolated prototype**, and the issue is `done` in that scope. No test ran for this closing.
+
+Open on purpose, before anything of this is installed: H7 and every claim about a real Docker, real T3 and the time limit of its shell tool, and whether a container can still appear after a refused `create` and a verified empty listing. The limits stay as written above: an unknown engine, a damaged record, orphaned containers and an unanswered request hold the slot with no built-in way out.

@@ -418,6 +418,7 @@ the container, so the only link to it was lost.
 | Run | Result | Wall |
 | --- | --- | --- |
 | 6, only the 20 cases below | 20 of 20 | 12.3 s |
+| Later independent run by Codex on `fdea9ac`, 7 scenarios | 7 of 7 | 9.24 s |
 
 **The whole suite was not repeated, on purpose.** The other 51 of now 71 cases last ran on
 `1b1e069`, before this change.
@@ -440,13 +441,28 @@ No case failed, so there is no first failure to quote. The new cases were writte
 with the change, by the same agent, and were not run against `1b1e069`. That it fails there is
 known from the reproductions of the review.
 
+Codex confirmed the change on `fdea9ac` in one offline container, 9.24 s with setup and the
+check of the cleanup, six scenarios of its own and the repository case
+`an_old_empty_look_does_not_free_a_container_seen_since`: the container made in spite of the
+error answer is removed once and the next run passes, also when a second client only saw it
+first. A recorded ID with a lost `rm` reply holds the slot without a second `rm`. Failed
+listings keep the link and a later `recheck` cleans up. Beside a live run of another client,
+a failed look by the own token gives `UNCERTAIN slot=held` and a failed Project listing with
+a working own look gives `NOT-STARTED slot=free` with the warning, and the other client is
+not touched in either order. Its scenarios and the 20 cases of run 6 overlap.
+
+**No run has all 71 cases green on one commit.** 66 of 66 ran on `1b1e069`, then 20 targeted
+cases and these seven scenarios on `fdea9ac`.
+
 The live reading of run 5 came from the cgroup files visible inside the test container. They
 show the limit of the outer Box: limit 10902528000, raw 1283600384, deductible
 956616264, effective 326984120.
 
 ## Not proven
 
-All evidence above is synthetic. No criterion of the issue is claimed as met here.
+All evidence above is synthetic. After the confirmation on `fdea9ac` the five criteria of
+the issue count as met for this isolated prototype against the fake engine, and for nothing
+more. That is no approval to install or ship it.
 
 - Anything on a real engine: that a taken name is refused also for two requests at the
   same moment, that `rm` without force and a late `start` exclude each other, the wording
