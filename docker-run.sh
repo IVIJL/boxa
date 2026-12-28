@@ -457,6 +457,12 @@ end, Inner containers get no Compose shutdown, and writes in progress can be los
 The inner cleanup, the closeout of Allow-for and Agent-browser and the archive of
 OOM events are skipped. The Container and all volumes are kept. It exits with 0
 only when the end is confirmed. An ordinary stop never does this by itself.
+After it, read the state and the logs with the two printed `docker` commands. To
+start the Container again, check that the printed Project path is still the folder
+of this Project, open that folder and only there run plain `boxa`, with no
+argument. If the Container lacks a mount or Docker cannot start it, Boxa removes it
+and creates a new one. One in the state `dead` cannot be started again. Then look at
+the Inner containers and their data. `boxa stop <project>` stays possible.
 EOF
             ;;
         remove)
@@ -5235,7 +5241,7 @@ attach_ide() {
 #   force_answer     the whole answer to the first query, state `running`
 #   force_id         full ID from it
 #   force_started    start time from it
-#   force_path       Project path from it, still with the escapes of JSON
+#   force_path       Project path from it
 
 # What a query prints, one value in a line:
 #
@@ -5246,17 +5252,22 @@ attach_ide() {
 #   hostname <JSON string>
 #   env <JSON string>       only BOXA_PROJECT_NAME and BOXA_PROJECT_HOST_PATH
 #   bind <JSON string>      every -v of the Container
+#   auto <true or false>    does Docker remove the Container when it ends, --rm
 #   end
 #
 # The filter runs in the Docker client, so no other variable reaches this
 # process. JSON keeps a newline in a value from looking like a line of its own.
 # `json`, `split` and `println` are functions of Docker's --format, not of Go.
-# The template is not checked on a real engine yet, that is host check H5.
+# The template was run on the Docker CLI and engine 29.10.2 inside a Boxa
+# Container, on an offline inner container, by its name and by its full ID. Not
+# checked: Docker Desktop on the host, the mounts of a real Container there with
+# its named volumes, WSL, macOS, and an engine that really hangs.
 _BOXA_STOP_FORCE_TEMPLATE='{{println "id" .Id}}{{println "name" .Name}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{println "started" .State.StartedAt}}{{println "state" .State.Status}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{println "hostname" (json .Config.Hostname)}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{range .Config.Env}}{{if eq (index (split . "=") 0) "BOXA_PROJECT_NAME" "BOXA_PROJECT_HOST_PATH"}}{{println "env" (json .)}}{{end}}{{end}}'
-_BOXA_STOP_FORCE_TEMPLATE+='{{range .HostConfig.Binds}}{{println "bind" (json .)}}{{end}}end'
+_BOXA_STOP_FORCE_TEMPLATE+='{{range .HostConfig.Binds}}{{println "bind" (json .)}}{{end}}'
+_BOXA_STOP_FORCE_TEMPLATE+='{{println "auto" (json (index .HostConfig "AutoRemove"))}}end'
 
 # Refuse before any Docker call.
 # Usage: _boxa::stop_force_refuse <reason>
@@ -5312,14 +5323,16 @@ _boxa::stop_force_query() {
 # Usage: _boxa::stop_force_read <answer>
 _boxa::stop_force_read() {
     local line index last name_marks=0 other_name=0 path_marks=0 path_binds=0 data_binds=0
-    local text='([^"\\[:cntrl:]]|\\["\\])*' docker_volume
+    local text='([^"\\[:cntrl:]]|\\["\\])*' docker_volume backslash=$'\\' path_project
+    local zero='^0001-01-01T00:00:00(\.0+)?(Z|[+-]00:00)$'
     local states='^state (created|running|paused|restarting|removing|exited|dead)$'
     local -a lines=()
     docker_volume="$(boxa::volume_name "$force_project" docker)"
     mapfile -t lines <<< "$1"
     last=$((${#lines[@]} - 1))
     force_reason="the answer of Docker is incomplete or has an unexpected form"
-    [ "$last" -ge 5 ] && [ "${lines[last]}" = end ] || return 1
+    [ "$last" -ge 6 ] && [ "${lines[last]}" = end ] || return 1
+    [[ "${lines[last - 1]}" =~ ^auto\ (true|false)$ ]] || return 1
     [[ "${lines[0]}" =~ ^id\ ([0-9a-f]{64})$ ]] || return 1
     force_id="${BASH_REMATCH[1]}"
     [[ "${lines[2]}" == "started "* ]] || return 1
@@ -5328,7 +5341,7 @@ _boxa::stop_force_read() {
     [[ "${lines[3]}" =~ $states ]] || return 1
     force_state="${BASH_REMATCH[1]}"
     force_path=''
-    for ((index = 5; index < last; index++)); do
+    for ((index = 5; index < last - 1; index++)); do
         line="${lines[index]}"
         [[ "$line" =~ ^(env|bind)\ \"$text\"$ ]] || return 1
         case "$line" in
@@ -5355,10 +5368,21 @@ _boxa::stop_force_read() {
     [ "$name_marks:$other_name" = 1:0 ] || return 1
     force_reason="it does not have exactly one BOXA_PROJECT_HOST_PATH with an absolute path"
     [ "$path_marks" -eq 1 ] && [[ "$force_path" == /* ]] || return 1
+    # The escapes that $text lets through are \\ and \". No newline gets here.
+    force_path=${force_path//"$backslash$backslash"/$'\n'}
+    force_path=${force_path//"$backslash\""/'"'}
+    force_path=${force_path//$'\n'/"$backslash"}
+    force_reason="its Project path does not belong to the Project $force_project"
+    path_project="$(boxa::names_from_path "$force_path" && printf '%s' "$BOXA_PROJECT_NAME")"
+    [ "$path_project" = "$force_project" ] || return 1
     force_reason="the Project path is not mounted at the same path"
     [ "$path_binds" -eq 1 ] || return 1
     force_reason="the volume $docker_volume is not mounted for its inner Docker"
     [ "$data_binds" -eq 1 ] || return 1
+    force_reason="it has no start time, so it was never started"
+    [[ ! "$force_started" =~ $zero ]] || return 1
+    force_reason="Docker removes it when it ends (--rm), so it would not be kept"
+    [ "${lines[last - 1]}" = "auto false" ] || return 1
     force_reason=''
 }
 
@@ -5524,9 +5548,14 @@ _boxa::stop_force_confirmed() {
 }
 
 # The confirmed end. `boxa` starts only a Container in the state `exited`
-# again, see restart_exited_container.
+# again, see restart_exited_container. The advice never has the name of the
+# Project as the first argument of `boxa`, because a Project can have the name of
+# a command, like `uninstall`. It has no command with the Project path either.
 # Usage: _boxa::stop_force_report <answered|silent>
 _boxa::stop_force_report() {
+    local folder="check that the Project path shown above is still the folder
+    of this Project, open that folder and only there run plain \`boxa\`, with no
+    argument."
     echo "Stopped by force: $force_container. The Container and all volumes were kept."
     [ "$1" != silent ] \
         || echo "  Docker did not confirm the stop in time, but the Container has ended."
@@ -5534,18 +5563,21 @@ _boxa::stop_force_report() {
   Skipped: the inner cleanup, the closeout of Allow-for and Agent-browser, the
   archive of OOM events, and the cleanup of routes and of idle Traefik and DNS.
   Look at it first:
-    docker inspect --type container $force_id
+    docker inspect --type container -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' $force_id
     docker logs --tail 200 $force_id
-  Then go on. Both ways keep the volumes:
+  Then go on. The volumes are kept:
 EOF
     if [ "$force_state" = exited ]; then
         cat <<EOF
-  - boxa $force_project
-    Starts it again. If it lacks a mount or Docker cannot start it, Boxa removes
-    it, and a new one is created at once or by the next boxa in the Project folder.
+  - To start it again, $folder
+    If it lacks a mount or Docker cannot start it, Boxa removes it and creates a
+    new one.
 EOF
     else
-        echo "  - boxa $force_project cannot start it again, because its state is $force_state."
+        cat <<EOF
+  - Its state is $force_state, so it cannot be started again. For a new one, first
+    remove it as shown below. Then $folder
+EOF
     fi
     cat <<EOF
   - boxa stop $force_project
@@ -5559,7 +5591,7 @@ EOF
 # The whole command. Always ends the process.
 # Usage: _boxa::stop_force <arguments after `stop`>
 _boxa::stop_force() {
-    local arg flags=0 spent_ms path backslash=$'\\' shown header
+    local arg flags=0 spent_ms shown header
     local force_project force_container force_answer force_reason
     local force_id force_started force_state force_path
     local -a typed=()
@@ -5586,13 +5618,15 @@ _boxa::stop_force() {
         printf -v shown '%q' "$force_project"
         _boxa::stop_force_refuse "$shown is not the exact name of a Project."
     fi
-    if [ -n "${BOXA_PROJECT_HOST_PATH+set}${BOXA_PROJECT_NAME+set}" ]; then
+    # The variables can be gone in a Container, the identity file (ADR 0011) stays.
+    if [ -n "${BOXA_PROJECT_HOST_PATH+set}${BOXA_PROJECT_NAME+set}" ] \
+        || [ -e /etc/boxa/identity.json ] || [ -L /etc/boxa/identity.json ]; then
         _boxa::stop_force_refuse "The emergency stop works only on the host, not in a Boxa Container."
     fi
     if [ ! -t 1 ] || ! picker::has_terminal; then
         _boxa::stop_force_refuse "The emergency stop needs a terminal, because a person must confirm it."
     fi
-    force_container="boxa-$force_project"
+    force_container="$(boxa::names_from_token "$force_project" && printf '%s' "$BOXA_CONTAINER_NAME")"
 
     _boxa::deadline_start "$BOXA_STOP_FORCE_TOTAL_MS"
     _boxa::capture_guarded _boxa::stop_force_identify
@@ -5602,15 +5636,11 @@ _boxa::stop_force() {
     _boxa::deadline_sample
     spent_ms="$_BOXA_DEADLINE_ELAPSED_MS"
 
-    # The escapes that _boxa::stop_force_read lets through are \\ and \".
-    path=${force_path//"$backslash$backslash"/$'\n'}
-    path=${path//"$backslash\""/'"'}
-    path=${path//$'\n'/"$backslash"}
     header="Emergency stop of the Project $force_project
   Container:    $force_container
   Full ID:      $force_id
   Started:      $force_started
-  Project path: $path
+  Project path: $force_path
 
 This is a last resort for a Container that does not answer.
 All agents and terminals in it end.

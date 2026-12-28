@@ -264,16 +264,21 @@ and it has no batch form. The ordinary `boxa stop` does not change.
   must be left unchanged by `boxa::sanitize`
   ([ADR 0005](0005-project-naming-from-sanitized-basename.md)) and is never
   converted. An upper-case name is such a name and is its own Project. The command
-  is refused in a Boxa Container and without a terminal.
+  is refused in a Boxa Container and without a terminal. A Boxa Container is told by
+  the two Project variables, and also by the identity file alone
+  ([ADR 0011](0011-boxa-aware-agent-context.md)).
 - **Before everything else.** It branches off before the sweeps, the parser and the
   shared config, so nothing of them can block it, and a refusal cannot become an
   ordinary stop or a picker.
 - **Identity.** One query by the name must show the state `running`, a full ID, a
   real start time and marks that agree with each other: the hostname is the name of
   the Project, there is exactly one `BOXA_PROJECT_NAME` with it and exactly one
-  `BOXA_PROJECT_HOST_PATH` with an absolute path, that path is mounted at itself,
-  and the volume `boxa-<project>-docker` is mounted for the inner Docker. A
-  Container that has only the name is not a target. After the confirmation the same
+  `BOXA_PROJECT_HOST_PATH` with an absolute path, the name derived from that path
+  (ADR 0005) is the typed one, the path is mounted at itself, and the volume
+  `boxa-<project>-docker` is mounted for the inner Docker. The zero time that Docker
+  has for a Container that was never started is not a start time. `AutoRemove` must
+  be false, otherwise the Container would not stay. A Container that has only the
+  name is not a target. After the confirmation the same
   query by the full ID must give the same answer as a whole.
 - **Limits.** 3 s for each of the three queries, 10 s of grace and 25 s for the
   `docker stop` call, and 36 s for all of them together with 0.5 s for the end of
@@ -293,11 +298,19 @@ One query by the full ID after the stop decides:
 
 There is never a second stop, a `docker kill`, a removal or a start.
 
+The advice after a confirmed end never has the name of the Project as the first
+argument of `boxa`, because a Project can have the name of a command: for a Project
+`uninstall` that would be the uninstall. It says to check and open the Project folder
+and to run plain `boxa` there. It has no command with the Project path.
+
 Docker has no "stop this ID only if it is still this run". A Container that is
 started again between the second check and the stop is stopped. This is documented
 and not solved.
 
-Proven only with a fake `docker`, in `tests/test_stop_force_pty.py`. Not verified:
-the answers of a real engine to these queries, how it behaves under real memory
-pressure, and the start after such a stop. A real engine can also be blocked so
+Proven only with a fake `docker`, in `tests/test_stop_force_pty.py`. The query alone
+was also run on the Docker CLI and engine 29.10.2 inside a Boxa Container, on an
+offline inner container, by name and by full ID. Not verified: the answers of Docker
+Desktop on the host, the mounts of a real Container there with its named volumes,
+WSL, macOS, how an engine behaves under real memory pressure, and the start after
+such a stop. A real engine can also be blocked so
 much that no stop works. That is host check H5 of the memory pressure plan.

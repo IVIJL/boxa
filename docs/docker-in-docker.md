@@ -363,7 +363,8 @@ answer, when `boxa stop <project>` ends with `UNKNOWN` again and again. It does 
 prevent anything, and it needs a Docker that still answers. Nothing in Boxa calls
 it by itself.
 
-It works only on the host and on a terminal. The name must be the exact name of the
+It works only on the host and on a terminal. Where `/etc/boxa/identity.json` exists,
+it is a Boxa Container and not the host. The name must be the exact name of the
 Project, as `boxa ls` shows it after `boxa-`. A path, a missing name, a second name
 and any other flag are refused. Before anything is done it shows the Container, its
 full ID, its start time and the Project path, and you type the name of the Project
@@ -380,8 +381,10 @@ Then Docker gets one `docker stop` with a grace of 10 s, by the full ID:
 
 It refuses a Container that only has the right name. The hostname, the name and the
 path of the Project in its environment, the mount of that path and the volume of its
-inner Docker must fit too. A Container that is not running, or that was replaced,
-started again or changed while you typed, is left alone.
+inner Docker must fit too, and the last folder of that path must give the name of the
+Project. A Container that was never started, or that Docker would remove when it ends
+(`--rm`), is refused. One that is not running, or that was replaced, started again or
+changed while you typed, is left alone.
 
 Exit status 0 means only that this command sent its stop and the same run of the
 Container has ended. Everything else is 1 and says what was not done, also for a
@@ -391,13 +394,23 @@ look at the state before you do anything else.
 
 ### After an emergency stop
 
-1. Look at the stopped Container while it is there: `docker inspect` and
-   `docker logs` with the printed full ID.
+1. Look at the stopped Container while it is there. The report prints two commands
+   with its full ID. The first reads only the state, the exit code, the OOM mark and
+   the end time, the second the last 200 lines of the log:
+
+   ```
+   docker inspect --type container -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' <full ID>
+   docker logs --tail 200 <full ID>
+   ```
+
 2. Go on in one of two ways. Both keep the volumes.
-   - `boxa <project>` starts the same Container again. If it lacks a mount that
-     Boxa needs now, or Docker cannot start it, Boxa removes it. A new one is
-     created at once or by the next `boxa` in the Project folder. In the state
-     `dead` it cannot be started.
+   - To start the same Container again, check that the Project path shown at the
+     confirmation is still the folder of this Project. Open that folder and only
+     there run plain `boxa`, with no argument. Do not give it the name of the
+     Project: a Project can have the name of a command, like `uninstall`. If the
+     Container lacks a mount that Boxa needs now, or Docker cannot start it, Boxa
+     removes it and creates a new one. In the state `dead` it cannot be started
+     again.
    - `boxa stop <project>` archives OOM events, closes an Agent-browser session that
      is left on the host and removes the Container. The inner cleanup is not
      possible any more, so the records of the Inner containers stay in the Project's
@@ -418,9 +431,11 @@ the same ID between the last check and the stop is stopped.
 Ctrl+C after the stop was sent ends only `boxa`. Docker goes on with the stop.
 
 All of this is proven only with a fake `docker`, in `tests/test_stop_force_pty.py`,
-and not on a real engine or under memory pressure. If Docker does not show the mounts
-of the Container as `boxa` passed them, the command refuses it. The decision is in
-the fifth amendment of
+and not under memory pressure. Only the query was also run on a real engine, Docker
+29.10.2 inside a Boxa Container. It was not run against the Docker of a host, so not
+with Docker Desktop on WSL or on macOS. If Docker does not show the mounts of the
+Container as `boxa` passed them, the command refuses it. The decision is in the
+fifth amendment of
 [ADR 0035](adr/0035-compose-aware-inner-shutdown.md#fifth-amendment-2026-12-28-the-manual-emergency-stop).
 
 ## Windows shutdown hook

@@ -56,6 +56,7 @@ OTHER_ID = "c3" * 32
 STARTED = "2026-12-28T10:00:00.123456789Z"
 LATER = "2026-12-28T11:00:00.5Z"
 PATH = "/home/u/app"
+IDENTITY = "/etc/boxa/identity.json"
 
 BY_NAME = "inspect boxa-app"
 BY_ID = f"inspect {ID}"
@@ -73,6 +74,7 @@ CANCELLED = "Cancelled. No stop was sent.\n"
 ORDINARY = ("q) Cancel", "Nothing is stopped before you choose", "Stopping container")
 
 SILENT = "exec sleep 30\n"
+HANGS = f"echo hanging >&2; {SILENT}"
 FAILS = "echo 'Error response from daemon: boom' >&2; exit 1\n"
 
 # Limits for the cases that wait for real, in ms.
@@ -100,6 +102,7 @@ def answer(
         "/home/u/.gitconfig:/home/node/.gitconfig-host:ro",
         f"{PATH}:{PATH}",
     ),
+    auto: tuple[str, ...] = ("auto false",),
 ) -> str:
     def text(value: str) -> str:
         return json.dumps(value, ensure_ascii=False)
@@ -113,8 +116,21 @@ def answer(
             f"hostname {text(hostname)}",
             *(f"env {text(value)}" for value in env),
             *(f"bind {text(value)}" for value in binds),
+            *auto,
             "end\n",
         ]
+    )
+
+
+def answer_of(project: str, path: str, ident: str = ID, state: str = "running") -> str:
+    """The answer for the Container of <project> with the Project path <path>."""
+    return answer(
+        ident=ident,
+        name=f"/boxa-{project}",
+        state=state,
+        hostname=project,
+        env=(f"BOXA_PROJECT_NAME={project}", f"BOXA_PROJECT_HOST_PATH={path}"),
+        binds=(f"boxa-{project}-docker:/home/node/.local/share/docker", f"{path}:{path}"),
     )
 
 
@@ -129,10 +145,13 @@ class StopForcePtyTest(BoxaPtyTestCase):
         cls.cli = cls._copy("real", {})
         cls.short = cls._copy("short", SHORT)
         cls.tight = cls._copy("tight", TIGHT)
+        cls.identity = os.path.join(cls.copies.name, "identity.json")
+        cls.boxed = cls._copy("boxed", {}, cls.identity)
 
     @classmethod
-    def _copy(cls, name: str, limits: dict[str, int]) -> str:
-        """The CLI with other limits and a sweep script that does nothing."""
+    def _copy(cls, name: str, limits: dict[str, int], identity: str = IDENTITY) -> str:
+        """The CLI with other limits, maybe another path of the identity file, and
+        a sweep script that does nothing."""
         root = os.path.join(cls.copies.name, name)
         os.makedirs(os.path.join(root, "scripts"))
         shutil.copy(os.path.join(ROOT, "docker-run.sh"), root)
@@ -151,7 +170,14 @@ class StopForcePtyTest(BoxaPtyTestCase):
             assert count == 1, key
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
-        return os.path.join(root, "docker-run.sh")
+        cli = os.path.join(root, "docker-run.sh")
+        if identity != IDENTITY:
+            with open(cli, encoding="utf-8") as fh:
+                text = fh.read()
+            assert IDENTITY in text
+            with open(cli, "w", encoding="utf-8") as fh:
+                fh.write(text.replace(IDENTITY, identity))
+        return cli
 
     def setUp(self) -> None:
         super().setUp()
@@ -175,16 +201,7 @@ class StopForcePtyTest(BoxaPtyTestCase):
             path = os.path.join(self.fake, name)
             shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
         os.makedirs(os.path.join(self.fake, "objects"))
-        self.other = answer(
-            ident=OTHER_ID,
-            name="/boxa-other",
-            hostname="other",
-            env=("BOXA_PROJECT_NAME=other", "BOXA_PROJECT_HOST_PATH=/home/u/other"),
-            binds=(
-                "boxa-other-docker:/home/node/.local/share/docker",
-                "/home/u/other:/home/u/other",
-            ),
-        )
+        self.other = answer_of("other", "/home/u/other", OTHER_ID)
         self._object(answer())
         self._object(self.other, OTHER_ID)
 
@@ -214,6 +231,11 @@ class StopForcePtyTest(BoxaPtyTestCase):
                 # Only the two filtered variables may come out.
                 self.assertEqual(query[1].count(".Config.Env"), 1)
                 self.assertIn('{{if eq (index (split . "=") 0) "BOXA_PROJECT_NAME"', query[1])
+                self.assertTrue(
+                    query[1].endswith(
+                        '{{println "auto" (json (index .HostConfig "AutoRemove"))}}end'
+                    )
+                )
                 call = f"inspect {query[2]}"
             shown.append(call)
         return shown
@@ -283,34 +305,46 @@ class StopForcePtyTest(BoxaPtyTestCase):
         self.assertEqual(waiting, [], text)
         return os.waitstatus_to_exitcode(status), text
 
-    def _force(self, calls: list[str], code: int = 1, **options: object) -> str:
+    def _force(
+        self, calls: list[str], code: int = 1, project: str = "app", **options: object
+    ) -> str:
         """Run the emergency stop and compare all calls from the entry on."""
         before = self._home()
-        args = options.pop("args", ["stop", "app", "--force"])
+        args = options.pop("args", ["stop", project, "--force"])
         got, output = self._run(args, **options)  # type: ignore[arg-type]
         self.assertEqual(self._calls(), calls, output)
         self.assertEqual(got, code, output)
         self.assertEqual(self._home(), before, output)
         for text in ORDINARY:
             self.assertNotIn(text, output)
-        self.assertEqual(SUCCESS in output, code == 0, output)
+        success = SUCCESS.replace("boxa-app", f"boxa-{project}")
+        self.assertEqual(success in output, code == 0, output)
         with open(os.path.join(self.fake, "objects", OTHER_ID), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), self.other)
         return output
 
     def _confirm(
         self, calls: list[str], code: int = 1, change: Callable[[], object] | None = None,
-        **options: object,
+        project: str = "app", **options: object,
     ) -> str:
         """The same with the right name typed, after <change> at the prompt."""
 
         def step(_pid: int) -> bytes:
-            self.assertEqual(self._calls(), [BY_NAME])
+            self.assertEqual(self._calls(), [f"inspect boxa-{project}"])
             if change:
                 change()
-            return b"app\n"
+            return f"{project}\n".encode()
 
-        return self._force(calls, code, steps=((PROMPT, step),), **options)
+        prompt = PROMPT.replace("(app)", f"({project})")
+        return self._force(calls, code, project, steps=((prompt, step),), **options)
+
+    def _stop_project(self, project: str, path: str) -> str:
+        """A confirmed end of <project> with the Project path <path>."""
+        self._reset()
+        self._object(answer_of(project, path))
+        output = self._confirm([f"inspect boxa-{project}", BY_ID, STOP, BY_ID], 0, project=project)
+        self.assertIn(f"  Project path: {path}\n", output)
+        return output
 
     # --- A confirmed end -----------------------------------------------------
 
@@ -338,9 +372,7 @@ class StopForcePtyTest(BoxaPtyTestCase):
                     self.assertIn(text, before)
                 for text in (
                     SUCCESS,
-                    f"docker inspect --type container {ID}\n",
                     f"docker logs --tail 200 {ID}\n",
-                    "  - boxa app\n",
                     "  - boxa stop app\n",
                     "The Inner containers were not shut down cleanly.",
                 ):
@@ -350,21 +382,53 @@ class StopForcePtyTest(BoxaPtyTestCase):
                 with open(os.path.join(self.fake, "objects", ID), encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), answer(state="exited"))
 
-    def test_path_with_special_characters(self) -> None:
-        path = '/home/u/My "app" \\old & [x]'
-        self._object(
-            answer(
-                env=("BOXA_PROJECT_NAME=app", f"BOXA_PROJECT_HOST_PATH={path}"),
-                binds=("boxa-app-docker:/home/node/.local/share/docker", f"{path}:{path}"),
-            )
+    def _assert_advice(self, output: str, project: str, path: str) -> None:
+        """Only the text of the report. No printed command is ever run."""
+        self.assertNotRegex(output, rf"\bboxa\s+['\"]?{re.escape(project)}\b")
+        report = output.partition("Stopped by force: ")[2]
+        self.assertNotIn(path, report)
+        self.assertEqual(re.findall(r"\bboxa +(\S+)", report), ["stop"])
+        self.assertIn(f"  - boxa stop {project}\n", report)
+        self.assertIn(
+            "check that the Project path shown above is still the folder\n"
+            "    of this Project, open that folder and only there run plain `boxa`, with no\n"
+            "    argument.\n",
+            report,
         )
-        output = self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0)
-        self.assertIn(f"  Project path: {path}\n", output)
+        self.assertEqual(
+            re.findall(r"docker inspect.*", report),
+            [
+                "docker inspect --type container -f '{{.State.Status}} {{.State.ExitCode}}"
+                f" {{{{.State.OOMKilled}}}} {{{{.State.FinishedAt}}}}' {ID}"
+            ],
+        )
+
+    def test_advice_is_safe_for_any_name(self) -> None:
+        for project in ("uninstall", "prune", "app"):
+            with self.subTest(project=project):
+                path = f"/home/u/{project}"
+                output = self._stop_project(project, path)
+                self._assert_advice(output, project, path)
+                self.assertIn("  - To start it again, check", output)
+                self.assertIn("If it lacks a mount or Docker cannot start it, Boxa removes", output)
+
+    def test_path_with_special_characters(self) -> None:
+        self._stop_project("app", '/home/u/My "work" \\old & [x]/app')
+
+    def test_name_is_the_one_of_the_path(self) -> None:
+        for project, path in (
+            ("App", "/work/App"),
+            ("foo-bar", "/work/Foo X/other & stuff/foo_bar"),
+        ):
+            with self.subTest(project=project):
+                self._stop_project(project, path)
 
     def test_dead_container_is_an_end_without_a_restart(self) -> None:
         self._write("stop", "set_state dead\n")
         output = self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0)
-        self.assertIn("boxa app cannot start it again, because its state is dead.", output)
+        self._assert_advice(output, "app", PATH)
+        self.assertIn("Its state is dead, so it cannot be started again.", output)
+        self.assertNotIn("To start it again", output)
 
     def test_time_at_the_prompt_does_not_count(self) -> None:
         self._confirm(
@@ -391,7 +455,7 @@ class StopForcePtyTest(BoxaPtyTestCase):
             [".", "--force"],
             ["_", "--force"],
             ["a.b", "--force"],
-            ["a_b", "--force"],
+            ["foo_bar", "--force"],
             ["app\n", "--force"],
             ["/home/u/app", "--force"],
             ["./app", "--force"],
@@ -420,6 +484,21 @@ class StopForcePtyTest(BoxaPtyTestCase):
                 output = self._force([], env={key: "x"})
                 self.assertIn("works only on the host", output)
 
+    def test_identity_file_means_a_container(self) -> None:
+        self.assertFalse({"BOXA_PROJECT_HOST_PATH", "BOXA_PROJECT_NAME"} & set(self.env))
+        for label, make in (
+            ("file", lambda: self._write(self.identity, "{}\n")),
+            ("dangling link", lambda: os.symlink("missing", self.identity)),
+        ):
+            with self.subTest(label=label):
+                make()
+                try:
+                    output = self._force([], cli=self.boxed)
+                finally:
+                    os.unlink(self.identity)
+                self.assertIn("works only on the host", output)
+                self.assertNotIn(INTRO, output)
+
     def test_needs_a_terminal(self) -> None:
         errors = os.path.join(self.fake, "errors")
         for options in (
@@ -443,6 +522,39 @@ class StopForcePtyTest(BoxaPtyTestCase):
                 got, output = self._run(["stop", *args])
                 self.assertEqual((got, self._calls()), (0, []), output)
                 self.assertIn("boxa stop <project> --force", output)
+
+    def test_target_that_must_not_be_stopped(self) -> None:
+        """Each of these is a refusal with its own reason, before the prompt."""
+        name = "BOXA_PROJECT_NAME=app"
+        data = "boxa-app-docker:/home/node/.local/share/docker"
+        form = "the answer of Docker is incomplete or has an unexpected form"
+        other = "its Project path does not belong to the Project app"
+        never = "it has no start time, so it was never started"
+        for label, text, reason in (
+            ("path of another", answer_of("app", "/work/other"), other),
+            ("path in other case", answer_of("app", "/work/App"), other),
+            ("path without a name", answer(
+                env=(name, "BOXA_PROJECT_HOST_PATH=/"), binds=(data, "/:/")
+            ), other),
+            ("zero start", answer(started="0001-01-01T00:00:00Z"), never),
+            ("zero start, fraction", answer(started="0001-01-01T00:00:00.000000000Z"), never),
+            ("auto-remove", answer(auto=("auto true",)), "Docker removes it when it ends (--rm)"),
+            ("auto missing", answer(auto=()), form),
+            ("auto malformed", answer(auto=("auto null",)), form),
+            ("auto quoted", answer(auto=('auto "false"',)), form),
+            ("auto doubled", answer(auto=("auto false", "auto false")), form),
+            ("auto both", answer(auto=("auto true", "auto false")), form),
+        ):
+            with self.subTest(label=label):
+                self._reset()
+                self._object(text)
+                output = self._force([BY_NAME])
+                self.assertIn(
+                    "UNVERIFIED: boxa-app is not verified as the Container of the Project app: "
+                    f"{reason}", output,
+                )
+                self.assertIn(f"No stop was sent.\n{CHECK}boxa-app\n", output)
+                self.assertNotIn(INTRO, output)
 
     def test_unverified_target_is_not_offered(self) -> None:
         name = "BOXA_PROJECT_NAME=app"
@@ -560,6 +672,7 @@ class StopForcePtyTest(BoxaPtyTestCase):
             ("restarted", lambda: self._object(answer(started=LATER)), "not as shown above"),
             ("renamed", lambda: self._object(answer(name="/old")), "not as shown above"),
             ("mark", lambda: self._object(answer(hostname="x")), "not as shown above"),
+            ("auto", lambda: self._object(answer(auto=("auto true",))), "not as shown above"),
             ("empty", lambda: self._object(""), "not as shown above"),
             ("ended", lambda: self._object(answer(state="exited")),
              "has ended meanwhile, its state is exited.\n  Nothing was done."),
@@ -669,6 +782,21 @@ class StopForcePtyTest(BoxaPtyTestCase):
         self.assertIn(
             f"  Check after an interrupt: {CHECK.partition(': ')[2]}{ID}\n", output
         )
+
+    def test_interrupt_of_a_hanging_query(self) -> None:
+        typed = ((PROMPT, b"app\n"),)
+        for number, steps, calls in (
+            (1, (), [BY_NAME]),
+            (2, typed, [BY_NAME, BY_ID]),
+            (3, typed, [BY_NAME, BY_ID, STOP, BY_ID]),
+        ):
+            with self.subTest(number=number):
+                self._reset()
+                self._write(f"inspect-{number}", HANGS)
+                output = self._force(
+                    calls, -signal.SIGINT, steps=(*steps, ("hanging", b"\x03"))
+                )
+                self.assertNotIn("Stopped by force", output)
 
     # --- Other commands ------------------------------------------------------
 

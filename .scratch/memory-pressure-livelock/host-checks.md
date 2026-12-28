@@ -91,20 +91,27 @@ template should give. These steps are what the fakes cannot show:
   Container and compare its lines with what the suite assumes. One line each for
   the ID, the name, the start time, the state and the hostname, only the two
   `BOXA_PROJECT_` variables from the environment, every `-v` as Docker shows it in
-  `HostConfig.Binds`. Do this on WSL and later on native Linux and on Docker
-  Desktop for macOS. If Docker shows the Project path or the volume in another
-  form than `boxa` passed it, the command refuses every real Project, and that is
-  a finding, not a reason to loosen the check.
+  `HostConfig.Binds`, then one line `auto false` from `HostConfig.AutoRemove`. Do
+  this on WSL and later on native Linux and on Docker Desktop for macOS. If Docker
+  shows the Project path or the volume in another form than `boxa` passed it, or no
+  plain `false` for `AutoRemove`, the command refuses every real Project, and that
+  is a finding, not a reason to loosen the check. Codex ran the template on Docker
+  29.10.2 inside the development Box against its own offline inner object. That
+  does not replace this step: the host form of the binds with a named volume is
+  not seen yet.
 - Refusals on the host with zero Docker calls: a path, a name from the current
-  directory, `--clean`, `--all`, no terminal, the command inside a Container.
+  directory, `--clean`, `--all`, no terminal, the command inside a Container, where
+  `/etc/boxa/identity.json` alone must be enough.
 - A Container with the right name and without the marks, made by hand for this
-  check, is refused.
+  check, is refused. So is one made with `--rm`, and one that was created and
+  never started.
 - The approved stop itself: the time from the confirmation to the end, the state
   and the exit code of the Container, the same ID in `docker ps -a`, the same list
   of volumes before and after, no call to an unrelated Project, no sweep started.
-- After it: `boxa <project>` starts the same Container, the state of the Inner
-  containers and of a sentinel file written before the stop, then an ordinary
-  `boxa stop <project>` and what it removes.
+- After it: plain `boxa` in the Project folder, as the report says, starts the same
+  Container. Never the name of the Project as the first argument. Then the state
+  of the Inner containers and of a sentinel file written before the stop, then an
+  ordinary `boxa stop <project>` and what it removes.
 - Not on a live Project and not under real memory pressure. A blocked engine and
   a late answer stay with doubles.
 
