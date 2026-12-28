@@ -102,7 +102,7 @@ step_restarts() {
 step_host() { candidate modes.cjs candidate host; }
 # One browser, never closed, and the client changes under it: package, compiled, package.
 step_switch() {
-  api
+  candidate modes.cjs candidate hostChosen
   start candidate
   browser
   run modes.cjs candidate hostSwitched

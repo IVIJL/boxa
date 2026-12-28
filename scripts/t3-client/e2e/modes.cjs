@@ -156,6 +156,15 @@ const parts = {
       await wait(1000);
     }
   },
+  /** Supervised on HOST by hand, whatever an earlier step left there. */
+  async hostChosen(tab) {
+    for (const title of HOST) {
+      await open(tab, title);
+      await knownMode(tab, title);
+      await choose(tab, "Supervised");
+      await wait(1000);
+    }
+  },
   /** After a switch, in the tab where Supervised was chosen. */
   async hostSwitched(tab) {
     for (const title of HOST) {

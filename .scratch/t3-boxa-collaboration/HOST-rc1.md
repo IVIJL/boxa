@@ -1,7 +1,7 @@
 # Trying RC1 of the new Lab client on the WSL host
 
 Package `0.1.18-boxa.rc1`, client digest
-`99c05faa3c33439972c5be96b24b7e2082a54c7b3ae550de92d4fb1109b50392`.
+`29cafcae78f74ece618a64a2c0b34dc13257a9cb476cfdf3e99193e66c5257fa`.
 Run every command in a WSL terminal, outside the Lab. **Stopping the Lab ends every
 turn that runs in it.** The database, the T3 server and the settings stay the same with
 both clients, so there is nothing to migrate and no backup to restore.

@@ -96,3 +96,23 @@ call `scripts/t3.py`, not `docker-run.sh`, and of `boxa update` and `boxa doctor
 - A killed install can leave up to 0.6 GB in `web-client/` until the next install.
 - `boxa t3 install --lab` and `boxa doctor --fix t3-lab` cannot repair a damaged new client. They say what to do.
 - After an upgrade of T3 the new client refuses to start until its matching package is installed. The return works.
+
+### Final package, 2026-12-28
+
+Built from `6e16c9d`, after the review and its two fixes (a raise from another tab, a wrong package). It keeps the
+name `0.1.18-boxa.rc1` and replaces the package described above, which was never installed anywhere.
+
+- Archive SHA-256 `eb8534a7745727b01fad8c1c4091fbc4520c6b0520e2d962ee7a2d92096486de`, 80,813,305 bytes.
+- Client digest `29cafcae78f74ece618a64a2c0b34dc13257a9cb476cfdf3e99193e66c5257fa`.
+- Two clean builds: the same archive, list of files and client digest.
+- Installer: 15 tests pass. The tests of the Lab, `boxa t3` and the host's Python pass.
+- Browser, installed and started by the product: `seed`, `install`, `modes`, `switch`, `lowered`, `paths` and
+  `server` pass, 174 expectations. Highest use of the whole Boxa 4,023 MiB in the build, 2,330 MiB in the browser.
+
+**The complete run of 18 steps was on the package before the two fixes.** The other steps did not run on this one.
+
+`switch` failed once through the test: it relied on the step `host`, which was not in this run, to leave HOST in
+Supervised. It now chooses that itself. Its two threads were made anew for the second try.
+
+Not covered in the browser: another tab raises a thread and this one presses "Send now" within 2 s. Two tries failed in
+the test, because a mode picked in T3 stays in that tab's draft until it sends. Only the module tests cover this fix.
