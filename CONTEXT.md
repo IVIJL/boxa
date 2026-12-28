@@ -638,8 +638,9 @@ _Avoid_: memory quota, RAM cap
 
 **Memory+swap limit**:
 The total RAM-plus-swap a **Container** may consume. Equal to the
-**Memory limit** by default, so a runaway process is OOM-killed
-immediately instead of dragging the host into swap thrashing. Raising
+**Memory limit** by default, so a runaway process is held at that cap
+without dragging the host into swap thrashing; an OOM kill can follow,
+not necessarily at once. Raising
 it above the **Memory limit** grants exactly the difference as swap.
 _Avoid_: swap limit (the value is a total, not an amount of swap)
 
@@ -670,6 +671,13 @@ entering a band and re-arms only
 after usage falls back below it, so a Project hovering at a threshold
 warns once, not continuously.
 _Avoid_: memory pressure (PSI is a different kernel concept)
+
+**Memory stall report**:
+The after-the-fact notice to an agent that its **Project** spent a large part
+of the time between two hook runs frozen waiting for memory (PSI `full`),
+with or without an OOM kill and at any **Effective memory usage**. Given once
+per incident, when a tool returns. It names a probable cause, never a culprit.
+_Avoid_: Memory warning (the usage bands), OOM report
 
 ### Jobs
 
