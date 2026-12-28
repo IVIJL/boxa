@@ -43,3 +43,8 @@ The owner gets one local package and can switch the stopped Lab to it and back.
 [Issue 17](17-terminal.md)
 
 ## Comments
+
+From issue 16: the Lab's real start must write `look` into the `boxa-lab` meta tag.
+So far only `scripts/t3-client/e2e/start.py` does. The browser step `panel` in
+`e2e/steps.sh` was simplified and has not run since.
+From issue 15: its host checks belong into `HOST-rc1.md`.
