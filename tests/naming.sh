@@ -60,6 +60,20 @@ assert_eq "sanitize trim leading"    "x"          "$(boxa::sanitize "-x")"
 assert_eq "sanitize trim trailing"   "x"          "$(boxa::sanitize "x-")"
 assert_eq "sanitize idempotent"      "my-app"     "$(boxa::sanitize "$(boxa::sanitize "my app")")"
 
+# --- boxa::is_project_name -------------------------------------------------
+
+is_project_name() { if boxa::is_project_name "$1"; then echo yes; else echo no; fi; }
+for name in app 7 my-app A1-b2-C3 a-b-c-d; do
+    assert_eq "is_project_name '$name'" yes "$(is_project_name "$name")"
+done
+for name in "" foo.bar foo_bar -app app- - -- foo--bar "foo bar" více foo/bar $'foo\n' -n -e; do
+    assert_eq "is_project_name '${name//$'\n'/\\n}'" no "$(is_project_name "$name")"
+    # What sanitize makes of it is another name, and a valid one or none.
+    sanitized="$(boxa::sanitize "$name")"
+    assert_eq "is_project_name agrees with sanitize of '${name//$'\n'/\\n}'" yes \
+        "$([ -n "$sanitized" ] && is_project_name "$sanitized" || echo yes)"
+done
+
 # --- boxa::volume_name -----------------------------------------------------
 
 assert_eq "volume_name history"      "boxa-foo-history"   "$(boxa::volume_name foo history)"

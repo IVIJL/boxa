@@ -154,11 +154,14 @@ The configured grace is the largest sum of stop grace periods in one group. A
 group is one Compose project, or all unmanaged Inner containers together. A
 container without a configured grace counts as 10 s. If one has an unlimited
 (negative) stop timeout, no finite limit is known, so the cleanup does not start
-and the Container is not stopped. This counts for an ended Inner container too.
-Stop and remove it yourself first. Without Inner containers the grace is 0. The list and the details of the Inner containers must both be read
-without an error and in full. They are read a second time within the same 10 s,
-because an Inner container can end in between. If the grace is still not known,
-the cleanup does not start and the Container is not stopped.
+and the Container is not stopped. This counts for an Inner container that has
+already ended too, although nothing would have to wait for it: `boxa stop` does
+not read the state of the Inner containers here. Stop and remove it yourself
+first. Without Inner containers the grace is 0. The list and the details of the
+Inner containers must both be read without an error and in full. They are read a
+second time within the same 10 s, because an Inner container can end in between.
+If the grace is still not known, the cleanup does not start and the Container is
+not stopped.
 
 No step is cut short for a caller that waits less. T3 Lab waits 480 s for
 `boxa stop`. When the stop of one Container can take longer than that, a note
@@ -171,9 +174,11 @@ general line. It also passes only the name of the Project. Lab checks the
 Container ID before and after the call, and `boxa stop` chooses and checks its
 own target. These are separate readings.
 
-An outer Container with an unlimited stop timeout is not stopped either. `boxa
-stop` prints a `docker stop -t <seconds>` command with which you can choose a limit
-yourself. One that has already ended is only removed. A Container without a stop
+An outer Container with an unlimited stop timeout is not stopped either. Boxa
+creates its Containers with 45 s, so such a one was not made by `boxa`. A direct
+`docker stop` skips the inner cleanup, so `boxa stop` does not suggest it. One that
+has already ended gets no `docker stop`. Its identity and its state are checked as
+for every other one, and then it is only removed. A Container without a stop
 timeout has Docker's default of 10 s.
 
 ### Result of the steps inside
@@ -184,11 +189,23 @@ helper and the cleanup itself therefore acknowledge their own end to `boxa stop`
 This works with a Container of any age.
 
 If the cleanup says that it failed, the outer stop and the removal go on with an
-error. If the client ends without that message, `boxa stop` looks once at the same
-Container. If it has ended or is paused, the stop goes on as it does for these
-states. If it still runs, the result is `UNKNOWN`: the step may still run inside,
-so nothing more is done to the Container, no data is deleted and the cleanup is
-not run a second time.
+error. Exactly one complete and valid message counts. An invalid one or a second
+one, also with the same result, is the same as none.
+
+If the client ends without that message, `boxa stop` looks once at the same
+Container. If it has ended, is paused or is restarting, the stop goes on as it does
+for these states. If it still runs, the result is `UNKNOWN`: the step may still
+run inside, so nothing more is done to the Container, no data is deleted and the
+cleanup is not run a second time. The client statuses 123 and 124 are reserved for
+"no answer in time", so with them the result is `UNKNOWN` also after a complete
+message.
+
+The helper of the Boxa checkout is used only for a Container that has none, as
+with an image from before the helper. Only a proven absence counts: nothing is at
+the path, and its directory can be searched. If the helper is there but cannot be
+used, for example because it is not executable, or if there is none at all, no
+cleanup ran. That is not a failed cleanup: the Container is not stopped or removed
+and no data is deleted. The message has a command to check it.
 
 ### Checks of the target
 
@@ -210,13 +227,21 @@ start time:
 
 Only a complete answer without an error counts. The listing for a named Project
 must be empty or have exactly one row with exactly its name. In the listing of all
-Projects no name and no ID may come twice, and every name must be one of a
-Project. The start time must be a real RFC 3339 time, the state one that Docker
-knows, and the stop timeout a number or not set. Anything else stops nothing and
-opens no picker.
+Projects no name and no ID may come twice, and every name must be `boxa-` and a
+name that Boxa gives to a Project: letters, digits and single dashes inside
+([ADR 0005](adr/0005-project-naming-from-sanitized-basename.md)). `boxa-foo.bar`
+is not taken for `boxa-foo-bar`. A valid name is no proof that Boxa made the
+Container. If the listing does not fit, nothing is done to any Container and no
+picker opens. The message names such a Container. One Project can still be stopped
+by its name.
 
-A Container counts as gone only
-when Docker successfully lists nothing under its ID and nothing under its name.
+The details of each listed Container are read one by one. The start time must be a
+real RFC 3339 time, the state one that Docker knows, and the stop timeout a number
+or not set. If the details of one target do not fit, only that target is left
+alone. With `--all` the healthy ones go on.
+
+A Container counts as gone only when Docker successfully lists nothing under its
+ID and nothing under its name.
 Every step uses the full ID. The state of an Agent-browser session has only the
 name of the Container, so the closeout gets the verified ID for its work inside
 the Container.
@@ -239,7 +264,10 @@ check and its action stays:
 4. The name is checked once more, then the routes and after them the HTTPS files
    are deleted one after another. One that does not exist is fine. Before each one
    the main `boxa` process must still run.
-5. Only then `Stopped + data removed:` is printed.
+5. Only then, and if the main `boxa` process still runs, `Stopped + data removed:`
+   is printed. If that process ended meanwhile, no success is reported and idle
+   Traefik and DNS are left alone. A deletion that had already started is not
+   taken back by this check.
 
 The first missing answer or error in steps 2 to 4 ends the deletion. Then stdout
 has the plain `Stopped:` line, because the Container is gone. Stderr says
@@ -247,8 +275,10 @@ has the plain `Stopped:` line, because the Container is gone. Stderr says
 was not touched. After an error in steps 2 and 3 the routes and the HTTPS files
 stay. After an error of one of these files the message says that all volumes are
 deleted but not all of the files, for example because their directory is
-read-only. Fix the cause first, then use `boxa remove <project>` for the rest. That
-command deletes these files without reporting an error, so check them after it.
+read-only. It has a command that checks exactly these paths. Remove the cause and
+delete the files yourself. `boxa remove <project>` is another option, but no sure
+one: it also deletes the forge and SSH settings of the Project, and it deletes
+these files without reporting an error.
 
 `boxa` holds no lock while it creates a Container, so there is none that
 `boxa stop` could take here. T3 has its own lock for each Project, but Lab already
@@ -262,23 +292,25 @@ Container already uses. Do not start a Project while its data is being deleted.
 | Situation | What happens | Exit |
 | --- | --- | --- |
 | Ended and removed | `Stopped:` | 0 |
-| The inner cleanup of a verified Container said that it failed, or the Container is paused | outer stop and removal go on, with an error | 1 |
+| The inner cleanup of a verified Container said that it failed, or the Container is paused or restarting | outer stop and removal go on, with an error | 1 |
 | The configured stop grace of the Inner containers cannot be read in full | `UNKNOWN`: no inner cleanup, no outer stop, no removal | 1 |
-| The Container or an Inner container has an unlimited stop timeout | an own error, nothing is done to it. If the Container has already ended, it is removed | 1, or 0 if ended |
-| The Docker client of a step inside ended without the result of that step, and the Container still runs | `UNKNOWN`: no outer stop, no removal, no data deleted, no second cleanup. The step may still run inside | 1 |
-| Docker answers a check of the target with an error or with unusable data | `UNVERIFIED`: nothing more is done to it, also not by its name | 1 |
+| The Container or an Inner container has an unlimited stop timeout | an own error, nothing is done to it. If the outer Container has already ended, it is only removed, without a `docker stop` | 1, or 0 if ended |
+| The shutdown helper of the Container cannot be used or started, or neither the Container nor the checkout has one | an own error, no cleanup ran: no outer stop, no removal, no data deleted | 1 |
+| The Docker client of a step inside ended without one valid result of that step, and the Container still runs | `UNKNOWN`: no outer stop, no removal, no data deleted, no second cleanup. The step may still run inside | 1 |
+| Docker answers a check of the target with an error or with unusable data | `UNVERIFIED`: nothing more is done to it, also not by its name. The healthy ones of a batch go on | 1 |
 | The Container or the inner cleanup gives no answer in time | `UNKNOWN`: no outer stop, no removal, no data deleted. The cleanup may still run inside | 1 |
 | The outer stop gives no answer in time | if the same Container has ended, the removal goes on. Otherwise `UNKNOWN`, nothing is removed | 0 or 1 |
 | Docker answers the outer stop with an error | if the same Container has ended, the removal goes on. Otherwise an error, nothing is removed | 1 |
 | The OOM archiving or the removal gives no answer in time | `UNKNOWN`, no data deleted | 1 |
-| Docker refuses the removal | an error: stopped but not removed. No `Stopped:`, no data deleted | 1 |
+| Docker answers the removal with an error | an error: the removal is not confirmed. No `Stopped:`, no data deleted | 1 |
 | With `--clean` the removal or the free name is not proven | `UNKNOWN` or `UNVERIFIED`, no data deleted, no `Stopped:` | 1 |
 | With `--clean` a step after that proof fails or gives no answer | `Stopped:` and `INCOMPLETE`: the deletion ends there | 1 |
 | The result of a step got lost, for example its process was killed | `UNKNOWN`: nothing more is done to that Container | 1 |
 | Somebody else removed the Container meanwhile | a note. With `--clean` its data stays and the exit status is 1 | 0 |
 | The Container was replaced or started again meanwhile | it is left alone, with an error | 1 |
 | Docker gives no answer to the first question | "Docker did not answer in time" and a command to check it, nothing is stopped | 1 |
-| Docker answers the first listing with an error or with rows that were not asked for | "Docker answered with an error or with unusable data", nothing is stopped. It does not count as "no such Container", and no picker opens | 1 |
+| Docker answers the first listing with an error or with rows that were not asked for | "Docker answered with an error or with unusable data", nothing is stopped, also no healthy Container of a batch. It does not count as "no such Container", and no picker opens | 1 |
+| The listing of all Containers has a name that Boxa does not give to a Project | the name and a command to check it, otherwise as above | 1 |
 | Docker gives no answer about idle Traefik or DNS | they are left as they are and named | 1 |
 
 `UNKNOWN` does not mean that Docker cancelled anything. Check the Container with
@@ -308,8 +340,8 @@ target and the deletion of data is proven only with a fake `docker`, in
 Ctrl+C, and also TERM, INT or HUP to the main `boxa` process alone, ends the
 running Docker clients at once and starts nothing after them. SIGKILL of the main
 process, which is what the timeout of T3 Lab does, leaves a running client to its
-own limit. Nothing is started after it either. In all these cases work that
-Docker already got may still finish: the inner cleanup can go on in the
+own limit. Nothing is started after it and no success is reported. In all these cases
+work that Docker already got may still finish: the inner cleanup can go on in the
 Container.
 
 The closeout helpers have no terminal input. If a Container to stop has an

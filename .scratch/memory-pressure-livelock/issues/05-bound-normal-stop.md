@@ -133,3 +133,25 @@ Open for the check and the owner:
 - The note for an unlimited outer timeout suggests `docker stop -t <seconds>`, which skips the inner cleanup.
 - The race with a Container created between a check and its action stays, see [issue 11](11-coordinate-start-and-clean.md).
 - Not verified: the wrapper through a real `docker exec`, a real engine apart from the reading of `StopTimeout`, real Compose grace, real `sudo`, macOS, delivery through Lab ([issue 10](10-lab-stop-warning-and-identity.md), H4a).
+
+2026-12-28 — Third independent check of `f09c98d` by Codex: 1 321 checks passed in one run with `jq` (`stop-all.sh` 95, `test_stop_name_pty.py` 26, `stop-bounds.sh` 1200). Codex also ran the exact wrapper commands through a real `docker exec` into its own throw-away Inner container without a network: the probe, the installed and the streamed helper, a confirmed failure, and a client ended during the cleanup. That is a partial proof of the transfer, not H4a: the inner Docker, the socket, every stop, removal and volume were fakes, the user was 65534 and not `node`, no Project was stopped. The status stays `in-progress`, all criteria stay open.
+
+Fixed in this round, the ordinary successful path keeps its actions, order, output and exit status:
+
+- A. The listing of all Containers accepts only names that `boxa::sanitize` leaves unchanged (new `boxa::is_project_name` in `lib/naming.sh`). One other name, also as the only row, makes the listing unusable: no picker, no action, exit 1, the message names it. A named stop converts a folder name as before. A valid name is no proof of ownership.
+- B. A cleanup that never ran has not failed. No helper in the Container and no readable one in the checkout, a helper that is there but cannot be used, and one that cannot be started (126, 127) end the work on the target with exit 1: no outer stop, no removal, no deletion. Healthy targets of a batch go on. `absent` needs nothing at the path and a directory that can be searched.
+- Exactly one complete valid acknowledgement counts, for the cleanup only `0` to `255` without leading zeros. An invalid or a second one is a missing result, and no mark is shown. Client statuses 123 and 124 stay `UNKNOWN` also after a complete `0`.
+- The main process is checked before the final success line and before idle Traefik and DNS, on the single and the batch path. This does not take back an action that has started.
+- An ended outer Container with timeout `-1` gets no `docker stop`, its identity and state are checked and it is removed. A living one is refused. An Inner container with a negative grace is refused also when it has ended.
+- Texts: no advice of `docker stop -t`, errors of `docker rm` and `docker volume rm` say that the result is not confirmed, `boxa remove` is only an option with its caveat. ADR 0035 has a fourth amendment.
+
+Proof, fakes only, offline containers without a `docker` binary, 417 s of the 720 s budget (258 s by the coding agent, 159 s by the orchestrator): `stop-bounds.sh` 1617 of 1617, `test_stop_name_pty.py` 26 of 26, `naming.sh` clean, `stop-all.sh` 94 and the one known failure without `jq`. The new cases fail on `f09c98d` as intended (305). The reviewer's real `docker exec` was not repeated.
+
+Beyond the items: a valid acknowledgement with a lost client status or with errors that were cut short is now a missing result, an empty checkout helper counts as none, the line "Stopping container …" is not printed for an ended target with timeout `-1`.
+
+Open for the check and the owner:
+
+- A Container with a name from before the LDH rule (`_` or `.`) now blocks `stop --all` and the picker until it is renamed or removed by hand. No migration was added. Whether old states need one is a decision before a release.
+- `boxa stop _` still becomes the name `boxa-` on the named path, existing behaviour.
+- The race between a check and its action stays, see [issue 11](11-coordinate-start-and-clean.md).
+- Not verified: H4a, the user `node` in the real image, a real engine apart from the reading of `StopTimeout` and Codex's partial transfer check, real Compose grace, real `sudo`, macOS, delivery through Lab ([issue 10](10-lab-stop-warning-and-identity.md)).

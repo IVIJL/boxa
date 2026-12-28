@@ -64,6 +64,11 @@ sleeping process, never with memory pressure:
 - An Agent-browser session whose closeout needs `sudo`, with and without cached
   credentials.
 - SIGKILL of the CLI as T3 Lab's timeout does it, against this Project only.
+- Partly read already, by Codex on `f09c98d`, through a real `docker exec` into
+  its own throw-away Inner container: the wrapper commands, the return of both
+  outputs, a confirmed failure and a client ended during the cleanup. The inner
+  Docker and everything that was stopped or removed were fakes, and the user was
+  65534. This check stays open for the real image with the user `node`.
 - The acknowledgement of the steps inside through a real `docker exec`: the
   check of the inner Docker, the check for the helper and the cleanup, with the
   installed helper and with the streamed one. Then a client of the cleanup that

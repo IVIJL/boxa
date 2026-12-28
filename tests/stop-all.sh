@@ -586,7 +586,7 @@ outer_remove_output="$(run_boxa stop --all 2>&1)"
 outer_remove_rc=$?
 assert_eq "outer removal failure returns non-zero after the fleet" "1" "$outer_remove_rc"
 assert_contains "outer removal failure identifies the Container" \
-    "outer Container boxa-alpha could not be removed" "$outer_remove_output"
+    "Docker answered the removal of outer Container boxa-alpha with an error" "$outer_remove_output"
 assert_eq "outer removal failure is not reported as stopped" "0" \
     "$(grep -c '^Stopped:boxa-alpha' <<< "$outer_remove_output")"
 assert_eq "outer removal failure does not skip later removals" "1" \

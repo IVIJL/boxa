@@ -100,6 +100,15 @@ boxa::sanitize() {
     echo "$1" | tr -cs 'a-zA-Z0-9-' '-' | sed 's/^-//;s/-$//'
 }
 
+# True when <s> can be the name of a Project: not empty and unchanged by
+# boxa::sanitize, so the two cannot disagree. This checks the form only. It does
+# not prove that Boxa made the object that has the name.
+#
+# Usage: boxa::is_project_name <s>
+boxa::is_project_name() {
+    [ -n "$1" ] && [ "$(boxa::sanitize "$1")" = "$1" ]
+}
+
 # Compute a `boxa-<project>-<suffix>` volume name.
 #
 # Usage: boxa::volume_name <project> <suffix>

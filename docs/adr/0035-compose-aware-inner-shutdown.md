@@ -196,3 +196,51 @@ This replaces these sentences of the earlier amendments:
   also covers a lost client and the two checks before the cleanup.
 - "The first missing answer or error ends the deletion" (second amendment) did not
   hold for the routes and the HTTPS files, whose errors were ignored. Now it does.
+
+## Fourth amendment (2026-12-28): no other name, no missing helper, one result
+
+- **Names in the listing of all Containers.** Every row must have a name that Boxa
+  gives to a Project: not empty and left unchanged by `boxa::sanitize`
+  ([ADR 0005](0005-project-naming-from-sanitized-basename.md)). `boxa-foo.bar` is
+  not converted to `boxa-foo-bar`, because that is another Project. One other name
+  makes the whole listing unusable, also when it is the only row: no picker, no
+  action, exit status 1. The message names it. A valid name does not prove that
+  Boxa made the Container. A named stop still converts a folder name as before.
+- **No helper ran.** A cleanup that never ran has not failed, so this is no case
+  for "Boxa still stops and removes every requested outer Container". It ends the
+  work on that target with exit status 1: no outer stop, no removal and no deletion
+  of data. The other targets of a batch go on. This holds when the Container has no
+  helper and the checkout has no readable one, when the helper of the Container is
+  there but cannot be used, and when it cannot be started (statuses 126 and 127,
+  which the helper itself does not use). An absence is proven only when nothing is
+  at the path, also no dangling link, and its directory can be searched.
+- **One acknowledgement.** Exactly one complete valid line counts. For the cleanup
+  the result is a number from 0 to 255 without leading zeros. An invalid or a
+  second line, whatever it says, is a missing result. Errors that were cut short
+  are one too. No such line is ever shown.
+- **Exception for 123 and 124.** [`lib/deadline.sh`](../../lib/deadline.sh)
+  reserves these two client statuses for a call that was not started or gave no
+  answer in time. With them the result stays unknown also after a complete line
+  with success. This is safer than going on after a real timeout.
+- **Ended outer Container with an unlimited stop timeout.** It gets no `docker
+  stop`, so no limit is invented for it. The checks of its identity and its state
+  stay, and then it is removed. One that has not ended is refused. An Inner
+  container with an unlimited stop timeout is refused also when it has ended,
+  because its state is not read there.
+- **Main process.** Before a success is reported and before the cleanup of idle
+  Traefik and DNS, the main `boxa` process must still run. This does not take back
+  an action that has already started.
+
+This replaces these sentences of the third amendment:
+
+- "**A complete line with success:** the stop goes on, whatever the status of the
+  client is." There must be exactly one line, and 123 and 124 are the exception.
+- "**No complete line:** the result is lost." The same holds for an invalid or a
+  repeated one.
+- "The helper of the checkout is used only after the Container has confirmed that it
+  has none of its own." This stays true, but a file that could not be executed
+  counted as none. Now only a proven absence does.
+- "for a batch only names of Projects" did not say which names these are. The rule
+  is the one above.
+- "An outer Container that has already ended is only removed and needs no timeout."
+  This was not so: it got a `docker stop` with a limit made from 0. Now it holds.
