@@ -105,6 +105,7 @@ def read_trust():
               "serverTreeSha256": SHA, "t3Version": r"[0-9]+\.[0-9]+\.[0-9]+"}
     for name, pattern in fields.items():
         need(re.fullmatch(pattern, str(trust.get(name))), f"{TRUST} has no valid {name}.")
+    need(type(trust.get("archiveSize")) is int, f"{TRUST} has no valid archiveSize.")
     need(sorted(trust.get("modules") or []) == MODULES, f"{TRUST} does not name exactly the modules of the Lab.")
     return trust
 
@@ -125,6 +126,15 @@ def members(stream):
                 yield path, tar.extractfile(member)
 
 
+def need_trusted(package, archive, trust):
+    """Fails unless package, the open archive, is the one of the trust record."""
+    wrong = f"{archive} is not the package {trust['release']} that this Boxa trusts. Its"
+    size = os.fstat(package.fileno()).st_size
+    need(size == trust["archiveSize"], f"{wrong} size is {size} instead of {trust['archiveSize']} bytes.")
+    found = hashlib.file_digest(package, "sha256").hexdigest()
+    need(found == trust["archiveSha256"], f"{wrong} SHA-256 is {found} instead of {trust['archiveSha256']}.")
+
+
 def unpack(archive, trust, stage):
     """Extracts the package into stage. Returns its client files, checked against manifest and trust record."""
     files = {}
@@ -132,9 +142,7 @@ def unpack(archive, trust, stage):
         with open(archive, "rb") as source:
             shutil.copyfileobj(source, copy, 1 << 20)
         copy.seek(0)
-        found = hashlib.file_digest(copy, "sha256").hexdigest()
-        need(found == trust["archiveSha256"], f"{archive} is not the package {trust['release']} that this Boxa "
-             f"trusts. Its SHA-256 is {found} instead of {trust['archiveSha256']}.")
+        need_trusted(copy, archive, trust)
         copy.seek(0)
         try:
             for path, reader in members(copy):
@@ -292,6 +300,8 @@ def install(lab, archive, server, release):
     trust = read_trust()
     need((trust["t3Version"], trust["serverSha256"]) == release, f"{TRUST} is for another T3 than {release[0]}.")
     need(archive.is_file(), f"There is no package at {archive}.")
+    with archive.open("rb") as package:  # also when the client is installed and only gets selected
+        need_trusted(package, archive, trust)
     root = lab / "web-client"
     root.mkdir(mode=0o700, exist_ok=True)
     need(root.resolve() == root, f"{root} is redirected.")

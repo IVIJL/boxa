@@ -372,7 +372,11 @@ it("shows a lower mode only once the queued messages have it too", async () => {
         label: "mode",
         run: (_registry: unknown, target: { readonly input: { readonly runtimeMode: string } }) =>
           Effect.tryPromise({
-            try: () => answer.promise.then(() => void (mode = target.input.runtimeMode)),
+            try: async () => {
+              await answer.promise;
+              mode = target.input.runtimeMode;
+              return { sequence: 1 };
+            },
             catch: () => "active turn",
           }),
       },
@@ -380,6 +384,7 @@ it("shows a lower mode only once the queued messages have it too", async () => {
     AtomRegistry.make(),
     {
       shell: () => ({ ...thread, runtimeMode: mode }),
+      sequence: () => 1,
       projection: () => ({
         thread: { ...thread, runtimeMode: mode },
         runs: [

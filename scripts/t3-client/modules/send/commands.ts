@@ -42,6 +42,8 @@ export interface ThreadReaders {
     ref: ScopedThreadRef,
   ) => Pick<Projection["thread"], "projectId" | "modelSelection" | "runtimeMode"> | null;
   readonly projection: (ref: ScopedThreadRef) => Projection | null;
+  /** The server's last change that `shell` has. */
+  readonly sequence: (environmentId: ScopedThreadRef["environmentId"]) => number | undefined;
 }
 
 const HOST_CEILING: RuntimeMode = "auto";
@@ -57,11 +59,15 @@ let t3:
 const keyOf = ({ environmentId, threadId }: ScopedThreadRef) => `${environmentId}:${threadId}`;
 /** The mode each composer on screen shows. */
 const shownModes = new Map<string, { readonly mode: RuntimeMode }>();
+interface Change {
+  /** Its number at the server, which counts all changes in order. */
+  readonly sequence: number;
+}
 /** What this page last set as the mode of a thread. Its own copy of the thread learns it a bit later. */
-const lastSet = new Map<string, { readonly mode: RuntimeMode; readonly at: number }>();
+const lastSet = new Map<string, Change & { readonly mode: RuntimeMode; readonly at: number }>();
 
-const rememberSet = (ref: ScopedThreadRef, mode: RuntimeMode) =>
-  lastSet.set(keyOf(ref), { mode, at: Date.now() });
+const rememberSet = (ref: ScopedThreadRef, mode: RuntimeMode, { sequence }: Change) =>
+  lastSet.set(keyOf(ref), { mode, sequence, at: Date.now() });
 
 /** A composer shows this mode for the thread until the returned function is called. */
 export function showMode(ref: ScopedThreadRef, mode: RuntimeMode): () => void {
@@ -76,9 +82,18 @@ export function showMode(ref: ScopedThreadRef, mode: RuntimeMode): () => void {
 const isLab = (selection: ModelSelection | undefined) =>
   selection !== undefined && instanceKind(selection.instanceId) !== "other";
 
+/**
+ * What this page set counts only until its copy of the thread has that change. From then on the copy
+ * is newer, for example when another tab raised the mode. Lowering without need is no way out: the
+ * server refuses even the same mode while a turn of Claude runs.
+ */
 function isHigherOnServer(ref: ScopedThreadRef, than: RuntimeMode): boolean {
   const set = lastSet.get(keyOf(ref));
-  const mode = set && Date.now() - set.at < CATCH_UP_MS ? set.mode : t3?.shell(ref)?.runtimeMode;
+  const isBehind =
+    set !== undefined &&
+    Date.now() - set.at < CATCH_UP_MS &&
+    (t3?.sequence(ref.environmentId) ?? 0) < set.sequence;
+  const mode = isBehind ? set.mode : t3?.shell(ref)?.runtimeMode;
   return mode !== undefined && isLower(than, mode);
 }
 
@@ -115,7 +130,7 @@ async function lowerOnServer(ref: ScopedThreadRef, mode: RuntimeMode, refused: s
     { reportFailure: false },
   );
   if (result._tag === "Success") {
-    rememberSet(ref, mode);
+    rememberSet(ref, mode, result.value);
     return;
   }
   // T3 refuses this for an agent that cannot change its mode during a turn.
@@ -182,16 +197,16 @@ const refOf = ({ environmentId, input }: ThreadTarget): ScopedThreadRef => ({
 
 /**
  * `check` returns null when the command may run right away. A failed check fails the command. `done`
- * is told about a command that the server took.
+ * is told about a command that the server took, with its answer.
  */
 function checked<W, A, E>(
   command: AtomCommand<W, A, E>,
   check: (target: W, config: BoxaSendConfig) => Promise<void> | null,
-  done: (target: W) => void = () => {},
+  done: (target: W, result: A) => void = () => {},
 ): AtomCommand<W, A, E> {
   const run: typeof command.run = (registry, target) =>
     Effect.map(command.run(registry, target), (result) => {
-      done(target);
+      done(target, result);
       return result;
     });
   return {
@@ -254,7 +269,7 @@ export function guardThreadCommands<Native extends Commands>(
         if (!raises || !hasHostQueue(readers.projection(refOf(target)))) return null;
         return Promise.reject(new Error(HIGHER_WITH_HOST_QUEUE));
       },
-      (target) => rememberSet(refOf(target), target.input.runtimeMode),
+      (target, change) => rememberSet(refOf(target), target.input.runtimeMode, change),
     ),
     startTurn: checked(native.startTurn, (target, config) => {
       const { input } = target;

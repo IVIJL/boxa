@@ -42,7 +42,7 @@ function openThread(input: {
   readonly queue?: ReadonlyArray<typeof BOXA>;
   readonly question?: "live" | "message";
   /** Like Claude, the server takes no other mode while a turn runs. */
-  readonly keepsMode?: boolean;
+  keepsMode?: boolean;
   readonly lab?: boolean;
 }) {
   using stack = new DisposableStack();
@@ -63,6 +63,8 @@ function openThread(input: {
     modelSelection: input.on ?? BOXA,
     runtimeMode: input.server as string,
   };
+  /** The last change the server made, and the last one the client's copy of the thread has. */
+  const sequence = { server: 1, copy: 1 };
   const attempts = [{ id: "attempt", startedModes: { runtimeMode: input.running } }];
   const runs = [
     ...(input.running
@@ -80,6 +82,7 @@ function openThread(input: {
   ];
   const readers = {
     shell: () => thread,
+    sequence: () => sequence.copy,
     projection: () => ({ thread, runs, attempts, messages: [], runtimeRequests }),
   } as unknown as ThreadReaders;
 
@@ -91,9 +94,10 @@ function openThread(input: {
         if (label === "setRuntimeMode") {
           if (input.keepsMode) return Effect.fail("active turn");
           thread.runtimeMode = target.input.runtimeMode as string;
+          sequence.copy = ++sequence.server;
           reached.push(`mode ${thread.runtimeMode}`);
         } else reached.push(label);
-        return Effect.succeed({ sequence: 1 });
+        return Effect.succeed({ sequence: sequence.server });
       }),
   });
   const names = [
@@ -123,8 +127,27 @@ function openThread(input: {
     if (result._tag === "Success") return "done";
     return (squashAtomCommandFailure(result) as Error).message;
   };
+  /** The client's copy goes back to what it was before the last change. */
+  const lagBehind = (mode: Mode) => {
+    thread.runtimeMode = mode;
+    sequence.copy = sequence.server - 1;
+  };
+  /** Another tab sets the mode, and the client's copy has it at once. */
+  const setElsewhere = (mode: Mode) => {
+    thread.runtimeMode = mode;
+    sequence.copy = ++sequence.server;
+  };
   const owned = stack.move();
-  return { ref, thread, picker, reached, run, [Symbol.dispose]: () => owned.dispose() };
+  return {
+    ref,
+    thread,
+    picker,
+    reached,
+    run,
+    lagBehind,
+    setElsewhere,
+    [Symbol.dispose]: () => owned.dispose(),
+  };
 }
 
 const STARTS = [
@@ -276,7 +299,7 @@ it("lowers waiting messages with the screen, or says that they stay as they are"
   await lowerQueue(lab.ref, "approval-required");
   expect(lab.reached).toEqual(["mode approval-required"]);
   // The client's own copy of the thread learns it later.
-  lab.thread.runtimeMode = "full-access";
+  lab.lagBehind("full-access");
   expect(wouldQueueRunHigher(lab.ref, "approval-required")).toBe(false);
   using busy = openThread({
     server: "full-access",
@@ -285,6 +308,38 @@ it("lowers waiting messages with the screen, or says that they stay as they are"
     keepsMode: true,
   });
   await expect(lowerQueue(busy.ref, "auto")).rejects.toThrow(/začala i zpráva ve frontě/);
+});
+
+it("lowers a mode that another tab raised right after this page set it", async () => {
+  using lab = openThread({ server: "full-access", shown: "approval-required", queue: [BOXA] });
+  expect(await lab.run("setRuntimeMode", { runtimeMode: "approval-required" })).toBe("done");
+  lab.setElsewhere("full-access");
+  expect(wouldQueueRunHigher(lab.ref, "approval-required")).toBe(true);
+  expect(await lab.run("resumeThreadQueue", { runId: "queued-0" })).toBe("done");
+  lab.setElsewhere("full-access");
+  expect(await lab.run("resumeThreadQueue", { runId: "queued-0" })).toBe("done");
+  const lowered = ["mode approval-required", "resumeThreadQueue"];
+  expect(lab.reached).toEqual(["mode approval-required", ...lowered, ...lowered]);
+});
+
+it("goes by the mode it set while its own copy of the thread lags behind", async () => {
+  const claude: Parameters<typeof openThread>[0] = {
+    server: "full-access",
+    shown: "approval-required",
+    queue: [BOXA],
+  };
+  using lowered = openThread(claude);
+  expect(await lowered.run("setRuntimeMode", { runtimeMode: "approval-required" })).toBe("done");
+  // Resume lowers the mode, starts the turn and releases the queue. Claude's turn already runs then,
+  // so the server would refuse to set even the same mode again.
+  lowered.lagBehind("full-access");
+  claude.keepsMode = true;
+  expect(await lowered.run("resumeThreadQueue")).toBe("done");
+  expect(lowered.reached).toEqual(["mode approval-required", "resumeThreadQueue"]);
+  using raised = openThread({ server: "approval-required", queue: [BOXA] });
+  expect(await raised.run("setRuntimeMode", { runtimeMode: "full-access" })).toBe("done");
+  raised.lagBehind("approval-required");
+  expect(wouldQueueRunHigher(raised.ref, "approval-required")).toBe(true);
 });
 
 it("never lets HOST run above Auto", async () => {

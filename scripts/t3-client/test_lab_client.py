@@ -148,6 +148,23 @@ class Choice(Case):
         self.assertEqual(snapshot(self.lab / f"runtime-{VERSION}"), runtime)
         self.assertEqual(snapshot(self.lab / "data"), data)
 
+    def test_a_wrong_package_does_not_select_the_installed_client(self):
+        archive = self.package()
+        self.install(archive)
+        lab_client.compiled(self.lab)
+        whole = archive.read_bytes()
+        for content in (b"unrelated", whole[:-50], whole[:200] + bytes([whole[200] ^ 1]) + whole[201:], b""):
+            with self.subTest(size=len(content)):
+                archive.write_bytes(content)
+                self.refused("is not the package", self.install, archive)
+                self.assertIsNone(lab_client.chosen(self.lab))
+        archive.write_bytes(whole)
+        self.trust_file.write_text(json.dumps({**self.record, "archiveSize": len(whole) + 1}))
+        self.refused("is not the package", self.install, archive)
+        self.trust_file.write_text(json.dumps(self.record))
+        self.install(archive)
+        self.assertIsNotNone(lab_client.chosen(self.lab))
+
     def test_preferences_reach_the_next_start_without_an_install(self):
         self.install(self.package())
         served = self.folder() / "client/index.html"
@@ -214,7 +231,8 @@ class Refusals(Case):
         with tarfile.open(archive, "w:gz") as tar:
             for member, content in edit(entries):
                 tar.addfile(member, None if content is None else io.BytesIO(content))
-        self.trust_file.write_text(json.dumps({**self.record, "archiveSha256": pack.sha256(archive)}))
+        self.trust_file.write_text(json.dumps({**self.record, "archiveSize": archive.stat().st_size,
+                                               "archiveSha256": pack.sha256(archive)}))
         return archive
 
     def test_a_running_lab(self):
@@ -236,7 +254,8 @@ class Refusals(Case):
             archive.write_bytes(content)
             self.refused("is not the package", self.install, archive)
         archive.write_bytes(whole[:-50])  # even a record made from the truncated file does not help
-        self.trust_file.write_text(json.dumps({**self.record, "archiveSha256": pack.sha256(archive)}))
+        self.trust_file.write_text(json.dumps({**self.record, "archiveSize": archive.stat().st_size,
+                                               "archiveSha256": pack.sha256(archive)}))
         self.refused("cannot be unpacked|misses", self.install, archive)
         self.refused("no package", self.install, self.home)
 

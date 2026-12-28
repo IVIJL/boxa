@@ -2,7 +2,7 @@ diff --git a/apps/web/src/state/threads.ts b/apps/web/src/state/threads.ts
 index 35fbfb1..028bb15 100644
 --- a/apps/web/src/state/threads.ts
 +++ b/apps/web/src/state/threads.ts
-@@ -44,11 +44,19 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
+@@ -44,11 +44,21 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
    connectionAtomRuntime,
    environmentShell.stateAtom,
  );
@@ -18,12 +18,14 @@ index 35fbfb1..028bb15 100644
 +  shell: (ref) => appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)),
 +  projection: (ref) =>
 +    appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
++  sequence: (environmentId) =>
++    appAtomRegistry.get(nativeThreadEnvironment.snapshotAtom(environmentId))?.snapshotSequence,
 +});
 +const composerTurn = guardComposerTurn(nativeThreadEnvironment.startTurn);
  const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
  export const environmentThreadStateAtom = environmentThreads.stateAtom;
  export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
-@@ -60,7 +68,7 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
+@@ -60,7 +70,7 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
  export const startComposerTurn: typeof threadEnvironment.startTurn = {
    label: threadEnvironment.startTurn.label,
    run: (registry, target) => {
