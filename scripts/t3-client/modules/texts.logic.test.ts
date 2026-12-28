@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 
 import * as projects from "./projects/texts";
 import * as send from "./send/texts";
+import * as terminal from "./terminal/texts";
 import compiledLab from "./testing/compiled.js.txt?raw";
 import * as context from "./threadContext/texts";
 
@@ -12,8 +13,11 @@ const sources = import.meta.glob<string>("./**/*.{ts,tsx}", {
   eager: true,
 });
 const { LOCALE: _, CACHE_SOURCE, expiredAgo, timeLeft, scaleWithWindow, ...contextTexts } = context;
+const { startQuestion, ...terminalTexts } = terminal;
 const texts = Object.entries({
   ...send,
+  ...terminalTexts,
+  question: startQuestion("shop", true),
   ...projects,
   ...contextTexts,
   ...CACHE_SOURCE,
@@ -31,6 +35,7 @@ it.each(texts)("%s is Czech: %s", (_name, text) => {
 
 it("says the same as the compiled Lab", () => {
   const { ASLEEP, STARTING, OFFLINE, NO_ANSWER, NOT_REGISTERED, NO_PROJECT } = send;
+  const { CHECKING_BOXA, STARTING_BOXA } = terminal;
   const { BUTTON_HINT, PROJECTS, BOXES, PANEL_LABEL, FRAME_TITLE, CLOSED_TITLE } = projects;
   const { CACHE_LABEL, JUST_EXPIRED } = context;
   const shared = [
@@ -40,6 +45,9 @@ it("says the same as the compiled Lab", () => {
     NO_ANSWER,
     NOT_REGISTERED,
     NO_PROJECT,
+    send.TERMINAL_NO_ANSWER,
+    CHECKING_BOXA,
+    STARTING_BOXA,
     BUTTON_HINT,
     PROJECTS,
     BOXES,

@@ -93,6 +93,7 @@ case $1 in
   test-send) vitest src/boxa/send/{commands,picker,scope,send}.browser src/boxa/send/testing ;;
   test-context) vitest src/boxa/threadContext/threadContext.browser src/boxa/threadContext/testing src/boxa/together ;;
   test-projects) vitest src/boxa/projects ;;
+  test-terminal) vitest src/boxa/terminal src/boxa/texts ;;
   build)
     # Without any cache of an earlier build, then what T3's release does before it packs the client:
     # production icons, no source maps, no .well-known (GitHub's artifact upload skips hidden files).

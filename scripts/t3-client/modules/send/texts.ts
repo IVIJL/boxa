@@ -14,6 +14,7 @@ export const ASLEEP = "Boxa spí. Spustí se při odeslání zprávy.";
 export const OFFLINE = "T3 Lab se nespojilo se službou Boxy. Otevři Lab zástupcem a zkus to znovu.";
 export const NO_ANSWER =
   "Vypršel čas čekání na Boxu. Zkontroluj Projekty a zkus zprávu odeslat znovu.";
+export const TERMINAL_NO_ANSWER = "Terminál neodpovídá. Zkontroluj stav v Projektech.";
 export const NOT_REGISTERED = "Projekt už není v nabídce Boxy. Otevři Projekty a zkontroluj ho.";
 
 export const HIGHER_RUNNING =

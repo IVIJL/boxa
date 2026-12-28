@@ -45,6 +45,7 @@ async function page({ fresh = false, window = false } = {}) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((done) => (socket.onopen = done));
   let last = 0;
+  let accept = true;
   const calls = new Map();
   const logs = [];
   const listeners = new Map();
@@ -73,7 +74,7 @@ async function page({ fresh = false, window = false } = {}) {
       logs.push("log " + params.entry.text.slice(0, 200) + " " + (params.entry.url ?? ""));
     } else if (method === "Page.javascriptDialogOpening") {
       logs.push("dialog " + params.message);
-      void send("Page.handleJavaScriptDialog", { accept: true });
+      void send("Page.handleJavaScriptDialog", { accept });
     }
     for (const listen of listeners.get(method) ?? []) listen(params);
   };
@@ -115,6 +116,8 @@ async function page({ fresh = false, window = false } = {}) {
     await send("Browser.setWindowBounds", { windowId, bounds: { windowState } });
   };
   const self = {
+    /** What the page's own questions are answered with from now on. */
+    answer: (next) => { accept = next; },
     minimize: () => setWindow("minimized"),
     restore: () => setWindow("normal"),
     send, on, js, until, key, click, logs, target,

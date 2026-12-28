@@ -1,0 +1,140 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 88db2df..5b67da7 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -625,6 +625,7 @@ const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
+   shell?.worktreePath ?? null;
+ 
+ import { useBoxaProviders, useBoxaSend } from "../boxa/send";
++import { useBoxaTerminal } from "../boxa/terminal";
+ 
+ export default function ChatView(props: ChatViewProps) {
+   const gt = useGT();
+@@ -2114,6 +2115,18 @@ export default function ChatView(props: ChatViewProps) {
+     availableEditors,
+     openInCwd: gitCwd,
+   });
++  useBoxaTerminal({
++    enabled:
++      !embedded &&
++      !backgroundThread &&
++      !poppedOut &&
++      canOperateTerminal &&
++      remoteOpenState.mode === "local-exec",
++    environmentId,
++    thread: activeThread,
++    projectId: activeProject?.id ?? null,
++    draft: draftId !== null,
++  });
+   const manualCompactionProviderAvailable = hasAvailableCompactionProvider({
+     providers: providerInstanceEntries,
+     driverKind: selectedProvider,
+diff --git a/apps/web/src/components/chat/useChatTerminalActions.ts b/apps/web/src/components/chat/useChatTerminalActions.ts
+index c498357..3b0ac9b 100644
+--- a/apps/web/src/components/chat/useChatTerminalActions.ts
++++ b/apps/web/src/components/chat/useChatTerminalActions.ts
+@@ -54,6 +54,7 @@ import { previewEnvironment } from "../../state/preview";
+ import { readEnvironmentScope } from "../../state/session";
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import type { ChatShortcutCommands } from "./useChatShortcuts";
++import { openInBoxa, runInBoxa } from "../../boxa/terminal";
+ const SCRIPT_TERMINAL_COLS = 120;
+ const SCRIPT_TERMINAL_ROWS = 30;
+ 
+@@ -145,7 +146,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+     focusActiveDrawerTerminal(activeThreadRef);
+   };
+   const setTerminalOpenStable = useStableCallback(setTerminalOpen);
+-  const toggleTerminalVisibility = () => {
++  const toggleTerminalVisibilityNow = () => {
+     if (!activeThreadRef) return;
+     const nextOpen = !terminalUiState.terminalOpen;
+     if (
+@@ -167,14 +168,20 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+         focusActiveDrawerTerminal(activeThreadRef);
+         return;
+       }
+-      void terminalActions.launchTerminal({
++      const opened = terminalActions.launchTerminal({
+         place: (terminalId) => storeEnsureTerminal(activeThreadRef, terminalId, { open: true }),
+       })?.result;
+       focusActiveDrawerTerminal(activeThreadRef);
+-      return;
++      return opened;
+     }
+     setTerminalOpen(nextOpen);
+   };
++  const toggleTerminalVisibilityNowStable = useStableCallback(toggleTerminalVisibilityNow);
++  const toggleTerminalVisibility = () => {
++    if (!activeThreadRef || terminalUiState.terminalOpen || !hasTerminalWriteAccess())
++      return void toggleTerminalVisibilityNow();
++    openInBoxa(activeThreadRef, toggleTerminalVisibilityNowStable);
++  };
+   const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
+   const splitTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
+     if (!activeThreadRef || hasReachedSplitLimit) return;
+@@ -214,6 +221,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+       preferNewTerminal?: boolean;
+       rememberAsLastInvoked?: boolean;
+       shellHistory?: "preserve" | "suppress";
++      beforeWrite?: Parameters<Parameters<typeof runInBoxa>[1]>[0];
+     },
+   ) => {
+     if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;
+@@ -281,6 +289,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+         reportFailure(squashAtomCommandFailure(openResult));
+       return;
+     }
++    const refusal = await options?.beforeWrite?.(openResult.value);
++    if (refusal) return setThreadError(activeThreadId, refusal);
+ 
+     const writeResult = await terminalActions.writeToTerminal(
+       targetTerminalId,
+@@ -321,15 +331,18 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+   const runProjectScriptStable = useStableCallback(runProjectScript);
+ 
+   const runShellCommand = (command: string) => {
+-    void runProjectScript(
+-      {
+-        id: "chat-code-block",
+-        name: m(msg("Chat code block")),
+-        command,
+-        icon: "play",
+-        runOnWorktreeCreate: false,
+-      },
+-      { rememberAsLastInvoked: false, shellHistory: "preserve" },
++    if (!activeThreadRef) return;
++    runInBoxa(activeThreadRef, (beforeWrite) =>
++      runProjectScriptStable(
++        {
++          id: "chat-code-block",
++          name: m(msg("Chat code block")),
++          command,
++          icon: "play",
++          runOnWorktreeCreate: false,
++        },
++        { rememberAsLastInvoked: false, shellHistory: "preserve", beforeWrite },
++      ),
+     );
+   };
+   const runShellCommandStable = useStableCallback(runShellCommand);
+diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
+index 1200aab..42ea24a 100644
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -19,6 +19,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
+ 
+ import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
+ import { BoxaProjects } from "../boxa/projects";
++import { BoxaTerminal } from "../boxa/terminal";
+ import { AppSidebarLayout } from "../components/AppSidebarLayout";
+ import { CommandPalette } from "../components/CommandPalette";
+ import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
+@@ -170,6 +171,7 @@ function RootRouteView() {
+         <SharedTooltipProvider>
+           <RootRouteBranch />
+           <BoxaProjects />
++          <BoxaTerminal />
+         </SharedTooltipProvider>
+       </AnchoredToastProvider>
+     </ToastProvider>

@@ -1,12 +1,20 @@
 import { createPickerFrame } from "./frame";
 import { registeredProject, type PickerSnapshot } from "./policy";
-import { NO_ANSWER, NOT_REGISTERED, OFFLINE } from "./texts";
+import { NO_ANSWER, NOT_REGISTERED, OFFLINE, TERMINAL_NO_ANSWER } from "./texts";
 
 export interface WakeTarget {
   readonly environment: string;
   readonly project: string;
   readonly instance: string;
   readonly model: string;
+}
+
+/** A thread, or null for a draft, that wants a terminal in the page or in an external window. */
+export interface TerminalTarget {
+  readonly environment: string;
+  readonly project: string;
+  readonly thread: string | null;
+  readonly external: boolean;
 }
 
 export interface Picker {
@@ -18,6 +26,18 @@ export interface Picker {
   readonly confirmProject: (environment: string, project: string) => Promise<void>;
   /** Reads the state of the Boxes now. Starts nothing. */
   readonly refresh: () => void;
+  /** Asks whether the Boxa of a terminal runs, or for the external window. Starts no Boxa. */
+  readonly terminal: (
+    target: TerminalTarget & { readonly step: "check" | "open" },
+  ) => Promise<Reply>;
+  /**
+   * Starts the Boxa after the user agreed. Resolves once it runs, and the composer goes on saying
+   * that its agents are being checked until `checkAgents` ends.
+   */
+  readonly startForTerminal: (
+    target: TerminalTarget,
+    checkAgents: (instances: ReadonlyArray<string>) => Promise<void>,
+  ) => Promise<void>;
 }
 
 const EMPTY: PickerSnapshot = { environment: null, projects: [] };
@@ -29,6 +49,8 @@ const POLL_MS = 10_000;
 const PREHEAT_MS = 40_000;
 const PREHEAT_AGAIN_MS = 5_000;
 const IN_USE_MS = 60_000;
+/** The picker answers one status request at a time, which takes this long at most. */
+const STATUS_AGAIN_MS = 350;
 
 type Reply = Readonly<Record<string, unknown>>;
 
@@ -161,7 +183,7 @@ export function createPicker(origin: string | null): Picker {
           frame.remove();
           bridge = null;
         }
-        reject(new Error(NO_ANSWER));
+        reject(new Error(message.action === "terminal" ? TERMINAL_NO_ANSWER : NO_ANSWER));
       }, timeoutMs);
       port1.onmessage = ({ data }: MessageEvent<Reply | null>) => {
         clearTimeout(timeout);
@@ -257,6 +279,32 @@ export function createPicker(origin: string | null): Picker {
           ),
         });
       }),
+    terminal: (target) => request({ action: "terminal", ...target }, STATUS_MS),
+    startForTerminal: (target, checkAgents) => {
+      const { environment, project } = target;
+      const started = Promise.withResolvers<void>();
+      const readStatus = () => request({ action: "sleep" }, STATUS_MS).then(readSnapshot);
+      void check(async () => {
+        publish({ ...current, starting: project });
+        try {
+          const reply = await request({ action: "terminal", ...target, step: "start" }, WAKE_MS);
+          if (reply.ready !== true) throw new Error(OFFLINE);
+          started.resolve();
+          const next = await readStatus().catch(async () => {
+            await new Promise((resolve) => setTimeout(resolve, STATUS_AGAIN_MS));
+            return readStatus();
+          });
+          publish({ ...next, starting: project });
+          const entry = registeredProject(next, environment, project);
+          if (entry?.sleeping === false) await checkAgents(entry.instances);
+        } catch (error) {
+          started.reject(error); // means nothing once it runs
+        } finally {
+          publish({ ...current, starting: undefined });
+        }
+      });
+      return started.promise;
+    },
     confirmProject: (environment, project) =>
       check(async () => {
         const next = readSnapshot(await request({ action: "sleep" }, STATUS_MS));

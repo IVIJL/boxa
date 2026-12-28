@@ -85,7 +85,12 @@ export function useBoxaProviders(
       ...provider,
       supportedRuntimeModes: [...allowedModes(config, snapshot, target, supportedRuntimeModes)],
     };
-    const asleep = kind === "boxa" && entry?.sleeping && entry.instances.includes(instance);
+    // After a start for a terminal T3 still shows what its last check found, until it checked again.
+    const starting = snapshot.starting === project;
+    const asleep =
+      kind === "boxa" &&
+      entry?.instances.includes(instance) &&
+      (entry.sleeping || (starting && provider.status !== "ready"));
     if (!provider.enabled || !asleep) return narrowed;
     return {
       ...narrowed,
@@ -96,7 +101,7 @@ export function useBoxaProviders(
       modelsRetained: provider.models.length > 0,
       // The notice changes in place. A toast's spinner, blur and transitions took so much of the CPU
       // where Chromium draws in software that the start itself got slower.
-      message: snapshot.starting === project ? STARTING : ASLEEP,
+      message: starting ? STARTING : ASLEEP,
     };
   });
 }

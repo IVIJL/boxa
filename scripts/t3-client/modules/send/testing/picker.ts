@@ -43,6 +43,8 @@ function startPicker(input: {
   let silent = false;
   let statusReady = Promise.resolve();
   let answer: (body: PickerRequest["body"]) => Promise<WakeReply> = async () => ({ ready: true });
+  let answerTerminal: (body: PickerRequest["body"]) => Promise<WakeReply | undefined> = async () =>
+    undefined;
   const requests: PickerRequest[] = [];
 
   const reply = (body: unknown, ok = true) => ({
@@ -58,6 +60,15 @@ function startPicker(input: {
       const answered = reply({ environment: input.environment, projects });
       await statusReady;
       return answered;
+    }
+    if (body.action === "terminal") {
+      const asleep = projects.some(({ id, sleeping }) => id === body.project && sleeping);
+      const told = await answerTerminal(body);
+      if (!told && body.step === "check" && asleep) {
+        return reply({ sleeping: true, name: body.project, compose: true });
+      }
+      if (told && "error" in told) return reply(told, false);
+      if (body.step !== "start") return reply({ ready: true });
     }
     const result = await answer(body);
     if ("error" in result) return reply(result, false);
@@ -116,6 +127,12 @@ function startPicker(input: {
           for (const resolve of held.splice(0)) resolve(result);
         },
       };
+    },
+    /** The steps asked for a terminal. */
+    terminals: () => requests.filter(({ url }) => url === "/control").map(({ body }) => body),
+    /** Answers a step of a terminal instead of the usual reply, if it gives one. */
+    onTerminal: (next: typeof answerTerminal) => {
+      answerTerminal = next;
     },
     /** Status answers wait, holding what was true when they were asked. */
     holdStatus: () => {

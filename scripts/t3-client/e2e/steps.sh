@@ -190,6 +190,9 @@ step_projects() {
   stop
 }
 
+# --- Terminal ---
+step_terminal() { candidate terminal.cjs refused failed drawer arrow wezterm; }
+
 # --- Times ---
 # One round of the comparison, after seed. The order of the clients is another one in every round. Each gets
 # the server and the browser started anew. Not in the list, because times depend on what else is running.
@@ -216,7 +219,7 @@ step_measure6() { measure without compiled with; }
 step_measured() { run measured.cjs; }
 
 steps=(seed modes restarts host switch hostswitch careful wake refused lowered upload outage down
-  pending pending_boxa paths preheat panel offers server projects)
+  pending pending_boxa paths preheat panel offers server terminal projects)
 if [[ ${1:-} == list ]]; then
   echo "${steps[@]}"
   exit

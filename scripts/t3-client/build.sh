@@ -12,7 +12,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 name=${T3_CLIENT_BUILDER:-t3-client-build}
 cache=${T3_CLIENT_CACHE:-/tmp/t3-client-cache}
-steps=(extend types lint build pack warm test-logic test-send test-context test-projects)
+steps=(extend types lint build pack warm test-logic test-send test-context test-projects test-terminal)
 [[ -f /etc/boxa/identity.json ]] || { echo "Run this inside the Boxa." >&2; exit 2; }
 # shellcheck source=guard.sh
 source "$here/guard.sh"
