@@ -1,6 +1,6 @@
 # 01 — Keep the Project responsive during memory-heavy Inner workloads
 
-Status: needs-triage
+Status: done
 
 ## Parent
 
@@ -62,19 +62,42 @@ ADR 0020 and glossary corrections during triage.
 
 ## Acceptance criteria
 
-- [ ] Account for both measured incidents and describe the response when no OOM kill occurs.
-- [ ] Propose a bounded, observable intervention with explicit ownership, cancellation, fallback and rearming rules. Record which decisions require owner approval.
-- [ ] Define safe tests for synthetic pressure traces, normal peaks, stalled control calls, an interrupted task, concurrent unrelated work and a healthy recovery.
-- [ ] Agree on the design and split implementation work only after triage. Document any residual risk and a separate host verification plan.
+- [x] Account for both measured incidents and describe the response when no OOM kill occurs.
+- [x] Propose a bounded, observable intervention with explicit ownership, cancellation, fallback and rearming rules. Record which decisions require owner approval.
+- [x] Define safe tests for synthetic pressure traces, normal peaks, stalled control calls, an interrupted task, concurrent unrelated work and a healthy recovery.
+- [x] Agree on the design and split implementation work only after triage. Document any residual risk and a separate host verification plan.
 
 ## Blocked by
 
-Owner design discussion and any necessary feasibility checks under the
-existing PRD. Do not reproduce exhaustion on a working machine. No change
-to live limits, swap, agent instructions or shutdown behavior in this issue.
+None — the design review and owner decisions are recorded below.
+Implementation and live host validation have their own scope.
 
 ## Comments
 
 2026-12-27 — A second incident was observed during normal project tests.
 This is a tracking and design issue. It does not approve any of the
 proposed PRD layers or a permanent watchdog.
+
+2026-12-28 — P0 is active. [WSL evidence and synthetic replay](../evidence-wsl.md)
+and [proposed design, test matrix and host plan](../P0.md) cover the first three
+criteria. No pressure was induced and no intervention has shipped. The prior
+daemon-only premise no longer covers the December incident. Next is an independent
+design review in a Boxa thread and an owner decision about scope, cancellation and
+unmanaged work. Keep the implementation split open until then.
+
+2026-12-28 — Fable review received. The [updated plan](../P0.md) covers the
+confirmed [wrapper lifetime gap](../evidence-wsl.md#lock-lifetime), bounded
+host recovery and retrospective pressure signals for ordinary tool calls.
+Owner decisions remain open on intervention, emergency stop and continuous
+observation. No production changes. Do not equate aggregate memory use with
+task ownership or a Docker client timeout with a completed stop.
+
+2026-12-28 — Design closed after the independent Fable review and explicit
+owner approval. [Issues 02–09](../P0.md#implementation-queue) cover the work.
+The first batch stops at 04. Manual emergency shutdown is limited to one
+explicitly confirmed Project. Automatic cancellation requires an enrolled
+disposable run, verified ownership and an agreed trigger. No new daemon.
+The [low-cost observation trial](../monitoring.md) demonstrated the reading
+cost in a healthy Inner. It did not establish timely delivery in a stalled
+cgroup. Keep [host checks](../host-checks.md) separate. No runtime change
+has shipped and no real incident was induced.

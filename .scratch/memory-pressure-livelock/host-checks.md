@@ -1,0 +1,49 @@
+# Host validation of memory-pressure changes
+
+2026-12-28 · Planned, not run · [P0](P0.md) · [Baseline already captured](evidence-wsl.md)
+
+This is a later release gate, separate from the first coding batch. It is
+not a command to run host tests now. The host operator must approve the
+specific disposable Project and operations, including any shutdown. Do not
+reuse a working Project, its volumes, a development stack or the active Lab.
+
+## Before the host run
+
+- Record the revision, environment, measured time budget, test IDs, cleanup
+  owner and rollback plan. First require a clean focused run with doubles.
+  Check free headroom and an independent way to stop the disposable test.
+  If attribution or isolation is uncertain, defer. No privileged changes.
+- Use one throwaway Project with a unique name and independent storage. Put
+  a sentinel in its persistent volume. Track a separate idle control service.
+  Use an isolated test configuration. Do not replace the live clone, image
+  tag, CLI, T3 installation or a real user's settings.
+- No real memory exhaustion, store scan, parallel builds, paid prompts,
+  machine-wide stress, CPU cap, swap change or daemon tuning. Simulate
+  thresholds and timing faults. Start small and bound the whole session.
+  Abort on worsening pressure, unresponsive control or identity mismatch.
+
+## Checks by slice
+
+| Check | Evidence to keep |
+| --- | --- |
+| H1. Platform | On WSL and later native Linux / Omarchy, note cgroup version, scope, driver, capacity, swap and which counters are readable. Record unsupported cases explicitly. |
+| H2. Observation | Verify the two agent hook paths with local fixture inputs and compare healthy latency to baseline. Confirm the quiet path, one report, recovery and rearm. Label synthetic output. No claim about a real stuck client from fixtures. |
+| H3. Listing | Compare a healthy list with one delayed synthetic probe and with an unavailable engine double. Measure total CLI time including sweeps. Verify unknown values, partial results and no changes to unrelated Projects. |
+| H4. Normal stop | After approval, use the throwaway Project only. Confirm Compose ordering, service grace and data continuity. Prove batch and destructive branches with doubles. No live all-Project or clean operation. |
+| H5. Emergency | Separate approval and exact typed confirmation for the disposable Project. First cancel at the prompt. After the approved trial, inspect the stopped object, retained volume, remaining closeout and restart behavior. Verify the sentinel and unrelated service. Use doubles for stale ID, late reply and daemon outage. |
+| H6. Observer | Only in the isolated prototype. Compare idle cost, one and several Projects, TERM/INT latency, output backpressure, stale and missed samples, absent Lab, and detection vs notification time. Measure wakeups over time before proposing an always-running poll. |
+| H7. Managed work | Two harmless contenders. Simulate launcher loss and an uncertain control reply. A dedicated enrolled task may expire under its explicit test deadline. The other service and an unrelated Job survive. Verify reservation recovery and no user-wide signals. |
+
+## Exit and report
+
+Remove only the agreed test artifacts after verification. Never infer ownership
+from a name or delete volumes as a convenience. If a probe times out, reconcile
+identity and state before any further operation. Record pass, fail, skipped
+or unknown separately, with actual timings and leftovers. Preserve a minimal
+sanitized record in this directory. No environment dumps, tokens or user data.
+
+A successful fixture does not establish recovery in a saturated VM. If further
+performance experiments are needed, propose a separate isolated machine and
+budget first. Hold the release of any path that can act on the wrong Project,
+lose a volume, weaken ordinary shutdown or block PID 1. One time-boxed broader
+regression run follows the batch review only after its scope is agreed.

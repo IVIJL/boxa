@@ -1,9 +1,25 @@
 # PRD — Memory-pressure livelock: bounded inner dockerd, df removal, containment strategy
 
-Status: needs-triage (draft — to be grilled in a follow-up session before
-splitting into issues)
+Status: Historical draft. The December P0 plan governs current implementation.
 
-## Problem Statement
+## December 28 decision
+
+Use the [approved P0 plan and issue sequence](P0.md#implementation-queue),
+[WSL measurements](evidence-wsl.md) and [monitoring study](monitoring.md).
+The August draft remains here as context. Simultaneous application workloads
+also caused loss of progress in December. Keep the existing outer limit and
+detect pressure even without OOM. Inner limits cannot be assumed on this WSL
+topology. Do not rely on a guaranteed quick kill or a universal Go budget.
+
+The owner approved an explicit one-Project host emergency stop and selective
+cancellation of enrolled disposable runs under a prior contract. No automatic
+outer stop, new daemon or change of limits. Prove any broader detection in an
+isolated fixture before revisiting ADR 0020. [Host checks](host-checks.md) are
+separate and pending.
+
+## August draft
+
+### Problem Statement
 
 When an agent inside a boxa Container violates the no-build rule and runs a
 Docker build (or any operation that makes the inner rootless dockerd walk its
