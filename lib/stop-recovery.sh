@@ -307,7 +307,7 @@ _boxa::recover_ended() {
                 ''|same)
                     case "$kind" in
                         check) _boxa::recover_open "$id" ;;
-                        act) recover_forced=1 ;;
+                        act) ;;
                         *) window_next[${target_window[$id]}]="$BOXA_STOP_RECOVERY_RECHECK_MS" ;;
                     esac
                     ;;
@@ -580,7 +580,7 @@ _boxa::recover_report_cancel() {
 _boxa::recover_run() {
     local recover_tty='' recover_events='' recover_now=0 recover_tick recover_columns=80
     local recover_saved='' recover_shown='' recover_cancel='' recover_caught=''
-    local recover_starting='' recover_stalled='' recover_forced='' recover_broken=''
+    local recover_starting='' recover_stalled='' recover_broken=''
     local recover_failed='' recover_signals=0 recover_windows=0 recover_rc=0 recover_pid=''
     local argument signal line status
     local -a job_kind=() job_target=() recover_order=()
@@ -634,8 +634,9 @@ _boxa::recover_run() {
     if [ -n "$recover_cancel" ]; then
         _boxa::recover_report_cancel
         recover_failed=1
-    elif [ -n "$recover_stalled" ] && [ -z "$recover_forced" ] && [ -z "$recover_broken" ]; then
-        # The first job left this to the end. An emergency stop does without it.
+    elif [ -n "$recover_stalled" ] && [ "${#target_forced[@]}" -eq 0 ] && [ -z "$recover_broken" ]; then
+        # The first job left this to the end. Once an emergency stop was sent, Traefik
+        # and DNS stay, however it ended.
         _boxa::run_guarded stop_idle_shared_containers
     fi
     [ -z "$recover_failed" ] || _BOXA_GUARDED_RC=1

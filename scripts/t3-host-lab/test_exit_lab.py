@@ -6,7 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import ANY, patch, Mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import exit_lab
@@ -48,7 +48,7 @@ class Shutdown(unittest.TestCase):
         self.shared = self.enterContext(patch.object(stopping, "shared", return_value=True))
         self.enterContext(patch.object(projects, "paths", return_value={"a":self.a,"b":self.b}))
         self.enterContext(patch.object(projects, "check_root"))
-        self.current = self.enterContext(patch.object(controls, "current"))
+        self.enterContext(patch.object(controls, "current"))
         def stop(root, expected, gate, *, strict):
             self.assertTrue(strict)
             self.assertEqual(self.live.pop(root), expected)
@@ -240,11 +240,10 @@ class Shutdown(unittest.TestCase):
         self.assert_lab_runs()
 
     def test_a_failure_during_a_slow_check_leaves_the_next_stop_alone(self):
-        token, armed, checking = self.plan(), threading.Event(), threading.Event()
+        token, checking = self.plan(), threading.Event()
         failed, during = self.when_settled("boxa-a"), []
-        self.current.side_effect = lambda *_: armed.set()     # the last step before the first stop
         def job(cid):
-            if cid == "456" and armed.is_set():
+            if cid == "456" and self.operation():     # after the checks of the confirmation
                 checking.set()
                 self.assertTrue(failed.wait(5))
                 during.append(self.operation()["rows"][0]["state"])
@@ -260,6 +259,27 @@ class Shutdown(unittest.TestCase):
         with self.assertRaisesRegex(controls.ControlError, "nezdařil u a. [^·]*$"):
             self.shutdown.request(token)
         self.assertEqual((self.log, during), ([self.a, self.b], [stopping.UNVERIFIED]))
+        self.assert_lab_runs()
+
+    def test_a_fault_of_one_before_the_first_stop_leaves_the_others_alone(self):
+        self.stop.side_effect = self.real_stop_box
+        def fault(root, *_):
+            if root == self.a:
+                raise controls.ControlError("Jen tahle.")
+        # It ended or changed after the confirmation, or its Project may not be stopped here.
+        for module, name in ((controls, "current"), (projects, "check_root")):
+            self.shared.reset_mock()
+            token = self.plan()
+            with self.subTest(name), patch.object(module, name, side_effect=fault), \
+                    patch.object(t3, "lock", side_effect=lambda _: nullcontext()), \
+                    patch.object(stopping, "stop", return_value=(stopping.STOPPED, "")) as stop:
+                with self.assertRaisesRegex(controls.ControlError, "nezdařil u a. Jen tahle.$"):
+                    self.shutdown.request(token)
+                self.assertEqual([call.args for call in stop.call_args_list], [("boxa-b", "456", "t2", ANY)])
+                self.assertEqual([row["state"] for row in self.operation()["rows"]],
+                                 [stopping.UNTOUCHED, stopping.STOPPED])
+                self.assertFalse(self.operation()["ok"])
+                self.shared.assert_called_once_with()
         self.assert_lab_runs()
 
     # --- The recovery of a stalled stop -------------------------------------------
@@ -396,11 +416,6 @@ class Shutdown(unittest.TestCase):
             self.assertFalse(self.shutdown.closed)
 
     def test_stop_failure_or_late_work_preserves_lab(self):
-        self.current.side_effect = [None, controls.ControlError("mismatch")]
-        with self.assertRaises(controls.ControlError):
-            self.shutdown.request(self.plan())
-        self.stop.assert_not_called()
-        self.current.side_effect = None
         self.stop.side_effect = controls.ControlError("still running")
         with self.assertRaises(controls.ControlError):
             self.shutdown.request(self.plan())

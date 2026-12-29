@@ -555,6 +555,23 @@ class StopRecoveryTest(BoxaPtyTestCase):
                 self.assertEqual(self.trace(), [FORCE])
                 self.assertIn(text, session.output)
 
+    def test_an_emergency_stop_keeps_traefik_and_dns_however_it_ended(self) -> None:
+        for label, end, code, text in (
+            ("error", "exit 1", 1, "it is not confirmed that this stop ended it"),
+            ("confirmed", "exit 0", 0, FORCED),
+        ):
+            with self.subTest(label):
+                self.reset()
+                self.box("boxa_traefik", ID2)
+                self.box("boxa_dns", ID3)
+                self.write("hook.probe", LOST)
+                self.write("hook.stop", f'[ "$name" != boxa-app ] || {{ box "$id $started exited"; {end}; }}\n')
+                session = self.window()
+                session.type(b"s")
+                self.assertEqual(session.finish(), code, session.output)
+                self.assertIn(text, session.output)
+                self.assertEqual(self.trace(), [FORCE])
+
     def test_a_cancel_after_the_emergency_stop_was_sent_only_watches(self) -> None:
         self.write("hook.probe", LOST)
         self.write("hook.stop", 'sleep 0.2\n')

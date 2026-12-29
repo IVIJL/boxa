@@ -116,3 +116,11 @@ sends an emergency stop without a terminal and cannot prove that a person agreed
 consent is held by the Lab server alone. A host process of the same user could already run
 `docker stop`, so it gains no power, and the step does less than that command. The owner
 has not confirmed this boundary yet.
+
+### 2026-12-29, fix after the independent review
+
+The check of all targets before the first stop of a Quit refused the whole Quit for a fault
+of one Boxa. Now the same checks run for each target on its own: a wrong identity, a target
+that has ended or a protected Project leaves only that Boxa untouched, the others get their
+stop and the Lab stays open. The checks for work, Jobs, inventory and the server did not
+change. Test: `test_a_fault_of_one_before_the_first_stop_leaves_the_others_alone`.

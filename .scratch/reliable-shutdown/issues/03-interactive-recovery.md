@@ -113,3 +113,10 @@ call). It used 64.7 s of tests. The status is `done` on the focused proof above,
 gaps that the comments name. The rest of the section "A client that got lost" of
 `tests/stop-bounds.sh`, the pty suite on the final source, `tests/help.sh` and the lint of
 the whole `docker-run.sh` belong to the final regression of the batch.
+
+### 2026-12-29, fix after the independent review
+
+An emergency stop whose client returned an error, while the Container had ended, was
+followed by the cleanup of idle Traefik and DNS. Now they stay once the emergency stop was
+sent, however it ended, as the tenth amendment of ADR 0035 says. Test:
+`test_an_emergency_stop_keeps_traefik_and_dns_however_it_ended`.

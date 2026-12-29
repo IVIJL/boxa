@@ -1,5 +1,4 @@
 """Confirmed shutdown for the authenticated Lab picker, under its mutation lock."""
-from contextlib import suppress
 import errno
 import fcntl
 import hmac
@@ -135,13 +134,11 @@ class Shutdown:
         if any(job is None and before is False for job, before in zip(jobs, previous[5])):
             raise ControlError("U některé Boxy už nejde ověřit stav Boxa Jobs. Zkontroluj ji a potvrď znovu.")
         unknown = {root for root, job in zip(targets, previous[5]) if job is None}
-        # Verify the full set before stopping the first Boxa. stop_box repeats
-        # the identity check under each individual Container's lock.
-        def verify(target):
-            projects.check_root(target[0])
-            # One that does not answer has its recovery later. A wrong answer refuses.
-            with suppress(OSError, sp.SubprocessError):
-                controls.current(*target)
+        # stop_box checks the identity under the lock of the Container. What does not
+        # fit there or here refuses only this Boxa.
+        def stop(root, expected, gate):
+            projects.check_root(root)
+            return controls.stop_box(root, expected, gate, strict=True)
 
         def admit(root, expected):
             require_idle()
@@ -159,12 +156,10 @@ class Shutdown:
                 if self.stop_guard:
                     self.stop_guard()
 
-        stopping.each(verify, snapshot)
         # A problem of one Boxa leaves the others alone, but the Lab goes on. New work
         # in T3, a Job or a cancel begins no further stop.
-        stopping.stop_many("quit", snapshot,
-                           lambda root, expected, gate: controls.stop_box(root, expected, gate, strict=True),
-                           admit, halt=True, operation=previous[4], then=end_lab,
+        stopping.stop_many("quit", snapshot, stop, admit,
+                           halt=True, operation=previous[4], then=end_lab,
                            rescue=lambda root, expected, gate: controls.rescue_box(
                                expected, lambda: gate.check(root, expected)),
                            look=controls.ready_box)
