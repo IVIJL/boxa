@@ -2141,8 +2141,15 @@ if [ -n "$SCRIPT_BIN" ]; then
     reset_case
     add 2 boxa-foo.bar
     run_on_terminal '1\n'
-    assert_eq "picker with an odd name in the list: no action, no picker" "1  0 1" \
-        "$RC $(actions) $(count 'q) Cancel' "$OUT") $(count 'names that Boxa does not give .*: boxa-foo.bar\.' "$OUT")"
+    assert_eq "picker with an odd name in the list: the chosen one is stopped by its own ID, the other one stays" \
+        "0 helper #1; stop #1; rm #1 none #2 running" \
+        "$RC $(actions) $(state_of boxa-app) $(state_of boxa-foo.bar)"
+    assert_lacks "picker with an odd name in the list: it is only inspected" "$ID2" \
+        "$(grep -v '^inspect ' <<< "$CALLS")"
+    assert_eq "picker with an odd name in the list: the picker opens once" 1 "$(count 'q) Cancel' "$OUT")"
+    assert_contains "picker with an odd name in the list: it is named above the list with its state" \
+        "LEFT ALONE: boxa-foo.bar, its state is running. Nothing of it was stopped:" "${OUT%%"  1) "*}"
+    assert_lacks "picker with an odd name in the list: it is not offered" ") boxa-foo.bar" "$OUT"
 
     reset_case
     run_on_terminal 'q\n' nosuch

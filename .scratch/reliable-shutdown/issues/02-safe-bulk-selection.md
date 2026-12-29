@@ -90,3 +90,15 @@ call). It used 33.8 s of tests. The status is `done` on the focused proof above.
 suites and the lint of the whole `docker-run.sh` belong to the final regression of the
 batch. One question is open for the owner and is outside this issue: whether
 `boxa stop a_b` should be refused while a Container `boxa-a_b` exists.
+
+### 2026-12-29, the final regression found one stale assertion
+
+The whole `tests/stop-bounds.sh` on `5a0084f` passed 1639 of 1640. The one failure was the
+case "picker with an odd name in the list" in a section that the focused runs of this issue
+did not hold. It still asserted the rule that this issue replaced: no action and no picker.
+The product is right. The case now asserts the new contract for the same fixture: the
+chosen Project is stopped by its own ID with exit 0, `boxa-foo.bar` keeps running and is
+only inspected, the picker opens once, the Container is named above the list as left alone
+and is not offered. Run `06-picker-odd` (`5a0084f+0c2ff3f846dd`): 5 of 5, and
+`shellcheck -x tests/stop-bounds.sh` is clean. The whole suite was not run again after this
+edit of five assertions.
