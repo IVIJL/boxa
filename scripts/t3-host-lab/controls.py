@@ -23,6 +23,10 @@ import wake
 
 
 PREVIEW = 120   # s for which a confirmation that allows an emergency stop is valid
+# The version of the confirmation dialog, the same number as in picker.js. Raise both
+# when the dialog says something new that a person agrees to.
+DIALOG = 1
+OUTDATED = "Tato stránka je starší než T3 Lab. Načti ji znovu a akci zopakuj. Nic se nezastavilo."
 
 
 def targets():
@@ -72,6 +76,23 @@ def active_projects():
             """)}
     except sqlite3.Error:
         return None
+
+
+def dialog_fields(body):
+    """What this confirmation says about the dialog that the page drew."""
+    fields = {"dialog", "fallback"}.intersection(body)
+    if any(type(body[field]) is not int for field in fields):
+        raise ValueError()
+    return fields
+
+
+def check_dialog(body, seconds):
+    """Refuse a confirmation from a page with another dialog, before anything happens.
+    `seconds` is the countdown to the forced end in its preview, None without one.
+
+    This ties the consent to a page that has the text. It is no proof of a person."""
+    if (body.get("dialog"), body.get("fallback")) != (DIALOG, seconds):
+        raise ControlError(OUTDATED)
 
 
 def job_state(cid):
@@ -276,13 +297,20 @@ class Manager:
         if path != "/control" or action not in ("start", "up", "stop", "restart", "stackStop", "stopAll"):
             raise ValueError()
         fields = {"action"} if action == "stopAll" else {"action", "id"}
-        if set(body) != fields and set(body) != fields | {"confirm"}:
+        asks = action in ("stop", "restart", "stopAll")
+        shown = dialog_fields(body) if asks and "confirm" in body else set()
+        if set(body) - shown not in (fields, fields | {"confirm"}):
             raise ValueError()
         if action in ("start", "up") and "confirm" in body:
             raise ValueError()
         if action == "start":
             return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
         chosen = None if action == "stopAll" else projects.resolve(body["id"])
+        # A stalled stop can end by force, see stopping.py. The confirmation says so and
+        # is about it too. A restart and a stop of the stack never get that far.
+        fallback = stopping.WINDOW if action in ("stop", "stopAll") else None
+        if asks and "confirm" in body:
+            check_dialog(body, fallback)
         if action in ("restart", "up"):
             projects.check_root(chosen)
         live, total = targets()
@@ -301,9 +329,6 @@ class Manager:
         if action != "stackStop":  # the Boxa and its Jobs go on there
             for item, job in zip(items, stopping.each(job_state, [live[root][1] for root in roots])):
                 item["job"] = job
-        # A stalled stop can end by force, see stopping.py. The confirmation says so and
-        # is about it too. A restart and a stop of the stack never get that far.
-        fallback = action in ("stop", "stopAll")
         snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots], fallback]
         def confirmation(operation):
             return operation + "." + t3_web.sign(self.secret, "controls:" + json.dumps([operation, *snapshot]))
@@ -316,7 +341,7 @@ class Manager:
                 now = time.monotonic()
                 self.previews = {key: end for key, end in self.previews.items() if end > now}
                 self.previews[operation] = now + PREVIEW
-                preview_of["fallback"] = stopping.WINDOW
+                preview_of["fallback"] = fallback
             return preview_of
         token = body["confirm"]
         operation = token.partition(".")[0] if isinstance(token, str) else ""

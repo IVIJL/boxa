@@ -379,13 +379,21 @@ function details(p) {
   return panel;
 }
 
+// The version of this dialog, the same number as in controls.py. Raise both when it says
+// something new that a person agrees to. Never take it from an answer of the server: a page
+// that was loaded before an update has to say that its dialog is the old one.
+const DIALOG = 1;
+
+// Resolves to what the dialog showed, for the confirmation, or to null after a cancel.
 function ask(action, data) {
+  const shown = action === "stackStop" ? {} : {dialog:DIALOG};
+  const fallback = ["stop","stopAll","quit"].includes(action) && data.items.length ? data.fallback : null;
   const titles = {quit:"Ukončit T3 a Boxy", stopAll:"Zastavit všechny Boxy", stop:"Zastavit Boxu",
     restart:"Restartovat Boxu", stackStop:"Zastavit stack"};
   const dialog = $("confirm");
   $("confirmTitle").textContent = titles[action] + "?";
   // Without the state of Jobs the person agrees to exactly that.
-  const unsure = data.fallback && data.items.some(item => item.job === null);
+  const unsure = fallback && data.items.some(item => item.job === null);
   $("accept").textContent = (action === "quit" ? "Ukončit" : action === "restart" ? "Restartovat" : "Zastavit") +
     (unsure ? " i bez ověření Jobů" : "");
   $("impact").textContent = (action === "stackStop" ?
@@ -400,9 +408,12 @@ function ask(action, data) {
       "Žádné Boxy neběží. ") +
       "T3 Lab se vypne pro všechna připojená zařízení. Potom se zavře toto okno.";
   }
-  if (data.fallback && data.items.length) $("impact").textContent += " Když řádné zastavení uvázne, panel ukáže důvod " +
-    "a odpočet " + data.fallback + " s. Bez tvé volby se pak Boxa zastaví nouzově, i když nejde ověřit, jestli v ní běží Job. " +
-    "Rozepsaná data se můžou ztratit, kontejner a svazky zůstanou. Vypnutí půjde zrušit.";
+  if (fallback) {
+    $("impact").textContent += " Když řádné zastavení uvázne, panel ukáže důvod " +
+      "a odpočet " + fallback + " s. Bez tvé volby se pak Boxa zastaví nouzově, i když nejde ověřit, jestli v ní běží Job. " +
+      "Rozepsaná data se můžou ztratit, kontejner a svazky zůstanou. Vypnutí půjde zrušit.";
+    shown.fallback = fallback;
+  }
   $("targets").replaceChildren();
   for (const item of data.items) {
     const li = el("li", "", item.name);
@@ -413,14 +424,14 @@ function ask(action, data) {
       li.append(el("span","warning",item.working ? "V T3 právě běží úloha." : "Aktivitu T3 nelze ověřit."));
     if (item.job || item.job === null)
       li.append(el("span","warning",item.job ? "V Boxě běží Boxa Job. Zastavením skončí i jeho práce." :
-        data.fallback ? "Stav Boxa Jobs nelze ověřit. Potvrzením souhlasíš, že se Boxa zastaví i tak a případný Job skončí. " +
+        fallback ? "Stav Boxa Jobs nelze ověřit. Potvrzením souhlasíš, že se Boxa zastaví i tak a případný Job skončí. " +
           "Když kontrola po potvrzení Job najde, Boxa zůstane běžet." :
         "Stav Boxa Jobs nelze ověřit. Boxa se zastaví, jen když kontrola po potvrzení žádný Job nenajde."));
     $("targets").append(li);
   }
   return new Promise(resolve => {
-    let confirmed = false;
-    $("accept").onclick = () => { confirmed = true; dialog.close(); };
+    let confirmed = null;
+    $("accept").onclick = () => { confirmed = shown; dialog.close(); };
     $("cancel").onclick = () => dialog.close();
     dialog.onclose = () => resolve(confirmed);
     dialog.showModal();
@@ -458,8 +469,9 @@ async function control(action, p, enabled) {
       notice("Kontroluji běžící Boxy…");
       const data = await post("/control", body);
       notice();
-      if (!data.confirm || !await ask(action,data)) return;
-      body.confirm = data.confirm;
+      const shown = data.confirm && await ask(action,data);
+      if (!shown) return;
+      Object.assign(body,{confirm:data.confirm},shown);
       run.id = data.operation;
     }
     notice(title + pending[action]);
@@ -506,14 +518,15 @@ $("quit").onclick = async () => {
     notice("Kontroluji rozpracované úlohy a Boxy…");
     const plan = await post("/quit");
     notice();
-    if (!plan.confirm || !await ask("quit", plan)) return;
+    const shown = plan.confirm && await ask("quit", plan);
+    if (!shown) return;
     notice("Ukončuji Boxy a T3 Lab. Počkej na dokončení…");
     if (embedded) window.parent.postMessage({type:"quitting"}, app);
     hiddenOperation = operationId;
     run.id = plan.operation;
     run.on = true;
     follow(run);
-    const result = await post("/quit", {confirm:plan.confirm});
+    const result = await post("/quit", {confirm:plan.confirm,...shown});
     run.on = false;
     showOperation(null);
     if (result.closed !== true) throw new Error("T3 nepotvrdilo vypnutí.");

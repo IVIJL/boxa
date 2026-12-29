@@ -98,8 +98,14 @@ class Shutdown:
         self.closed = False
 
     def request(self, body):
-        if body and (set(body) != {"confirm"} or not isinstance(body["confirm"], str)):
+        shown = controls.dialog_fields(body) if "confirm" in body else set()
+        if body and (set(body) - shown != {"confirm"} or not isinstance(body["confirm"], str)):
             raise ValueError()
+        if body:
+            # Before the preview is used up, so an outdated page does not void it. The
+            # seconds of a token that is not valid any more do not matter, see below.
+            mine = self.pending and hmac.compare_digest(self.pending[0].encode(), body["confirm"].encode())
+            controls.check_dialog(body, self.pending[6] if mine else body.get("fallback"))
         # Exclude a simultaneous launcher, repair or CLI stop. Don't hold
         # this lock between requests while a human considers the preview.
         with (routing.LAB / "host.lock").open("a") as lock:
@@ -123,9 +129,12 @@ class Shutdown:
         if not body:
             token = secrets.token_hex(32)
             operation = secrets.token_hex(8)
-            self.pending = (token, snapshot, time.monotonic() + PREVIEW, stopping.RECORD.id, operation, jobs)
-            return {"confirm": token, "operation": operation, "fallback": stopping.WINDOW, "items": [
-                controls.preview(root, live[root], False) | {"job": job} for root, job in zip(targets, jobs)]}
+            # Without a Boxa there is nothing to end by force and the dialog says nothing of it.
+            seconds = stopping.WINDOW if snapshot else None
+            self.pending = (token, snapshot, time.monotonic() + PREVIEW, stopping.RECORD.id, operation, jobs, seconds)
+            return {"confirm": token, "operation": operation, "items": [
+                controls.preview(root, live[root], False) | {"job": job} for root, job in zip(targets, jobs)
+                ]} | ({"fallback": seconds} if seconds else {})
         if (not previous or not hmac.compare_digest(previous[0].encode(), body["confirm"].encode())
                 or previous[1] != snapshot or time.monotonic() > previous[2]
                 # Any other operation since the preview voids it, whatever its result.

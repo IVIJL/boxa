@@ -7,6 +7,8 @@ const assert = require("node:assert/strict");
 const read = file => fs.readFileSync(path.join(__dirname,file),"utf8");
 const app = "http://127.0.0.1:39830";
 const picker = "http://127.0.0.1:39831";
+// The page has its own number and must agree with the server.
+const version = Number(/^DIALOG = (\d+)$/m.exec(read("controls.py"))[1]);
 
 class Element {
   constructor(tag) {
@@ -37,6 +39,7 @@ async function test() {
   const course = [];
   let preview = "mine";  // each one has its own ID
   let job = {}, fallback = {}, cleanup = [], quitCleanup = {};
+  let quitPlan = {items:[]};
   let dest, quitSuccess = false, closes = 0;
   let clock = 0, tick;   // the time of the page and what it does every second
   const context = {
@@ -58,7 +61,7 @@ async function test() {
       if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
       return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
         url==="/recovery"?{version:++record,operation,cleanup}:
-        url==="/quit"?(body.confirm?{closed:quitSuccess,...(quitCleanup.cleanup ? quitCleanup : {windowTag:"f".repeat(32)})}:{confirm:"quit-once",operation:"my-quit",items:[]}):
+        url==="/quit"?(body.confirm?{closed:quitSuccess,...(quitCleanup.cleanup ? quitCleanup : {windowTag:"f".repeat(32)})}:{confirm:"quit-once",dialog:99,operation:"my-quit",...quitPlan}):
         url==="/worktrees"?{items:[
           {main:true,branch:"main",state:"clean"},
           {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
@@ -66,7 +69,7 @@ async function test() {
           {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
         ],unmanaged:0,operation,cleanup}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
-        {confirm:"ticket",operation:preview,...fallback,items:[{name:"signage",path:"/test/signage",working:true,...job,
+        {confirm:"ticket",dialog:99,operation:preview,...fallback,items:[{name:"signage",path:"/test/signage",working:true,...job,
           container:"c".repeat(64),started:"2026-12-29T08:00:00.123456789Z"}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
@@ -119,11 +122,11 @@ async function test() {
   await confirm(button("Stop"),"accept");
   assert.deepEqual(calls.at(-2).body,{action:"stackStop",id:"a",confirm:"ticket"});
   await confirm(button("Restartovat"),"accept");
-  assert.deepEqual(calls.at(-2).body,{action:"restart",id:"a",confirm:"ticket"});
+  assert.deepEqual(calls.at(-2).body,{action:"restart",id:"a",confirm:"ticket",dialog:version});
   await confirm(button("Zastavit Boxu"),"cancel");
   assert.deepEqual(calls.at(-2).body,{action:"stop",id:"a"});
   await confirm(elements.get("stopAll"),"accept");
-  assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket"});
+  assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket",dialog:version});
   const shown = tree(elements.get("targets")).map(x=>x.textContent);
   assert.ok(shown.includes("Kontejner "+"c".repeat(64)) && shown.includes("Spuštěno 2026-12-29T08:00:00.123456789Z"));
   // Only a live Job and an unknown state are named, in the same dialog.
@@ -148,8 +151,24 @@ async function test() {
   assert.equal(elements.get("accept").textContent,"Zastavit i bez ověření Jobů");
   elements.get("cancel").onclick();
   await asking;
-  fallback = {};
   job = {};
+  // The confirmation has the seconds only from the dialog that showed them.
+  for (const seconds of [120,60]) {
+    fallback = {fallback:seconds};
+    for (const [target,sent] of [[()=>button("Zastavit Boxu"),{action:"stop",id:"a"}],[()=>elements.get("stopAll"),{action:"stopAll"}]]) {
+      await confirm(target(),"accept");
+      assert.ok(elements.get("impact").textContent.includes("odpočet "+seconds+" s"));
+      assert.deepEqual(calls.at(-3).body,sent);
+      assert.deepEqual(calls.at(-2).body,{...sent,confirm:"ticket",dialog:version,fallback:seconds});
+    }
+    for (const [label,sent] of [["Restartovat",{action:"restart",id:"a",confirm:"ticket",dialog:version}],
+      ["Stop",{action:"stackStop",id:"a",confirm:"ticket"}]]) {
+      await confirm(button(label),"accept");
+      assert.ok(!/nouzově/.test(elements.get("impact").textContent));
+      assert.deepEqual(calls.at(-2).body,sent);
+    }
+  }
+  fallback = {};
   // A lost answer: follow the record and never send the stop again.
   const trouble = {name:"signage",container:"c".repeat(64),state:"unverified",text:"Neověřeno.",long:"",
     check:"docker inspect c",seconds:481};
@@ -294,11 +313,11 @@ async function test() {
 
   const threadMessage = message;
   await vm.runInNewContext(read("picker.js"),{...context});
-  async function quit(answer) {
+  async function quit(answer,text=/Žádné Boxy/) {
     const clicked=elements.get("quit").onclick();
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(elements.get("confirm").open,true);
-    assert.match(elements.get("impact").textContent,/Žádné Boxy/);
+    assert.match(elements.get("impact").textContent,text);
     elements.get(answer).onclick();
     await clicked;
   }
@@ -306,6 +325,11 @@ async function test() {
   assert.equal(calls.filter(c=>c.url==="/quit").length,1);
   await quit("accept");
   assert.notEqual(message.type,"quit","a failed stop must not close the app");
+  assert.deepEqual(calls.findLast(c=>c.url==="/quit").body,{confirm:"quit-once",dialog:version});
+  quitPlan = {fallback:120,items:[{name:"signage",path:"/test/signage",working:false,job:false}]};
+  await quit("accept",/odpočet 120 s.*nouzově/);
+  assert.deepEqual(calls.findLast(c=>c.url==="/quit").body,{confirm:"quit-once",dialog:version,fallback:120});
+  quitPlan = {items:[]};
   lost.add("/quit");
   operation = {id:"other",action:"quit",done:true,ok:true,note:"",rows:[]};
   await quit("accept");
@@ -325,7 +349,7 @@ async function test() {
   quitCleanup = {};
   await vm.runInNewContext(read("picker.js"),{...context});
   await quit("accept");
-  assert.deepEqual(calls.at(-1),{url:"/quit",body:{confirm:"quit-once"}});
+  assert.deepEqual(calls.at(-1),{url:"/quit",body:{confirm:"quit-once",dialog:version}});
   assert.equal(message.type,"quit");
   const handlers = {};
   const body = new Element("body");

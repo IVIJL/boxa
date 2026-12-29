@@ -257,6 +257,24 @@ a state of Jobs that cannot be verified refuses a stop and a quit, and that the 
 a run is always 480 s. A run that says that it can take longer gets that time, except
 for a Restart.
 
+Take a confirmation only from a page whose dialog has the text of today (2026-12-29,
+amendment of this ADR). The page has its own number for the version of its dialog, and
+never takes it from the server. It sends it with the confirmation of a stop, a Restart,
+"Zastavit všechny" and the quit, together with the seconds of the countdown that the
+dialog showed. A Restart and a quit without a running Boxa have no countdown and no
+seconds. The server refuses another or a missing version and other or missing seconds
+with a text that asks to load the page again, before a stop, a countdown, a record or any
+change. The refusal does not use up the preview. The seconds are also part of what the
+token of a stop is signed for. All checks from before stay, and nothing turns this one
+off. Raise the number in `controls.py` and `picker.js` together when the dialog says
+something new that a person agrees to. This is no proof of a person, because a process of
+the same user can send the fields too. It ties the consent to a page that has the text.
+
+This replaces here: that a page from before an update could still confirm a stop, a
+Restart, "Zastavit všechny" and the quit with a dialog that had no word about the
+countdown, the forced end or the state of Jobs. Until now this document only asked to
+load such a page again.
+
 ## Consequences and review boundaries
 
 - Docker has no stop on a condition. A Container that is started again between the
@@ -269,7 +287,13 @@ for a Restart.
   operation the picker refuses other actions as busy, as before. A countdown makes that
   longer.
 - A page that was loaded before an update of the Lab does not know the recovery. It has
-  neither its text nor its buttons until it is loaded again.
+  neither its text nor its buttons until it is loaded again. Since the amendment above it
+  cannot confirm a stop, a Restart, "Zastavit všechny" or the quit either. It can still
+  stop a Compose stack.
+- The check compares two numbers. When the text changes and nobody raises them, it does
+  not notice. A Lab that was not restarted after an update gives the new page from disk
+  but has the old checks. It refuses these confirmations with a less fitting text until
+  it is restarted.
 - The Job check is only yes or no. It does not notice that one running Job was replaced
   by another without a gap. A Job that starts between the last check and the start of
   the CLI run is not seen. Job identities are not recorded for this.

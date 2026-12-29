@@ -1,5 +1,8 @@
 """Offline checks for a confirmed, ordered Lab shutdown. No live processes."""
 from contextlib import closing, contextmanager, nullcontext
+import http.client
+from http.server import ThreadingHTTPServer
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -11,11 +14,13 @@ from unittest.mock import ANY, patch, Mock
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import exit_lab
 import controls
+import picker
 import projects
 import routing
 import stacks
 import stopping
 import t3
+import t3_web
 from test_stopping import Engine, wait_for, window
 
 
@@ -61,8 +66,12 @@ class Shutdown(unittest.TestCase):
         self.addCleanup(self.worker.pool.shutdown)
         self.shutdown = exit_lab.Shutdown(123,self.worker)
 
+    def agree(self, preview):
+        """The confirmation from a page that has the dialog of this server."""
+        return {key:preview[key] for key in ("confirm","fallback") if key in preview} | {"dialog":controls.DIALOG}
+
     def plan(self):
-        return {"confirm":self.shutdown.request({})["confirm"]}
+        return self.agree(self.shutdown.request({}))
 
     def test_confirm_then_exit_in_order(self):
         self.assertEqual([item["job"] for item in self.shutdown.request({})["items"]],[False,False])
@@ -74,6 +83,68 @@ class Shutdown(unittest.TestCase):
         self.assertEqual(self.log[2:],["lab"])
         self.assertTrue(self.shutdown.closed)
         self.shared.assert_called_once_with()
+
+    def test_an_outdated_page_is_refused_before_anything_happens(self):
+        plan, record = self.plan(), stopping.RECORD.view()
+        token, right = {"confirm":plan["confirm"]}, controls.DIALOG
+        self.assertEqual(plan["fallback"], 120)
+        self.check.reset_mock()
+        for shown in ({}, {"fallback":120}, {"dialog":right+1,"fallback":120}, {"dialog":right-1,"fallback":120},
+                      {"dialog":right}, {"dialog":right,"fallback":0}, {"dialog":right,"fallback":121}):
+            with self.subTest(shown), self.assertRaises(controls.ControlError) as error:
+                self.shutdown.request(token | shown)
+            self.assertEqual(str(error.exception), controls.OUTDATED)
+        for bad in ({"dialog":True}, {"dialog":"1"}, {"dialog":1.0}, {"fallback":True}, {"fallback":None}, {"force":1}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.shutdown.request(plan | bad)
+        with self.assertRaises(ValueError):
+            self.shutdown.request({"dialog":right,"fallback":120})
+        self.check.assert_not_called()
+        self.assertEqual((self.log, stopping.RECORD.view(), len(self.live)), ([], record, 2))
+        self.assert_lab_runs()
+        # The refusal did not use up the preview.
+        self.assertTrue(self.shutdown.request(plan)["closed"])
+
+    def test_without_a_boxa_there_is_no_window_to_confirm(self):
+        self.live.clear()
+        plan = self.plan()
+        self.assertNotIn("fallback", plan)
+        with self.assertRaisesRegex(controls.ControlError, controls.OUTDATED):
+            self.shutdown.request(plan | {"fallback":120})
+        self.assertEqual(self.log, [])
+        # A preview from another tab is only void. Its page is not outdated.
+        with self.assertRaisesRegex(controls.ControlError, "vypršelo"):
+            self.shutdown.request(plan | {"confirm":"0"*64,"fallback":120})
+        self.assertTrue(self.shutdown.request(self.plan())["closed"])
+
+    def test_the_old_page_gets_a_message_that_it_can_show(self):
+        self.a.mkdir()
+        self.enterContext(patch.object(projects, "paths", return_value={"a"*64:self.a, "b"*64:self.b}))
+        with ThreadingHTTPServer(("127.0.0.1", 0), picker.Handler) as server:
+            control = server.control = t3_web.Control(b"test")
+            control.sessions, control.shutdown = "session", self.shutdown
+            control.boxes = controls.Manager(b"test")
+            self.addCleanup(control.boxes.stacks.pool.shutdown)
+            threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
+            def ask(path, body):
+                fields = {"Origin":picker.ORIGIN, "Content-Type":"application/json", "X-Boxa":"session"}
+                with closing(http.client.HTTPConnection(*server.server_address, timeout=8)) as conn:
+                    conn.request("POST", path, body=json.dumps(body), headers=fields)
+                    answer = conn.getresponse()
+                    return answer.status, json.loads(answer.read())
+            try:
+                for path, body in (("/control", {"action":"stop","id":"a"*64}), ("/control", {"action":"stopAll"}),
+                                   ("/control", {"action":"restart","id":"a"*64}), ("/quit", {})):
+                    with self.subTest(path, body=body):
+                        status, preview = ask(path, body)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(ask(path, body | {"confirm":preview["confirm"]}),
+                                         (409, {"error":controls.OUTDATED}))
+            finally:
+                server.shutdown()
+        self.assertEqual(self.log, [])
+        self.assertIsNone(self.operation())
+        self.assert_lab_runs()
 
     def test_detached_agent_or_job_blocks_quit_and_keeps_daemon(self):
         self.shutdown.stop_guard = Mock(side_effect=lambda: self.log.append("guard"))
@@ -97,7 +168,7 @@ class Shutdown(unittest.TestCase):
         preview = self.shutdown.request({})
         self.assertEqual(([item["job"] for item in preview["items"]], preview["fallback"]), ([None, None], 120))
         self.assertEqual(self.log, [])
-        self.shutdown.request({"confirm": preview["confirm"]})
+        self.shutdown.request(self.agree(preview))
         self.assertCountEqual(self.log[:2],[self.a,self.b])
         self.assertEqual(self.log[2:], ["lab","guard"])
 
@@ -388,7 +459,7 @@ class Shutdown(unittest.TestCase):
             during.append((self.operation()["done"], [row["state"] for row in self.operation()["rows"]]))
         self.lab.side_effect = server
         preview = self.shutdown.request({})
-        self.shutdown.request({"confirm": preview["confirm"]})
+        self.shutdown.request(self.agree(preview))
         self.assertEqual(during, [(False, [stopping.STOPPED]*2)])
         operation = self.operation()
         self.assertEqual((operation["id"], operation["done"], operation["ok"], operation["note"]),

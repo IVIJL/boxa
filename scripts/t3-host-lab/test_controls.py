@@ -59,6 +59,11 @@ class Controls(unittest.TestCase):
     def action(self, action, **kwargs):
         return self.m.perform("/control", {"action":action,**kwargs})
 
+    def confirm(self, action, **kwargs):
+        """The confirmation from a page that has the dialog of this server."""
+        shown={"dialog":controls.DIALOG} | ({} if action == "restart" else {"fallback":120})
+        return self.action(action,**shown,**kwargs)
+
     def test_worktrees_only_accepts_catalog_id_and_checks_running_box(self):
         body = {"id": self.id}
         with patch.object(controls, "current", return_value="verified") as check, \
@@ -159,21 +164,21 @@ class Controls(unittest.TestCase):
             for changed in [("boxa-my-app","3"*64,"t1"),("boxa-my-app","1"*64,"t9")]:
                 self.live[self.a]=changed
                 with self.assertRaises(controls.ControlError):
-                    self.action("stopAll",confirm=preview["confirm"])
+                    self.confirm("stopAll",confirm=preview["confirm"])
                 preview=self.action("stopAll")
             preview=self.action("stopAll")
             self.busy.add(self.b)
             with self.assertRaises(controls.ControlError):
-                self.action("stopAll",confirm=preview["confirm"])
+                self.confirm("stopAll",confirm=preview["confirm"])
             stop.assert_not_called()
             preview=self.action("stopAll")
             self.assertTrue(any(x["working"] for x in preview["items"]))
-            self.assertEqual(self.action("stopAll",confirm=preview["confirm"]),{"stopped":2})
+            self.assertEqual(self.confirm("stopAll",confirm=preview["confirm"]),{"stopped":2})
             # They run at the same time, so the order is open.
             self.assertCountEqual(stop.call_args_list,[call(p,self.live[p],ANY,last=ANY) for p in (self.a,self.b)])
             self.shared.assert_called_once_with()
             with self.assertRaises(controls.ControlError):
-                self.action("stopAll",confirm=preview["confirm"])
+                self.confirm("stopAll",confirm=preview["confirm"])
 
     def test_stop_all_leaves_a_project_whose_activity_changed_after_the_confirmation(self):
         preview=self.action("stopAll")
@@ -183,7 +188,7 @@ class Controls(unittest.TestCase):
         with patch.object(controls,"stop_box",side_effect=stop) as stopped, \
                 patch.object(controls,"active_projects",side_effect=lambda:next(states)):
             with self.assertRaisesRegex(controls.ControlError,"Vynecháno.*second"):
-                self.action("stopAll",confirm=preview["confirm"])
+                self.confirm("stopAll",confirm=preview["confirm"])
         stopped.assert_called_once_with(self.a,self.live[self.a],ANY,last=ANY)
 
     def test_a_change_of_activity_while_a_stop_waits_for_its_lock_skips_it(self):
@@ -201,7 +206,7 @@ class Controls(unittest.TestCase):
                 token=self.action(action,**fields)["confirm"]
                 stop.reset_mock()
                 with self.subTest(action), self.assertRaisesRegex(controls.ControlError,"Vynecháno.*my app"):
-                    self.action(action,confirm=token,**fields)
+                    self.confirm(action,confirm=token,**fields)
                 self.assertEqual([entry.args[0] for entry in stop.call_args_list],stopped)
                 states=[row["state"] for row in stopping.RECORD.view()["operation"]["rows"]]
                 self.assertEqual(states,[stopping.SKIPPED]+[stopping.STOPPED]*len(stopped))
@@ -236,6 +241,53 @@ class Controls(unittest.TestCase):
     def rows(self):
         return [(row["state"],row["text"]) for row in stopping.RECORD.view()["operation"]["rows"]]
 
+    def test_an_outdated_page_is_refused_before_anything_happens(self):
+        right,record=controls.DIALOG,stopping.RECORD.view()
+        with self.stops() as sent:
+            for action,fields in self.each_action():
+                seconds={} if action == "restart" else {"fallback":120}
+                bad=[{},seconds,{"dialog":right+1,**seconds},{"dialog":right-1,**seconds}]
+                bad+=[{"dialog":right,"fallback":n} for n in (0,119,121)]
+                bad.append({"dialog":right,"fallback":120} if action == "restart" else {"dialog":right})
+                preview=self.action(action,**fields)
+                self.has_job.reset_mock()
+                for shown in bad:
+                    with self.subTest(action,shown=shown), self.assertRaises(controls.ControlError) as error:
+                        self.action(action,confirm=preview["confirm"],**fields,**shown)
+                    self.assertEqual(str(error.exception),controls.OUTDATED)
+                self.assertEqual((sent,stopping.RECORD.view()),([],record))
+                self.launch.assert_not_called()
+                self.has_job.assert_not_called()
+                self.run.assert_not_called()
+            # The refusal did not use up the preview.
+            self.confirm("stopAll",confirm=preview["confirm"])
+            self.assertEqual(len(sent),2)
+
+    def test_malformed_fields_of_the_dialog_are_no_confirmation(self):
+        right={"dialog":controls.DIALOG,"fallback":120}
+        with self.stops() as sent:
+            token=self.action("stop",id=self.id)["confirm"]
+            for bad in [right|{field:value} for field in right for value in (True,None,"1","120",120.0,[1])]:
+                with self.subTest(bad), self.assertRaises(ValueError):
+                    self.action("stop",id=self.id,confirm=token,**bad)
+            with self.assertRaises(ValueError):
+                self.action("stop",id=self.id,confirm=token,**right,force=1)
+            with self.assertRaises(ValueError):     # a preview
+                self.action("stop",id=self.id,**right)
+            for action in ("stackStop","start","up"):
+                with self.subTest(action), self.assertRaises(ValueError):
+                    self.action(action,id=self.id,confirm=token,**right)
+            self.assertEqual(sent,[])
+
+    def test_a_token_for_one_window_does_not_fit_another(self):
+        with self.stops() as sent:
+            token=self.action("stop",id=self.id)["confirm"]
+            with patch.object(stopping,"WINDOW",60):
+                for seconds,text in ((120,controls.OUTDATED),(60,"potvrď znovu")):
+                    with self.subTest(seconds), self.assertRaisesRegex(controls.ControlError,text):
+                        self.action("stop",id=self.id,confirm=token,dialog=controls.DIALOG,fallback=seconds)
+            self.assertEqual(sent,[])
+
     def test_a_job_that_begins_while_a_stop_waits_for_its_lock_prevents_it(self):
         cid=self.live[self.a][1]
         with self.stops(lambda: self.jobs.add(cid)) as sent:
@@ -245,7 +297,7 @@ class Controls(unittest.TestCase):
                     preview=self.action(action,**fields)
                     self.assertIs(preview["items"][0]["job"],False)
                     with self.assertRaises(controls.ControlError) as error:
-                        self.action(action,confirm=preview["confirm"],**fields)
+                        self.confirm(action,confirm=preview["confirm"],**fields)
                     bulk=action == "stopAll"
                     self.assertEqual(sent,[("boxa-second",False)] if bulk else [])
                     self.assertEqual(str(error.exception),"Vynecháno, po potvrzení začal Boxa Job · my app."
@@ -265,7 +317,7 @@ class Controls(unittest.TestCase):
                     self.jobs.add(self.live[self.a][1])
                     preview=self.action(action,**fields)
                     self.assertEqual([item["job"] for item in preview["items"]],[True,False][:len(preview["items"])])
-                    result=self.action(action,confirm=preview["confirm"],**fields)
+                    result=self.confirm(action,confirm=preview["confirm"],**fields)
                     self.assertIn(("boxa-my-app",True),sent)
                     self.assertEqual(len(sent),len(preview["items"]))
                     self.assertEqual(result,{"opened":True} if action == "restart" else {"stopped":len(sent)})
@@ -280,7 +332,7 @@ class Controls(unittest.TestCase):
                 preview=self.action("restart",id=self.id)
                 self.assertNotIn("fallback",preview)
                 with self.assertRaisesRegex(controls.ControlError,"nezdařil u my app. "+text):
-                    self.action("restart",id=self.id,confirm=preview["confirm"])
+                    self.confirm("restart",id=self.id,confirm=preview["confirm"])
                 self.assertEqual(sent,[])
                 self.assertEqual(self.rows()[0],(stopping.UNTOUCHED,text))
                 self.assertFalse(stopping.RECORD.view()["operation"]["ok"])
@@ -302,7 +354,7 @@ class Controls(unittest.TestCase):
             self.answer=[]
             def run():
                 try:
-                    self.answer.append(self.action(action,confirm=token,**fields))
+                    self.answer.append(self.confirm(action,confirm=token,**fields))
                 except controls.ControlError as exc:
                     self.answer.append(str(exc))
             work=threading.Thread(target=run,daemon=True)
@@ -376,9 +428,9 @@ class Controls(unittest.TestCase):
             end=controls.time.monotonic()+controls.PREVIEW
             with patch.object(controls.time,"monotonic",return_value=end), \
                     self.assertRaisesRegex(controls.ControlError,"vypršelo"):
-                self.action("stop",id=self.id,confirm=preview["confirm"])
+                self.confirm("stop",id=self.id,confirm=preview["confirm"])
             with self.assertRaisesRegex(controls.ControlError,"vypršelo"):
-                self.action("stop",id=self.id,confirm=preview["confirm"])
+                self.confirm("stop",id=self.id,confirm=preview["confirm"])
             stop.assert_not_called()
 
     def test_an_unknown_job_state_in_the_preview_needs_a_clear_check_later(self):
@@ -396,9 +448,9 @@ class Controls(unittest.TestCase):
                         self.assertIsNone(preview["items"][0]["job"])
                         if job:
                             with self.assertRaisesRegex(controls.ControlError,"^Vynecháno, v Boxě běží Boxa Job · my"):
-                                self.action(action,confirm=preview["confirm"],**fields)
+                                self.confirm(action,confirm=preview["confirm"],**fields)
                         else:
-                            self.action(action,confirm=preview["confirm"],**fields)
+                            self.confirm(action,confirm=preview["confirm"],**fields)
                         self.assertEqual(("boxa-my-app",False) in sent,not job)
                 self.assertEqual(self.launch.call_count,0 if job else 1)
 
@@ -419,7 +471,7 @@ class Controls(unittest.TestCase):
                         token=self.action(action,**fields)["confirm"]
                         set_state(after)
                         with self.assertRaisesRegex(controls.ControlError,"potvrď znovu"):
-                            self.action(action,confirm=token,**fields)
+                            self.confirm(action,confirm=token,**fields)
             self.assertEqual(sent,[])
             self.launch.assert_not_called()
 
@@ -431,7 +483,7 @@ class Controls(unittest.TestCase):
             return False
         self.has_job.side_effect=has_job
         with self.stops() as sent:
-            self.action("stopAll",confirm=self.action("stopAll")["confirm"])
+            self.confirm("stopAll",confirm=self.action("stopAll")["confirm"])
         self.assertEqual((len(sent),self.has_job.call_count),(2,6))
 
     def test_the_list_and_a_stop_of_a_stack_never_ask_about_jobs(self):
@@ -453,14 +505,14 @@ class Controls(unittest.TestCase):
         with patch.object(controls,"stop_box",return_value=stopping.STOPPED) as stop:
             for bad in (second["operation"]+first["confirm"][16:], first["confirm"][17:], "", "é.x", 1):
                 with self.subTest(bad), self.assertRaises(controls.ControlError):
-                    self.action("stopAll",confirm=bad)
+                    self.confirm("stopAll",confirm=bad)
             stop.assert_not_called()
-            self.action("stopAll",confirm=first["confirm"])
+            self.confirm("stopAll",confirm=first["confirm"])
             operation=stopping.RECORD.view()["operation"]
             self.assertEqual((operation["id"],operation["ok"]),(first["operation"],True))
             # The other window sees another ID, and its confirmation is void.
             with self.assertRaises(controls.ControlError):
-                self.action("stopAll",confirm=second["confirm"])
+                self.confirm("stopAll",confirm=second["confirm"])
             self.assertEqual(stop.call_count,2)
 
     def test_the_record_of_a_restart_is_done_only_with_the_start(self):
@@ -469,7 +521,7 @@ class Controls(unittest.TestCase):
             during.append(stopping.RECORD.view()["operation"]["done"])
             return {}
         def restart():
-            self.action("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
+            self.confirm("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
         def record():
             operation=stopping.RECORD.view()["operation"]
             self.assertNotIn("secret",str(operation))
@@ -496,12 +548,12 @@ class Controls(unittest.TestCase):
         with patch.object(controls,"stop_box",return_value=stopping.STOPPED) as stop, \
                 patch.object(projects,"open_project") as launch:
             preview=self.action("restart",id=self.id)
-            self.action("restart",id=self.id,confirm=preview["confirm"])
+            self.confirm("restart",id=self.id,confirm=preview["confirm"])
             stop.assert_called_once_with(self.a,self.live[self.a],ANY,last=ANY)
             launch.assert_called_once_with(self.id,manage_only=True,on_start=self.m.stacks.auto)
             stop.side_effect=[OSError(),None]
             with self.assertRaisesRegex(controls.ControlError,"my app"):
-                self.action("stopAll",confirm=self.action("stopAll")["confirm"])
+                self.confirm("stopAll",confirm=self.action("stopAll")["confirm"])
             self.assertEqual(stop.call_count,3)
 
     def test_restart_starts_only_after_a_plain_success(self):
@@ -510,11 +562,11 @@ class Controls(unittest.TestCase):
                            stopping.Problem(stopping.CHANGED)):
                 with self.subTest(result), patch.object(controls,"stop_box",side_effect=[result]):
                     with self.assertRaisesRegex(controls.ControlError,"znovu nespustila"):
-                        self.action("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
+                        self.confirm("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
             self.shared.return_value=False
             with patch.object(controls,"stop_box",return_value=stopping.STOPPED), \
                     self.assertRaisesRegex(controls.ControlError,"Traefik.*znovu nespustila"):
-                self.action("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
+                self.confirm("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
             launch.assert_not_called()
 
     def test_stop_box_never_hides_an_error(self):
