@@ -297,3 +297,14 @@ an unchanged tree and no shell. It failed against a copy with the old hint. With
 comment of issue 10.
 
 The status stays `in-progress` until the final check by Codex.
+
+2026-12-29, the wider regression. `tests/stop-all.sh` failed in one case, "attach to a
+running Container exits successfully": its fake `docker` did not answer the `inspect`
+of the path check that `da38702` added, so the start refused an unverifiable
+Container, as designed. The suite had not run since then. It was the fake, not the
+change. The fake now gives the ID and the recorded path for that case, the suite ran
+once more alone, 95 of 95 in 9 s. The whole `tests/test_project_lock.py` passed, 32
+of 32 in 73 s, with the six cases of `remove` that had not run after `419cd63`, and
+`tests/project-lock.sh` 49. The table of the whole regression is in the comment of
+issue 10. Still open: the criterion about HTTPS, no certificate was created in any
+proof, and H4b.

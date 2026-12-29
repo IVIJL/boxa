@@ -126,6 +126,11 @@ case "${1:-}" in
             printf '%s\n' running
             exit 0
         fi
+        # A start asks for the Project path before it attaches.
+        if [ "${BOXA_STOP_TEST_RUNNING_ATTACH:-}" = true ] && [[ "$*" == *'.Config.Env'*'.HostConfig.Binds'* ]]; then
+            printf '%s\n' running-id "env BOXA_PROJECT_HOST_PATH=$BOXA_STOP_TEST_RUNNING_PATH"
+            exit 0
+        fi
         load "${*: -1}"
         if [ -n "$state" ] && [[ "$*" == *'.State.StartedAt'*'{{json (index .Config "StopTimeout")}}'* ]]; then
             printf '%s /%s 2026-12-28T10:00:00.123456789Z %s 45\n' "$id" "$name" "$state"
@@ -225,7 +230,7 @@ reset_case() {
     unset BOXA_STOP_TEST_EMPTY BOXA_STOP_TEST_FAIL_BATCH BOXA_STOP_TEST_FAIL_LIST \
         BOXA_STOP_TEST_FAIL_PARTIAL BOXA_STOP_TEST_PREP_BARRIER \
         BOXA_STOP_TEST_REMAINING BOXA_STOP_TEST_UP BOXA_STOP_TEST_DAEMON_REACHABLE \
-        BOXA_STOP_TEST_RUNNING_ATTACH BOXA_STOP_TEST_INNER_FAIL_PROJECT \
+        BOXA_STOP_TEST_RUNNING_ATTACH BOXA_STOP_TEST_RUNNING_PATH BOXA_STOP_TEST_INNER_FAIL_PROJECT \
         BOXA_STOP_TEST_FAIL_RM_PROJECT BOXA_STOP_TEST_HELPER_MISSING
 }
 
@@ -291,6 +296,7 @@ mv "$reader.bak" "$reader"
 reset_case
 export BOXA_STOP_TEST_RUNNING_ATTACH=true
 running_project="$_TMPROOT/up-project"
+export BOXA_STOP_TEST_RUNNING_PATH="$running_project"
 mkdir -p "$running_project"
 running_output="$(run_boxa "$running_project" 2>&1)"
 running_rc=$?
