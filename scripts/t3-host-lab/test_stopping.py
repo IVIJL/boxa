@@ -84,7 +84,7 @@ class Cli(unittest.TestCase):
                 patch.object(stopping, "shared") as shared:
             with self.assertRaises(ControlError):
                 stopping.stop_many("stop", [(Path("/p/app"), ("boxa-app", ID, START))],
-                                   lambda root, expected: stopping.stop(*expected), lambda *_: True)
+                                   lambda root, expected, gate: stopping.stop(*expected, gate.start), lambda *_: True)
             shared.assert_not_called()
             return record.view()["operation"]["rows"][0]
 
@@ -142,7 +142,9 @@ class Many(unittest.TestCase):
         return STOPPED
 
     def run_all(self, stop=None, admit=lambda *_: True, **kwargs):
-        return stopping.stop_many("stopAll", self.targets, stop or self.stop, admit, **kwargs)
+        stop = stop or self.stop
+        return stopping.stop_many("stopAll", self.targets, lambda root, expected, gate: stop(root, expected),
+                                  admit, **kwargs)
 
     def rows(self):
         return [row["state"] for row in self.record.view()["operation"]["rows"]]
@@ -193,6 +195,67 @@ class Many(unittest.TestCase):
             self.run_all(stop, halt=True)
         self.assertEqual((sorted(self.done), self.rows()),
                          (["a", "c"], [STOPPED, RUNNING, STOPPED, UNTOUCHED, UNTOUCHED, UNTOUCHED]))
+
+    def test_a_failure_during_a_slow_check_of_the_next_target(self):
+        real, before = self.record.settle, []
+        def run(halt):
+            self.done, failed, checking = [], threading.Event(), threading.Event()
+            meet = threading.Barrier(3, timeout=5)
+            def settle(name, *args):
+                real(name, *args)
+                if name == "boxa-a":
+                    failed.set()
+            def admit(root, _):
+                if root.name == "b" and not checking.is_set():
+                    checking.set()
+                    self.assertTrue(failed.wait(5))
+                    before.append(self.rows()[:2])
+            def stop(root, expected):
+                if root.name == "a":
+                    self.assertTrue(checking.wait(5))
+                    raise Problem(UNVERIFIED)
+                if root.name in "bcd":
+                    meet.wait()     # three still run together
+                return self.stop(root, expected)
+            with patch.object(self.record, "settle", side_effect=settle), self.assertRaises(ControlError):
+                self.run_all(stop, admit, halt=halt)
+        run(halt=True)
+        self.assertEqual((self.done, self.rows()), ([], [UNVERIFIED] + [UNTOUCHED]*5))
+        run(halt=False)
+        self.assertEqual((sorted(self.done), self.rows()), (list("bcdef"), [UNVERIFIED] + [STOPPED]*5))
+        self.assertEqual(before, [[UNVERIFIED, "queued"]]*2)
+
+    def test_the_last_look_at_the_gate_is_right_before_the_process(self):
+        checked, failed, began = threading.Event(), threading.Event(), []
+        real = self.record.settle
+        def settle(name, *args):
+            real(name, *args)
+            if name == "boxa-a":
+                failed.set()
+        def stop(root, expected, gate):
+            gate.check(root, expected)
+            if root.name == "a":
+                self.assertTrue(checked.wait(5))
+                raise Problem(UNVERIFIED)
+            checked.set()       # every check of b has passed
+            self.assertTrue(failed.wait(5))
+            return stopping.stop(*expected, gate.start)
+        def popen(*args, **_):
+            began.append(args)
+            raise OSError()
+        with patch.object(self.record, "settle", side_effect=settle), \
+                patch.object(stopping.sp, "Popen", side_effect=popen), \
+                self.assertRaisesRegex(ControlError, "Nedotčené Boxy · b"):
+            stopping.stop_many("quit", self.targets[:2], stop, lambda *_: True, halt=True)
+        self.assertEqual((began, self.rows()), ([], [UNVERIFIED, UNTOUCHED]))
+
+    def test_an_unexpected_end_closes_the_record_with_an_error(self):
+        self.shared.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_all()
+        view = self.record.view()["operation"]
+        self.assertEqual((view["done"], view["ok"]), (True, False))
+        self.assertIn("nečekaně", view["note"])
 
     def test_halt_after_an_admission_error(self):
         admit = iter([True, ControlError("Job běží."), True])
@@ -254,7 +317,7 @@ class Progress(unittest.TestCase):
                 before = record.id
                 with control.maintenance, control.start, control.start:
                     work = threading.Thread(target=stopping.stop_many, args=(
-                        "stop", [target], lambda root, expected: stop(*expected), lambda *_: True))
+                        "stop", [target], lambda root, expected, gate: stop(*expected), lambda *_: True))
                     work.start()
                     self.assertTrue(entered.wait(5))
                     status, view = ask({"seen": -1})
@@ -284,7 +347,7 @@ class Progress(unittest.TestCase):
         record = stopping.Record()
         record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))])
         record.settle("boxa-app", UNVERIFIED, "x")
-        record.finish("")
+        record.finish(False)
         view = record.view()["operation"]
         self.assertEqual(view["rows"][0]["check"], "docker inspect -f '{{.State.Status}}' " + ID)
         self.assertFalse(view["ok"])

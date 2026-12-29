@@ -109,23 +109,24 @@ async function follow(run) {
     if (data.version === seen) await pause(1000);
     if (!run.on) return;
     seen = data.version;
-    showOperation(data.operation);
+    if (data.operation?.id === run.id) showOperation(data.operation);
   }
 }
 
 // The answer of a stop was lost. Only look at its record, never send it again.
-async function rejoin() {
+// The preview gave the ID, so a stop from another window is not taken for it.
+async function rejoin(run) {
   let seen = -1, failures = 0;
   notice("Spojení se přerušilo. Zjišťuji, jak akce pokračuje…");
   while (failures < 5) {
     try {
       const {version, operation} = await post("/progress", {seen});
       failures = 0;
-      if (!operation || operation.id === hiddenOperation)
-        return "Spojení se přerušilo a není jisté, jestli akce začala. Zkontroluj seznam.";
+      if (!run.id || operation?.id !== run.id)
+        return "Spojení se přerušilo a výsledek této akce není jistý. Ověř stav Box v seznamu.";
       showOperation(operation);
-      if (operation.done) return operation.ok ? "Zastavení je dokončené. Zkontroluj stav v seznamu." :
-        "Zastavení skončilo s problémem.";
+      if (operation.done) return operation.ok ? "Akce je dokončená. Zkontroluj stav v seznamu." :
+        "Akce skončila s problémem.";
       if (version === seen) await pause(1000);
       seen = version;
     } catch (e) {
@@ -324,6 +325,7 @@ async function control(action, p, enabled) {
       notice();
       if (!data.confirm || !await ask(action,data)) return;
       body.confirm = data.confirm;
+      run.id = data.operation;
     }
     notice(title + pending[action]);
     worktrees = null;
@@ -336,7 +338,7 @@ async function control(action, p, enabled) {
     message = action === "stopAll" ? "Zastavené Boxy · " + data.stopped : title + done[action];
     if (data.providerWarning) message += " Některý agent ještě není připraven.";
   } catch (e) {
-    message = e.lost && run.on ? await rejoin() : e.message;
+    message = e.lost && run.on ? await rejoin(run) : e.message;
   } finally {
     run.on = false;
     lock(false);
@@ -359,6 +361,7 @@ $("quit").onclick = async () => {
     notice("Ukončuji Boxy a T3 Lab. Počkej na dokončení…");
     if (embedded) window.parent.postMessage({type:"quitting"}, app);
     hiddenOperation = operationId;
+    run.id = plan.operation;
     run.on = true;
     follow(run);
     const result = await post("/quit", {confirm:plan.confirm});
@@ -372,7 +375,7 @@ $("quit").onclick = async () => {
     if (embedded) finish({type:"quit",windowTag:result.windowTag});
     else window.close();
   } catch (e) {
-    notice(e.lost && run.on ? await rejoin() : e.message);
+    notice(e.lost && run.on ? await rejoin(run) : e.message);
   } finally {
     run.on = false;
     if (!closed) {

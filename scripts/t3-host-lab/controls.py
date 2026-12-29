@@ -4,6 +4,7 @@ import hmac
 import json
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import subprocess as sp
 
@@ -100,15 +101,17 @@ def worktree_overview(root):
         raise ControlError("Přehled worktrees se nepodařilo načíst. Ověř Git v Boxě.") from None
 
 
-def stop_box(root, expected, *, strict=False):
+def stop_box(root, expected, gate, *, strict=False):
     """Stop exactly the confirmed start of a Boxa. Returns how it ended, and
     raises when it did not end or that is not certain. With `strict` a cleanup
     error raises too."""
     with t3.lock(expected[0]):
         current(root, expected)
+        # Work can have begun while this waited for the lock.
+        gate.check(root, expected)
         # The CLI checks the ID and the start again and keeps its inner shutdown
         # and volume handling. It never falls back to a name or a picker.
-        state, text = stopping.stop(*expected)
+        state, text = stopping.stop(*expected, gate.start)
     if state not in stopping.ENDED or (strict and state not in stopping.SUCCESS):
         raise stopping.Problem(state, text)
     return state
@@ -233,29 +236,36 @@ class Manager:
             return {}
 
         # Scope the confirmation to the exact starts of the Containers and the
-        # activity that the user saw. A later operation voids it.
+        # activity that the user saw. A later operation voids it. The number in
+        # front names the operation, so only this preview can claim its record.
         items = [preview(root, live[root], activity(root)) for root in roots]
         snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots]]
-        confirm = t3_web.sign(self.secret, "controls:" + json.dumps(snapshot))
+        def confirmation(operation):
+            return operation + "." + t3_web.sign(self.secret, "controls:" + json.dumps([operation, *snapshot]))
+
         if "confirm" not in body:
-            return {"confirm": confirm, "items": items, "unmanaged": total-len(items) if action=="stopAll" else 0}
+            operation = secrets.token_hex(8)
+            return {"confirm": confirmation(operation), "operation": operation, "items": items,
+                    "unmanaged": total-len(items) if action=="stopAll" else 0}
         token = body["confirm"]
-        if not isinstance(token, str) or not hmac.compare_digest(token.encode(), confirm.encode()):
+        operation = token.partition(".")[0] if isinstance(token, str) else ""
+        if (not re.fullmatch("[0-9a-f]{16}", operation)
+                or not hmac.compare_digest(token.encode(), confirmation(operation).encode())):
             raise ControlError("Změnil se seznam Box nebo aktivita agentů. Zkontroluj ho a potvrď znovu.")
         if action == "stackStop":
             self.stacks.stop(current(chosen, live[chosen]), chosen)
             return {}
 
         seen = {root: item["working"] for root, item in zip(roots, items)}
-        try:
-            states = stopping.stop_many(action, [(root, live[root]) for root in roots], stop_box,
-                                        lambda root, _: activity(root) == seen[root])
-            if action == "restart" and states[chosen] != stopping.STOPPED:
-                raise ControlError(stopping.TEXTS[states[chosen]])
-        except ControlError as exc:
-            if action == "restart":
-                raise ControlError(f"{exc} Boxa se znovu nespustila.") from None
-            raise
-        if action == "restart":
-            return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
-        return {"stopped": len(roots)}
+        def start(states):
+            if states[chosen] != stopping.STOPPED:
+                stopping.RECORD.note(unstarted)
+                raise ControlError(f"{stopping.TEXTS[states[chosen]]} {unstarted}")
+            with stopping.step("Boxa je zastavená, ale její nové spuštění se nedokončilo. Ověř její stav."):
+                return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
+
+        unstarted = "Boxa se znovu nespustila." if action == "restart" else ""
+        return stopping.stop_many(action, [(root, live[root]) for root in roots], stop_box,
+                                  lambda root, _: activity(root) == seen[root], operation=operation,
+                                  failure=unstarted,
+                                  then=start if action == "restart" else lambda _: {"stopped": len(roots)})

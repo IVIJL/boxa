@@ -34,6 +34,8 @@ async function test() {
   const storage = new Map();
   const calls = [], progress = [], lost = new Set();
   let operation = null, record = 0;
+  const course = [];
+  let preview = "mine";  // each one has its own ID
   let dest, quitSuccess = false, closes = 0;
   const context = {
     setTimeout, URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
@@ -45,6 +47,7 @@ async function test() {
       // Apart from the other calls, because it runs next to them.
       if (url === "/progress") {
         progress.push(body);
+        if (course.length) operation = course.shift();
         return {ok:true,status:200,json:async()=>({version:++record,operation})};
       }
       calls.push({url,body});
@@ -52,7 +55,7 @@ async function test() {
       assert.equal(params.credentials,"same-origin");
       if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
       return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
-        url==="/quit"?(body.confirm?{closed:quitSuccess,windowTag:"f".repeat(32)}:{confirm:"quit-once",items:[]}):
+        url==="/quit"?(body.confirm?{closed:quitSuccess,windowTag:"f".repeat(32)}:{confirm:"quit-once",operation:"my-quit",items:[]}):
         url==="/worktrees"?{items:[
           {main:true,branch:"main",state:"clean"},
           {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
@@ -60,7 +63,7 @@ async function test() {
           {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
         ],unmanaged:0,operation}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
-        {confirm:"ticket",items:[{name:"signage",path:"/test/signage",working:true,
+        {confirm:"ticket",operation:preview,items:[{name:"signage",path:"/test/signage",working:true,
           container:"c".repeat(64),started:"2026-12-29T08:00:00.123456789Z"}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
@@ -123,14 +126,29 @@ async function test() {
   // A lost answer: follow the record and never send the stop again.
   const trouble = {name:"signage",container:"c".repeat(64),state:"unverified",text:"Neověřeno.",long:"",
     check:"docker inspect c",seconds:481};
-  operation = {id:"second",action:"stop",done:true,ok:false,note:"Traefik možná běží.",rows:[trouble]};
   lost.add("/control");
+  // The last operation belongs to another window, or there is none.
+  for (const foreign of [{id:"other",action:"stop",done:true,ok:true,note:"",rows:[]}, null]) {
+    operation = foreign;
+    const before = calls.length;
+    await confirm(button("Restartovat"),"accept");
+    assert.match(elements.get("notice").textContent,/není jistý/);
+    assert.equal(calls.slice(before).filter(c=>c.body.confirm).length,1,"never sent again");
+  }
+  // Its own one counts only when the whole action is over.
+  const mine = {id:"mine",action:"restart",done:false,ok:false,note:"",rows:[{...trouble,state:"stopped",check:""}]};
+  course.push(mine,mine,{...mine,done:true,ok:true});
+  await confirm(button("Restartovat"),"accept");
+  assert.equal(course.length,0);
+  assert.match(elements.get("notice").textContent,/je dokončená/);
+  preview = "next";
+  operation = {id:"next",action:"stop",done:true,ok:false,note:"Traefik možná běží.",rows:[trouble]};
   const asked = progress.length, sent = calls.length;
   await confirm(button("Zastavit Boxu"),"accept");
   assert.deepEqual(calls.slice(sent).map(c=>[c.url,!!c.body.confirm]),
     [["/control",false],["/control",true],["/projects",false]]);
   assert.ok(progress.length > asked);
-  assert.match(elements.get("notice").textContent,/skončilo s problémem/);
+  assert.match(elements.get("notice").textContent,/skončila s problémem/);
   lost.clear();
   // The result has its own place. A refresh of the list keeps it.
   await elements.get("reload").onclick();
@@ -180,6 +198,13 @@ async function test() {
   assert.equal(calls.filter(c=>c.url==="/quit").length,1);
   await quit("accept");
   assert.notEqual(message.type,"quit","a failed stop must not close the app");
+  lost.add("/quit");
+  operation = {id:"other",action:"quit",done:true,ok:true,note:"",rows:[]};
+  await quit("accept");
+  assert.match(elements.get("notice").textContent,/není jistý/);
+  assert.notEqual(message.type,"quit");
+  lost.clear();
+  operation = null;
   quitSuccess=true;
   await quit("accept");
   assert.deepEqual(calls.at(-1),{url:"/quit",body:{confirm:"quit-once"}});

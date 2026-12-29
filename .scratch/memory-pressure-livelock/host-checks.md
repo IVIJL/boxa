@@ -167,6 +167,11 @@ this check. Several Projects stay with fakes only: no live "Zastavit všechny", 
 - Restart the test Project from a terminal between the preview and the confirmation.
   The Lab must ask for a new preview and stop nothing.
 - Traefik and DNS go on while another Project runs.
+- Start a Job in the test Project while its stop waits. The panel must say
+  "Vynecháno" or "Nedotčeno" and the Project keeps running.
+- Drop the connection of a second window during a stop from the first. The second
+  window must not report the result of the first as its own.
+- A restart is shown as done only after the Boxa runs again.
 
 ## Exit and report
 

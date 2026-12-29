@@ -5,7 +5,7 @@ The course and the result of each run come from the report of `boxa stop`
 so no text from outside gets into the picker.
 """
 from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 import os
 import re
 import secrets
@@ -59,7 +59,10 @@ class Problem(ControlError):
 
 class Record:
     """The last operation, for /progress. Only fixed texts, numbers, names from
-    the catalog and verified IDs. It never waits for the operation itself."""
+    the catalog and verified IDs. It never waits for the operation itself.
+
+    The stops settle their rows. `done` and `ok` come only from the end of the
+    whole action, so a restart or a quit is not over with its last stop."""
 
     def __init__(self):
         self.changed = threading.Condition()
@@ -73,10 +76,10 @@ class Record:
             self.version += 1
             self.changed.notify_all()
 
-    def begin(self, action, targets):
+    def begin(self, action, targets, operation=None):
         def change():
-            self.id = secrets.token_hex(8)
-            self.data = {"action": action, "done": None, "note": "", "rows": {
+            self.id = operation or secrets.token_hex(8)
+            self.data = {"action": action, "done": None, "ok": False, "note": "", "rows": {
                 name: {"name": root.name, "container": cid, "state": "queued", "text": "Čeká.",
                        "long": "", "check": "", "from": None, "seconds": None}
                 for root, (name, cid, _) in targets}}
@@ -99,8 +102,16 @@ class Record:
                  check=f"docker inspect -f '{{{{.State.Status}}}}' {cid}"
                  if state in (RUNNING, UNVERIFIED) else "")
 
-    def finish(self, note):
-        self._update(lambda: self.data.update(note=note, done=time.monotonic()))
+    def note(self, text):
+        self._update(lambda: self.data.update(note=f"{self.data['note']} {text}".strip()))
+
+    def finish(self, ok):
+        def change():
+            open_rows = {row["state"] for row in self.data["rows"].values()}.difference(SUCCESS)
+            if not ok and not self.data["note"] and (not open_rows or open_rows & {"queued", "working"}):
+                self.data["note"] = "Akce se nečekaně přerušila. Ověř stav Box."
+            self.data.update(ok=ok, done=time.monotonic())
+        self._update(change)
 
     def view(self):
         with self.changed:
@@ -117,8 +128,7 @@ class Record:
             done = data["done"] is not None
             return {"version": self.version, "operation": {
                 "id": self.id, "action": data["action"], "done": done, "note": data["note"],
-                "ok": done and not data["note"] and all(r["state"] in SUCCESS for r in rows),
-                "rows": rows}}
+                "ok": data["ok"], "rows": rows}}
 
     def wait(self, seen, limit):
         with self.changed:
@@ -167,12 +177,13 @@ def _end(proc):
         time.sleep(.02)
 
 
-def _run(args, line, limit):
+def _run(args, line, limit, start=nullcontext):
     """Run the CLI and pass each line of its report on. Returns its exit status,
-    or None after the limit. Only a start that failed raises UNTOUCHED."""
+    or None after the limit. Only a run that did not begin raises UNTOUCHED."""
     try:
-        proc = sp.Popen([t3.ROOT / "docker-run.sh", "stop", *args], stdin=sp.DEVNULL, stdout=sp.PIPE,
-                        stderr=sp.DEVNULL, start_new_session=True)
+        with start():
+            proc = sp.Popen([t3.ROOT / "docker-run.sh", "stop", *args], stdin=sp.DEVNULL, stdout=sp.PIPE,
+                            stderr=sp.DEVNULL, start_new_session=True)
     except (OSError, ValueError, sp.SubprocessError):
         raise Problem(UNTOUCHED, "Příkaz boxa se nepodařilo spustit.") from None
     ended = False
@@ -214,7 +225,7 @@ def _run(args, line, limit):
         proc.wait()
 
 
-def run_cli(name, cid, started, limit=None):
+def run_cli(name, cid, started, limit=None, start=nullcontext):
     """One verified stop. Returns the word of the result line and the exit
     status. The word is None without exactly one valid result as the last line."""
     word, valid = None, True
@@ -233,7 +244,7 @@ def run_cli(name, cid, started, limit=None):
             word = match[5]
 
     status = _run([name.removeprefix("boxa-"), "--expect-id", cid, "--expect-started", started],
-                  line, LIMIT if limit is None else limit)
+                  line, LIMIT if limit is None else limit, start)
     return (word if valid else None), status
 
 
@@ -271,10 +282,10 @@ def judge(name, cid, word, status):
     return UNVERIFIED, TEXTS[UNVERIFIED]
 
 
-def stop(name, cid, started):
+def stop(name, cid, started, start=nullcontext):
     RECORD.running(name, STEPS["check"] + "…")
     try:
-        return judge(name, cid, *run_cli(name, cid, started))
+        return judge(name, cid, *run_cli(name, cid, started, start=start))
     except Problem:
         raise
     except Exception:
@@ -288,18 +299,67 @@ def each(check, items):
         return list(pool.map(check, items))
 
 
-def stop_many(action, targets, stop_one, admit, *, halt=False):
+class Gate:
+    """The shared decision of one operation whether another stop may begin.
+
+    A stop has begun when `Popen` of its CLI run is called, which happens only
+    in `start`. With `halt` the first problem closes the gate under the same
+    lock, so a stop begins either before that problem is known or never. A run
+    that has begun is not ended by it.
+    """
+
+    def __init__(self, admit, halt):
+        self.admit, self.halt = admit, halt
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def check(self, root, expected):
+        """May this target be stopped now? A worker asks again inside the lock of
+        the Container, because it can wait there for a long time."""
+        if self.admit(root, expected) is False:
+            raise Problem(SKIPPED)
+        if self.closed:
+            raise Problem(UNTOUCHED)
+
+    @contextmanager
+    def start(self):
+        with self.lock:
+            if self.closed:
+                raise Problem(UNTOUCHED)
+            yield
+
+    def ended(self, state):
+        with self.lock:
+            self.closed |= self.halt and state not in SUCCESS
+
+
+@contextmanager
+def step(failure):
+    """Work after the stops. `failure` is what the record says when it raises."""
+    try:
+        yield
+    except BaseException:
+        RECORD.note(failure)
+        raise
+
+
+def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, failure="", then=None):
     """Stop the confirmed targets and raise when one had no plain success.
 
-    `admit` runs in this thread right before each one. It returns False to skip
-    the target. With `halt` the first problem closes the admission: started work
-    ends on its own and the rest stays untouched. Returns {root: state}.
+    `admit` returns False to skip a target and raises to refuse it. It runs in
+    this thread before a target is handed over and again in the worker, where
+    `stop_one(root, expected, gate)` calls `gate.check` and begins its CLI run in
+    `gate.start`. With `halt` the first problem closes the gate (see Gate).
+
+    This is the whole action for the record. `then` gets {root: state} after a
+    success, does what follows the stops and gives the result. `failure` is
+    added to the error of the stops. `operation` is the ID for the record.
     """
-    RECORD.begin(action, targets)
-    states, texts, active, queue, closed = {}, {}, {}, list(targets), False
+    gate, states, texts, ok = Gate(admit, halt), {}, {}, False
 
     def settle(target, state, text=None):
         root, (name, _, _) = target
+        gate.ended(state)
         states[root], texts[root] = state, text or TEXTS[state]
         RECORD.settle(name, state, texts[root])
 
@@ -311,64 +371,59 @@ def stop_many(action, targets, stop_one, admit, *, halt=False):
 
     def work(target):
         RECORD.row(target[1][0], **{"from": time.monotonic()}, state="working", text=STEPS["check"] + "…")
-        return stop_one(*target)
-
-    def collect(futures):
-        nonlocal closed
-        for future in futures:
-            target, exc = active.pop(future), future.exception()
-            state = future.result() if exc is None else None
-            if state in ENDED:
-                settle(target, state)
-            else:
-                settle(target, *(problem(exc) if exc else (UNVERIFIED, None)))
-            closed |= halt and states[target[0]] not in SUCCESS
-
-    note = "Zastavení se nečekaně přerušilo. Ověř stav Box."
-    try:
-        with ThreadPoolExecutor(max_workers=AT_ONCE, thread_name_prefix="stop") as pool:
-            while queue or active:
-                collect([future for future in active if future.done()])
-                if queue and (closed or len(active) < AT_ONCE):
-                    target = queue.pop(0)
-                    if closed:
-                        settle(target, UNTOUCHED)
-                        continue
-                    try:
-                        admitted = admit(*target)
-                    except Exception as exc:
-                        settle(target, *problem(exc))
-                        closed |= halt
-                        continue
-                    if admitted is False:
-                        settle(target, SKIPPED)
-                        continue
-                    active[pool.submit(work, target)] = target
-                elif active:
-                    wait(active, return_when=FIRST_COMPLETED)
-        note = ""
-        if any(state in ENDED for state in states.values()) and not shared():
-            note = ("Stav společných služeb Traefik a DNS není jistý. Mohou ještě běžet. "
-                    "Ověř je příkazem docker ps -a --filter name=boxa_")
-    finally:
-        RECORD.finish(note)
+        try:
+            state = stop_one(*target, gate)
+            result = (state if state in ENDED else UNVERIFIED,)
+        except Exception as exc:
+            result = problem(exc)
+        # Here and not in the main thread, which can be busy with a slow check.
+        settle(target, *result)
 
     def names(*wanted):
         return ", ".join(root.name for root, _ in targets if states[root] in wanted)
 
-    parts = []
-    failed = [root for root, _ in targets if states[root] not in SUCCESS + (SKIPPED, UNTOUCHED)
-              or texts[root] not in TEXTS.values() and states[root] == UNTOUCHED]
-    if failed:
-        parts.append("Zastavení nebo úklid se nezdařil u " + ", ".join(root.name for root in failed) + ". "
-                     + (texts[failed[0]] if len(failed) == 1 else "Ověř stav."))
-    if names(SKIPPED):
-        parts.append("Vynecháno kvůli změně aktivity · " + names(SKIPPED) + ".")
-    untouched = [root.name for root, _ in targets if states[root] == UNTOUCHED and root not in failed]
-    if untouched:
-        parts.append("Nedotčené Boxy · " + ", ".join(untouched) + ".")
-    if note:
-        parts.append(("" if parts else "Boxy jsou zastavené. ") + note)
-    if parts:
-        raise ControlError(" ".join(parts))
-    return states
+    RECORD.begin(action, targets, operation)
+    try:
+        with ThreadPoolExecutor(max_workers=AT_ONCE, thread_name_prefix="stop") as pool:
+            active = set()
+            for target in targets:
+                if len(active) == AT_ONCE:
+                    active = wait(active, return_when=FIRST_COMPLETED).not_done
+                if gate.closed:
+                    settle(target, UNTOUCHED)
+                    continue
+                try:
+                    gate.check(*target)
+                except Exception as exc:
+                    settle(target, *problem(exc))
+                    continue
+                active.add(pool.submit(work, target))
+
+        note = ""
+        if any(state in ENDED for state in states.values()) and not shared():
+            note = ("Stav společných služeb Traefik a DNS není jistý. Mohou ještě běžet. "
+                    "Ověř je příkazem docker ps -a --filter name=boxa_")
+            RECORD.note(note)
+        parts = []
+        failed = [root for root, _ in targets if states[root] not in SUCCESS + (SKIPPED, UNTOUCHED)
+                  or texts[root] not in TEXTS.values() and states[root] == UNTOUCHED]
+        if failed:
+            parts.append("Zastavení nebo úklid se nezdařil u " + ", ".join(root.name for root in failed) + ". "
+                         + (texts[failed[0]] if len(failed) == 1 else "Ověř stav."))
+        if names(SKIPPED):
+            parts.append("Vynecháno kvůli změně aktivity · " + names(SKIPPED) + ".")
+        untouched = [root.name for root, _ in targets if states[root] == UNTOUCHED and root not in failed]
+        if untouched:
+            parts.append("Nedotčené Boxy · " + ", ".join(untouched) + ".")
+        if note:
+            parts.append(("" if parts else "Boxy jsou zastavené. ") + note)
+        if parts:
+            if failure:
+                parts.append(failure)
+                RECORD.note(failure)
+            raise ControlError(" ".join(parts))
+        result = then(states) if then else states
+        ok = True
+        return result
+    finally:
+        RECORD.finish(ok)

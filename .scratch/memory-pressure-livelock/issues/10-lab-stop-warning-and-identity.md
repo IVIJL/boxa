@@ -199,4 +199,56 @@ Limits that stay:
   client with its two changed fakes, a real browser, a real engine, the running
   Lab, H4c in `host-checks.md`.
 
+### Check by Codex on `da38702`, findings 1 to 4
+
+Codex reproduced four problems with one-off tests (`.scratch/tmp/handoffs/memory-p0-11-10-review-da38702.md`).
+The owner approved all four fixes. Coded by native Opus 5.6 high.
+
+1. Work that began while a stop waited for the lock of its Container was not seen.
+   The check of the activity now runs again in the worker, inside `t3.lock`, after
+   `current()` and before the CLI. A quit asks `require_idle` and `require_no_job`
+   afresh, a refusal leaves the target untouched and closes the gate. Stop, restart
+   and "Zastavit všechny" skip a changed Project, the others go on. Each call opens
+   its own database. Cases: `test_work_that_begins_while_a_stop_waits_for_its_lock_prevents_it`,
+   `test_a_change_of_activity_while_a_stop_waits_for_its_lock_skips_it`,
+   `test_a_worker_at_its_lock_does_not_stop_after_the_failure_of_another`.
+2. A quit handed over a new stop after a known failure of another target. One
+   `Gate` per operation now holds that decision. The worker records its own result
+   and closes the gate under its lock, also while the main thread sits in a slow
+   check. A stop has begun when `Popen` of its CLI run is called, under the lock of
+   the gate and only while it is open. A run that has begun is never ended and its
+   result is always collected. "Zastavit všechny" closes nothing and keeps three at
+   once. Cases: `test_a_failure_during_a_slow_check_prevents_the_next_stop`,
+   `test_a_failure_during_a_slow_check_of_the_next_target`,
+   `test_the_last_look_at_the_gate_is_right_before_the_process`.
+3. An old confirmation of a quit survived another stop. The preview now keeps the
+   ID of the last operation and any stop that began since voids it, whatever its
+   result. No CLI, no `stop_server` and no guard after the refusal. The 120 s and the
+   single use stay. Case: `test_any_operation_since_the_preview_voids_the_confirmation`.
+4. The record said `done` and `ok` before the action was over. The start of a
+   restart and the end of the Lab now run inside the record, which is closed only
+   after them, also after an unexpected exception. The notes are fixed Czech texts.
+   Each preview returns its own `operation`, signed into the token of `/control` and
+   kept by the server for a quit, with no change of the request shapes. After a lost
+   connection the panel takes a record only with that ID, otherwise it says that the
+   result is not certain. Cases: `test_the_record_is_done_only_with_the_end_of_the_lab`,
+   `test_a_failure_after_the_stops_is_in_the_record`,
+   `test_the_record_of_a_restart_is_done_only_with_the_start`,
+   `test_a_preview_names_its_own_operation`,
+   `test_an_unexpected_end_closes_the_record_with_an_error`, and two cases of the panel.
+
+Proof, fakes only, offline containers without a `docker` binary: `test_stopping.py`
+17, `test_controls.py` 17, `test_exit_lab.py` 13 and the panel test by the coding
+agent in 3 s, `tests/test_stop_expected.py` 11 by the orchestrator in 8 s. The first
+failures were two errors of new tests: an sqlite connection used from another
+thread, and a fake panel that gave every preview the same ID.
+
+Limits that stay after these fixes:
+
+- A small window stays between the last check of the activity and `Popen`.
+- A connection lost during the checks before the first stop gives "not certain",
+  also when the operation begins a moment later. A refresh of the list shows it.
+- The record keeps one operation, the last, in memory only.
+- Not run: `test_lab.py`, a real browser and two real tabs, a real Job, a real engine.
+
 The status stays `in-progress` until the independent check by Codex.

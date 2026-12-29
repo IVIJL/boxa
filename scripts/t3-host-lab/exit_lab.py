@@ -123,11 +123,14 @@ class Shutdown:
         stopping.each(lambda target: require_no_job(target[1][1]), snapshot)
         if not body:
             token = secrets.token_hex(32)
-            self.pending = (token, snapshot, time.monotonic() + 120)
-            return {"confirm": token, "items": [
+            operation = secrets.token_hex(8)
+            self.pending = (token, snapshot, time.monotonic() + 120, stopping.RECORD.id, operation)
+            return {"confirm": token, "operation": operation, "items": [
                 controls.preview(root, live[root], False) for root in targets]}
         if (not previous or not hmac.compare_digest(previous[0].encode(), body["confirm"].encode())
-                or previous[1] != snapshot or time.monotonic() > previous[2]):
+                or previous[1] != snapshot or time.monotonic() > previous[2]
+                # Any other operation since the preview voids it, whatever its result.
+                or previous[3] != stopping.RECORD.id):
             raise ControlError("Potvrzení vypršelo nebo se Boxy změnily. Zkontroluj je znovu.")
         # Verify the full set before stopping the first Boxa. stop_box repeats
         # the identity check under each individual Container's lock.
@@ -139,19 +142,22 @@ class Shutdown:
             require_idle()
             require_no_job(expected[1])
 
+        def end_lab(_):
+            with stopping.step("Kontrola před ukončením T3 Lab neprošla, proto se neukončil."):
+                if controls.inventory()[1]:
+                    raise ControlError("Některá Boxa ještě běží. Zkontroluj seznam.")
+                verify_server(self.pid)
+                require_idle()
+            with stopping.step("Ukončení T3 Lab se nedokončilo. Ověř jeho stav ve WSL."):
+                stop_server()
+                if self.stop_guard:
+                    self.stop_guard()
+
         stopping.each(verify, snapshot)
-        if snapshot:
-            # The first problem leaves the rest of the Boxas and the Lab as they are.
-            stopping.stop_many("quit", snapshot,
-                               lambda root, expected: controls.stop_box(root, expected, strict=True),
-                               admit, halt=True)
-        if controls.inventory()[1]:
-            raise ControlError("Některá Boxa ještě běží. Zkontroluj seznam.")
-        verify_server(self.pid)
-        require_idle()
-        stop_server()
-        if self.stop_guard:
-            self.stop_guard()
+        # The first problem leaves the rest of the Boxas and the Lab as they are.
+        stopping.stop_many("quit", snapshot,
+                           lambda root, expected, gate: controls.stop_box(root, expected, gate, strict=True),
+                           admit, halt=True, operation=previous[4], then=end_lab)
         self.closed = True
         result = {"closed": True, "stopped": len(snapshot)}
         tag = app_close_tag()

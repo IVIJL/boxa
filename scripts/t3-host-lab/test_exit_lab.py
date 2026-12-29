@@ -1,8 +1,10 @@
 """Offline checks for a confirmed, ordered Lab shutdown. No live processes."""
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch, Mock
 
@@ -13,6 +15,7 @@ import projects
 import routing
 import stacks
 import stopping
+import t3
 
 
 class Shutdown(unittest.TestCase):
@@ -21,7 +24,8 @@ class Shutdown(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         home = Path(folder.name)
         self.enterContext(patch.object(routing, "LAB", home))
-        self.db = sqlite3.connect(":memory:")
+        # A file, because each thread opens the database itself, as in production.
+        self.db = sqlite3.connect(home/"db", isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.executescript("""
             CREATE TABLE orchestration_v2_projection_runs (completed_at);
@@ -30,7 +34,7 @@ class Shutdown(unittest.TestCase):
             CREATE TABLE orchestration_v2_projection_subagents
                 (thread_id,status,completed_at,updated_at);
         """)
-        self.enterContext(patch.object(routing, "open_db", return_value=self.db))
+        self.enterContext(patch.object(routing, "open_db", side_effect=lambda: sqlite3.connect(home/"db")))
         self.app = self.enterContext(patch.object(exit_lab, "app_close_tag", return_value=None))
         self.check = self.enterContext(patch.object(exit_lab, "verify_server"))
         self.a, self.b = home/"a", home/"b"
@@ -44,11 +48,12 @@ class Shutdown(unittest.TestCase):
         self.enterContext(patch.object(projects, "paths", return_value={"a":self.a,"b":self.b}))
         self.enterContext(patch.object(projects, "check_root"))
         self.current = self.enterContext(patch.object(controls, "current"))
-        def stop(root, expected, *, strict):
+        def stop(root, expected, gate, *, strict):
             self.assertTrue(strict)
             self.assertEqual(self.live.pop(root), expected)
             self.log.append(root)
             return stopping.STOPPED
+        self.real_stop_box = controls.stop_box
         self.stop = self.enterContext(patch.object(controls, "stop_box", side_effect=stop))
         self.lab = self.enterContext(patch.object(exit_lab, "stop_server", side_effect=lambda:self.log.append("lab")))
         self.worker = stacks.Stacks()
@@ -142,7 +147,7 @@ class Shutdown(unittest.TestCase):
 
     def test_any_problem_keeps_the_lab_and_the_window(self):
         def broken(state):
-            def stop(root, expected, *, strict):
+            def stop(root, expected, gate, *, strict):
                 raise stopping.Problem(state)
             return stop
         for state in (stopping.ERRORS, stopping.RUNNING, stopping.CHANGED, stopping.UNVERIFIED):
@@ -151,7 +156,7 @@ class Shutdown(unittest.TestCase):
                     self.shutdown.request(self.plan())
         self.shared.assert_called_once_with()   # only the cleanup error had an end
         # Another Boxa that appeared during the operation, then unclear services.
-        def stop(root, expected, *, strict):
+        def stop(root, expected, gate, *, strict):
             self.live.pop(root)
             self.live[self.a.parent] = ("boxa-other","outside","t3")
             return stopping.STOPPED
@@ -166,6 +171,134 @@ class Shutdown(unittest.TestCase):
         self.lab.assert_not_called()
         self.app.assert_not_called()
         self.assertFalse(self.shutdown.closed)
+
+    def assert_lab_runs(self):
+        self.lab.assert_not_called()
+        self.app.assert_not_called()
+        self.assertFalse(self.shutdown.closed)
+
+    def operation(self):
+        return stopping.RECORD.view()["operation"]
+
+    def when_settled(self, name):
+        """An event for the moment when the row of this Container is final."""
+        settled, real = threading.Event(), stopping.RECORD.settle
+        def settle(row, *args):
+            real(row, *args)
+            if row == name:
+                settled.set()
+        self.enterContext(patch.object(stopping.RECORD, "settle", side_effect=settle))
+        return settled
+
+    def test_work_that_begins_while_a_stop_waits_for_its_lock_prevents_it(self):
+        del self.live[self.b]
+        self.stop.side_effect = self.real_stop_box
+        def job():
+            self.job.return_value = True
+        def run():
+            with closing(routing.open_db()) as db, db:   # in the thread of the worker
+                db.execute("INSERT INTO orchestration_v2_projection_runs VALUES(NULL)")
+        for begin, text in ((job, "Job"), (run, "pracuje")):
+            self.job.return_value = False
+            token = self.plan()
+            @contextmanager
+            def lock(name):
+                begin()
+                yield
+            with self.subTest(text), patch.object(t3, "lock", lock), patch.object(stopping, "stop") as stop:
+                with self.assertRaisesRegex(controls.ControlError, text):
+                    self.shutdown.request(token)
+                stop.assert_not_called()
+                self.assertEqual(self.operation()["rows"][0]["state"], stopping.UNTOUCHED)
+        self.assert_lab_runs()
+
+    def test_a_worker_at_its_lock_does_not_stop_after_the_failure_of_another(self):
+        self.stop.side_effect = self.real_stop_box
+        token, waiting = self.plan(), threading.Event()
+        failed, stopped = self.when_settled("boxa-a"), []
+        @contextmanager
+        def lock(name):
+            if name == "boxa-b":
+                waiting.set()
+                self.assertTrue(failed.wait(5))
+            yield
+        def stop(name, *_):
+            stopped.append(name)
+            self.assertTrue(waiting.wait(5))
+            raise stopping.Problem(stopping.UNVERIFIED)
+        with patch.object(t3, "lock", lock), patch.object(stopping, "stop", side_effect=stop), \
+                self.assertRaisesRegex(controls.ControlError, "nezdařil u a.*Nedotčené Boxy · b"):
+            self.shutdown.request(token)
+        self.assertEqual(stopped, ["boxa-a"])
+        self.assert_lab_runs()
+
+    def test_a_failure_during_a_slow_check_prevents_the_next_stop(self):
+        token, armed, checking = self.plan(), threading.Event(), threading.Event()
+        failed, during = self.when_settled("boxa-a"), []
+        self.current.side_effect = lambda *_: armed.set()     # the last step before the first stop
+        def job(cid):
+            if cid == "456" and armed.is_set():
+                checking.set()
+                self.assertTrue(failed.wait(5))
+                during.append(self.operation()["rows"][0]["state"])
+            return False
+        self.job.side_effect = job
+        def stop(root, expected, gate, *, strict):
+            self.log.append(root)
+            self.assertTrue(checking.wait(5))
+            raise stopping.Problem(stopping.UNVERIFIED)
+        self.stop.side_effect = stop
+        with self.assertRaisesRegex(controls.ControlError, "nezdařil u a.*Nedotčené Boxy · b"):
+            self.shutdown.request(token)
+        self.assertEqual((self.log, during), ([self.a], [stopping.UNVERIFIED]))
+        self.assert_lab_runs()
+
+    def test_any_operation_since_the_preview_voids_the_confirmation(self):
+        self.shutdown.stop_guard = Mock()
+        token = self.plan()
+        def unknown(*_):
+            raise stopping.Problem(stopping.UNVERIFIED)
+        with self.assertRaises(controls.ControlError):
+            stopping.stop_many("stop", [(self.a, self.live[self.a])], unknown, lambda *_: True)
+        with self.assertRaisesRegex(controls.ControlError, "Potvrzení"):
+            self.shutdown.request(token)
+        self.stop.assert_not_called()
+        self.shutdown.stop_guard.assert_not_called()
+        self.assert_lab_runs()
+        self.assertTrue(self.shutdown.request(self.plan())["closed"])
+
+    def test_the_record_is_done_only_with_the_end_of_the_lab(self):
+        during = []
+        def server():
+            during.append((self.operation()["done"], [row["state"] for row in self.operation()["rows"]]))
+        self.lab.side_effect = server
+        preview = self.shutdown.request({})
+        self.shutdown.request({"confirm": preview["confirm"]})
+        self.assertEqual(during, [(False, [stopping.STOPPED]*2)])
+        operation = self.operation()
+        self.assertEqual((operation["id"], operation["done"], operation["ok"], operation["note"]),
+                         (preview["operation"], True, True, ""))
+
+    def test_a_failure_after_the_stops_is_in_the_record(self):
+        def secret():
+            raise RuntimeError("secret")
+        for name, failure, note in (("stop_server", controls.ControlError("T3 stále odpovídá."), "Ukončení T3 Lab"),
+                                    ("stop_server", OSError("secret"), "Ukončení T3 Lab"),
+                                    ("verify_server", [None, controls.ControlError("x")], "Kontrola před"),
+                                    ("guard", secret, "Ukončení T3 Lab")):
+            self.live = {self.a:("boxa-a","123","t1"), self.b:("boxa-b","456","t2")}
+            self.shutdown.stop_guard = failure if name == "guard" else None
+            token = self.plan()
+            broken = patch.object(exit_lab, name, side_effect=failure) if name != "guard" else self.subTest()
+            with self.subTest(name, failure=failure), broken:
+                with self.assertRaises(Exception):
+                    self.shutdown.request(token)
+                operation = self.operation()
+                self.assertEqual((operation["done"], operation["ok"]), (True, False))
+                self.assertIn(note, operation["note"])
+                self.assertNotIn("secret", str(operation))
+                self.assertEqual({row["state"] for row in operation["rows"]}, {stopping.STOPPED})
+            self.assertFalse(self.shutdown.closed)
 
     def test_stop_failure_or_late_work_preserves_lab(self):
         self.current.side_effect = [None, controls.ControlError("mismatch")]
