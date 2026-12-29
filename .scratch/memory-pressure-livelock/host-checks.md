@@ -1,6 +1,6 @@
 # Host validation of memory-pressure changes
 
-2026-12-28 · Planned, not run · [P0](P0.md) · [Baseline already captured](evidence-wsl.md) · [Run on 4de4096](host-checks-result.md) · [Run on cd287fa](host-checks-cd287fa.md)
+2026-12-28 · Planned, not run · [P0](P0.md) · [Baseline already captured](evidence-wsl.md) · [Run on 4de4096](host-checks-result.md) · [Run on cd287fa](host-checks-cd287fa.md) · [H5 on 8843f5f](host-checks-8843f5f.md)
 
 This is a later release gate, separate from the first coding batch. It is
 not a command to run host tests now. The host operator must approve the
@@ -122,9 +122,12 @@ translated source, so the command refused every valid Project before the prompt.
 is the finding that the first step names. [Issue 06](issues/06-manual-emergency-stop.md)
 is open again for it. The confirmation, the stop and everything after it are not run.
 
-**Repeat of H5 after the fix of the translated path.** Planned, not run. Separate
-approval by the owner and a check by Codex of the fix and of the three findings on
-`d44116d` first. Docker Desktop in WSL2,
+**Repeat of H5 after the fix of the translated path.** Run on 2026-12-29 on `8843f5f`
+after the check by Codex and the approval of the owner, **pass**, see
+[the result](host-checks-8843f5f.md). The read, the cancel, the approved stop, the
+start after it and the ordinary stop passed with one disposable Project.
+[Issue 06](issues/06-manual-emergency-stop.md) is `done`. Not run: the second Project
+under `/mnt/c`, native Linux and macOS. The plan as it was written: Docker Desktop in WSL2,
 one disposable Project on the root file system of the calling distribution, nothing
 of value in it, the frame of H5 above.
 

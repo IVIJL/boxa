@@ -1,6 +1,6 @@
 # 06 — Offer an explicit emergency stop for one verified Project
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -16,8 +16,8 @@ button in this issue.
 
 ## Acceptance criteria
 
-- [ ] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
-  Open again on 2026-12-29: H5 on Docker Desktop in WSL2 refused a valid Project six times before the prompt, see [the result](../host-checks-cd287fa.md) and the comment below. The refusals of this criterion passed on the host. A fix with a local proof of the translated path is in, proven with fakes only. Left open until Codex has checked it and H5 is repeated on the host.
+- [x] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
+  Closed on 2026-12-29 in the scope of this evidence. With fakes on a real pty: every refusal of this criterion, `tests/test_stop_force_pty.py` 51 of 51 on `8843f5f`. On a host, WSL2 with Docker Desktop and one disposable Project on the ext4 root of the calling distribution: the refusals with zero Docker calls and three objects made by hand on `cd287fa`, see [that result](../host-checks-cd287fa.md), then on `8843f5f` the prompt with the Project path, the full ID and the warnings, another word that cancelled with one query and no stop, and the typed name that gave one stop by the full ID, see [the repeat of H5](../host-checks-8843f5f.md). Not shown on a host: no TTY, EOF and the refusals on `8843f5f` itself, a Project outside the root file system, another distribution, a remote context, native Linux, macOS, a stalled engine and real pressure.
 - [x] Bypass unrelated sweeps, Inner discovery and exec before they can block. Require a fresh verified outer ID and start generation, recheck after confirmation, and target by ID. Fail closed on replacement, restart, unknown state or identity mismatch. Document the remaining race if the engine cannot atomically check the generation.
 - [x] Use one bounded [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) with short explicit grace and an independent total client deadline including verification. Exclude the user's time at the prompt. No blind kill or retry on timeout. A blocked daemon returns an actionable, unverified outcome.
 - [x] Preserve the stopped outer object and volumes. No rm, prune or implicit restart. Report skipped closeout, including Compose, network windows, Agent-browser and OOM capture. Explain how to inspect, reconcile and resume safely before ordinary cleanup.
@@ -334,6 +334,55 @@ empty source anywhere in the table refuses the stop. The 0.4 s now covers the st
 a shell and the whole table, which a host under heavy pressure may not manage. The
 result is a refusal.
 
-The status stays `in-progress` until the check of this fix by Codex and the repeat of
-H5 on the host. The plan of that repeat is in [host-checks.md](../host-checks.md) under
-H5a.
+The status stayed `in-progress` until the check of this fix by Codex and the repeat of
+H5 on the host, both below. The plan of that repeat is in
+[host-checks.md](../host-checks.md) under H5a.
+
+### Check by Codex on `8843f5f` and the repeat of H5: the issue is done
+
+2026-12-29. Codex accepted A, B and C on `8843f5f` and found nothing that blocks the
+repeat of H5. Two one-off sets outside the repo, on a real pty in an offline inner
+container with the doubles of `tests/test_stop_force_pty.py`: 18 of 18 of its
+scenarios from the check of `d44116d` in 3.531 s and 10 of 10 more in 2.575 s. They
+overlap with the 51 cases of the suite and are no cases added to it. The whole suite
+did not run a second time.
+
+- A: another inode behind both paths at the prompt, with another mount ID or another
+  device in both sources too, ended after two queries without a stop. A `chmod` alone
+  passed.
+- B: a device of the table that differs from `stat` and a cut record were refused
+  before the prompt and at it. Six pairs made with `os.makedev` passed, among them
+  8:80, 259:65537 and 4095:1048575.
+- C: a `uname` that sleeps 2.8 s was refused in 0.498 s and 0.545 s, a read of the
+  table that blocks on a FIFO in 0.497 s and 0.545 s, with a total of 1.6 s in those
+  copies. A missing `lib/stop-force-proof.sh` refused a translated bind and left the
+  literal bind usable.
+
+The owner then approved the repeat of H5. Codex ran it on the host from 14:40:22 to
+14:46:09 CET on `8843f5f`, Ubuntu 24.04 on WSL2 with Docker Desktop 29.10.1, one
+disposable Project with a 2 GiB limit. The record is
+[host-checks-8843f5f.md](../host-checks-8843f5f.md), added to the repo as Codex wrote
+it. **Pass for the case that failed on `cd287fa`.**
+
+| Step | Result on the host |
+| --- | --- |
+| Query and local proof | The answers by name and by full ID agreed, the Project source was the translated one. One matching mount in 123 records with the Project directory as its root, both paths the same directory on ext4, device 8:80, same inode. The `stat` of both paths took 2.981 ms and 3.129 ms |
+| Another word at the prompt | Prompt after 0.304 s with the folder, the full ID, the start and the warnings. Exit 1, "No stop was sent.", one query, no stop, the same running ID |
+| The typed name | Exit 0 in 2.350 s, about 1.94 s after the confirmation. Inspect by name, inspect by full ID, one `docker stop -t 10` by that ID, inspect by full ID. No exec, kill, removal or retry |
+| After the stop | The same ID in `docker ps -a`, exited with code 0, same start time, no OOM kill. All six volumes with their names and creation times, routes and TLS files unchanged |
+| Plain `boxa` in the folder | 7.963 s, one start, the same outer ID with a new start time, the sentinel in the history volume and all six volumes as before |
+| Inner service | Its record was still there after that start, exited 0 without OOM. The force path ran no Compose cleanup and promises no grace for a service and no unsaved data |
+| Ordinary `boxa stop <project>` | 2.773 s, exit 0. It ran the Inner cleanup, stopped the Compose project and removed the outer object and the ended Inner record, as designed. Volumes, routes and TLS files stayed |
+
+Limits of that evidence, as the record states them: one Project in a calm WSL2. The
+fixture disabled the detached notification and the OOM sweep in its copy and put a
+wrapper in front of `docker` that scoped the calls, so the counts are those of the
+candidate. Five lines of 9p in the table of the host, none with a space inside its last
+field: the tolerance for such spaces from finding B was never needed there and its
+example stays a double. Not run: a Project under `/mnt/c`, a remote context, another
+distribution, native Linux, macOS, an engine that does not answer, real pressure, a
+real login, the live Lab, a bulk stop and an active Agent-browser session. The last
+look and the stop are still two operations, nothing is atomic. H5 does not carry over
+to a later change of this path.
+
+All five criteria are checked. The status is `done`.
