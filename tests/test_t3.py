@@ -138,6 +138,26 @@ except KeyboardInterrupt:
                 with self.subTest(status=status), self.assertRaises(error):
                     t3.start_container(tmp, tmp)
 
+    def test_a_running_container_is_refused_during_a_deletion_of_its_data(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(t3, "ROOT", Path(tmp)):
+            lib = Path(tmp)/"lib/project-lock.sh"
+            lib.parent.mkdir()
+            for body, error in (('[ "$1" = Two-Words ]', "is changing"), ("return 1", None),
+                                ("return 2", "Could not check"), ("kill -9 $$", "Could not check"),
+                                (None, "Could not check")):
+                if body:
+                    lib.write_text("boxa::project_lock_deleting() { " + body + "; }\n"
+                                   "boxa::project_lock_explain() { :; }\n")
+                else:
+                    lib.unlink()
+                with self.subTest(body=body), \
+                        self.assertRaisesRegex(t3.ProjectBusy, error) if error else contextlib.nullcontext():
+                    t3.refuse_during_deletion("boxa-Two-Words", self.path)
+        for failure in (OSError(), subprocess.TimeoutExpired("bash", 10)):
+            with self.subTest(failure=failure), patch.object(t3.sp, "run", side_effect=failure), \
+                    self.assertRaisesRegex(t3.ProjectBusy, "Could not check"):
+                t3.refuse_during_deletion("boxa-Two-Words", self.path)
+
     def test_opening_a_running_container_looks_after_the_review_server(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(t3, "lock", return_value=contextlib.nullcontext()), \

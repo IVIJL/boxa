@@ -72,8 +72,10 @@ These answer the three questions above and bind the implementation.
 
 ## Acceptance criteria
 
-- [ ] A start of a Project during the data deletion of `stop --clean` for the same Project does not end with a Container that misses a volume, a route or an HTTPS file. Proven with fakes that hold the deletion.
-  Left open: the refused start leaves the volumes, the route and the HTTPS files alone and the repeated one is complete, but HTTPS was off in the fakes, so no certificate was created in a proof.
+- [x] A start of a Project during the data deletion of `stop --clean` for the same Project does not end with a Container that misses a volume, a route or an HTTPS file. Proven with fakes that hold the deletion.
+  Until 2026-12-29 open, because HTTPS is off in the fakes of the repo and no certificate was created in a proof. Closed by two things outside the suite: a one-off run of Codex on `4de4096` with HTTPS on and a held `volume rm` (refused start, complete repeat with a new certificate, key 0600 and the websecure route), and H4b on the host with a certificate of a private mkcert CA after the repeat through Lab. The repo still has no case with HTTPS on.
+- [x] A new shell, `boxa t3` or Lab does not enter a running Container while a living `stop --clean` or `remove` holds the lock of its data. An attach without a deletion, during a start and next to a dead owner works as before.
+  Added on 2026-12-29 after H4b. Proven with fakes at a barrier before the outer stop. The repeat on the host is planned in `host-checks.md` and not run.
 - [x] `stop --clean` deletes no data of a Project whose start has begun, and says so with a non-zero exit.
 - [x] A start or a stop of another Project is not delayed.
 - [x] A `boxa` process that was killed while it held the lock does not block the next start or stop.
@@ -308,3 +310,73 @@ of 32 in 73 s, with the six cases of `remove` that had not run after `419cd63`, 
 `tests/project-lock.sh` 49. The table of the whole regression is in the comment of
 issue 10. Still open: the criterion about HTTPS, no certificate was created in any
 proof, and H4b.
+
+## Host trial H4b on `4de4096`, a new caller entered a Container that was being deleted
+
+2026-12-29. H4b ran on WSL, see [host-checks-result.md](../host-checks-result.md). The
+exclusion of a start and a deletion, the repeat and HTTPS passed there. One case was
+reproduced twice: a confirmed `stop --clean` held the lock and shut the Inner services
+down, the outer Container still ran, and a new `boxa <directory>` got a shell while
+`projects.regular_container(root, wake=True)` of Lab returned the ID as ready. In one
+run the command in that shell got exit 137 after 13.57 s at the shutdown. No OOM, no
+delivered prompt and no unintended loss of data was shown. The owner approved one
+targeted fix.
+
+The fix: a new entry looks once at the lock and takes none.
+
+- `boxa::project_lock_deleting` in `lib/project-lock.sh` reads only. It says yes when
+  the highest entry has an owner that still holds by the existing rules, its process
+  group included, and its work is `clean` or `remove`. Also when the entry is not
+  understood or the directory cannot be read. A living `start` or `mcp`, a dead owner
+  and no entry say no. No directory, entry or `generation` is created or changed.
+- `docker-run.sh` asks before anything is changed or connected: in the attach with a
+  directory, in `boxa <name>` and for a running Container picked from the list. Exit
+  1 with the reason and the command to repeat, exit 75 for the launcher of T3.
+- `scripts/t3.py` asks the same function through bash and has no rules of its own:
+  `ensure_container` for a running Container of `boxa t3`, and
+  `projects.regular_container` of Lab before its identity probe, for every caller.
+  Without an answer nothing is promised. Lab shows its existing Czech refusal. The
+  overviews of the state do not ask.
+- Nothing waits, repeats or queues, no shell holds a lock, no open shell is ended, and
+  `boxa stop`, the start and the ordinary attach are unchanged. One expectation of
+  `test_ordinary_commands` went away: it asserted the shell during a clean, which was
+  this fault.
+
+The boundary, also in `docs/docker-in-docker.md` and in ADR 0035: the look is one
+moment. A `stop --clean` that takes the lock after it stops the Container with the new
+shell in it, like any stop. Between the look and the shell the limits and the
+connections are still set. After a restart or a creation the start releases its lock
+and opens the shell without a second look. Not covered: shells opened earlier,
+`docker exec` without boxa, and the commands that only work in a running Container
+(`boxa port`, allow and deny, `boxa mcp install` and reload, the Compose buttons and
+the worktree overview of Lab, the update check of T3).
+
+Proof, fakes only, offline containers, 127 s of the 180 s for tests:
+
+| Run | Result | Time |
+| --- | --- | --- |
+| The new case against the four old code files, then both new cases on the fix | 5 failures on the old code, then 2 of 2 | 8.2 s |
+| `tests/project-lock.sh` whole (twice by mistake), `tests/test_t3.py` 12, `test_routing.py` and `test_lab.py` 33, seven existing lock cases | all passed | 28.6 s |
+| Four existing attach and checkout cases | 4 of 4 | 9.0 s |
+| `tests/stop-all.sh` whole | all passed | 9.9 s |
+| `shellcheck -x docker-run.sh lib/project-lock.sh tests/project-lock.sh` | clean | 67.9 s |
+| Tools and the helper of the offline run | | about 3 s |
+
+`test_a_container_that_clean_shuts_down_is_not_entered` holds the clean at its inner
+cleanup with the fake Container running: `boxa <directory>`, `boxa <name>`, the
+launcher of T3 (75), the picked Container, `t3.ensure_container` and
+`projects.regular_container` are refused against the real lock files, without a shell,
+an identity probe or a changing Docker call. The entries, the mark and the volumes are
+the same afterwards, another Project opens, the clean ends, and the repeated start and
+the T3 open work. `test_a_running_container_is_entered_next_to_a_start_or_a_dead_clean`
+is the control. `tests/project-lock.sh` has the living `remove`, the rest of a group,
+an unknown entry and the unchanged mark. `boxa remove` refuses a running Container, so
+there is no end-to-end case of `remove` with one.
+
+Not run: the other 21 of the 34 cases of `tests/test_project_lock.py`, the pty suites of stop
+and remove, `stop-bounds.sh`, any wider regression. The exit status of `boxa t3` on the
+refusal was read, not tested. No case has HTTPS on. Not verified: a real engine, a real
+Lab, the WezTerm tab that gets the refusal itself, macOS, the repeat of the finding on
+the host.
+
+The status stays `in-progress` until the targeted check by Codex.

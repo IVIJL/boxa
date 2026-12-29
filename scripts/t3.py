@@ -161,6 +161,29 @@ def start_container(release, path, timeout=120):
             raise sp.CalledProcessError(status,command)
 
 
+def refuse_during_deletion(name, path):
+    """Raise ProjectBusy when `boxa stop --clean` works on this running Container.
+
+    Opening a running Container does not run the launcher. One look, no lock. The
+    rules about owners are only in lib/project-lock.sh, which also prints the
+    reason. Without an answer nothing is promised either."""
+    # A missing function is status 127, so only a real answer gives 0 or 75.
+    script = ('source "$1"; boxa::project_lock_deleting "$2"; case $? in 1) exit 0 ;; 0) ;; *) exit 3 ;; esac; '
+              'boxa::project_lock_explain "Nothing was opened." boxa t3 "$3"; exit 75')
+    try:
+        status = sp.run(["bash", "-c", script, "boxa", ROOT / "lib/project-lock.sh",
+                         name.removeprefix("boxa-"), path],
+                        stdin=sp.DEVNULL, stdout=sys.stderr, timeout=10).returncode
+    except (OSError, sp.TimeoutExpired):
+        status = None
+    if status == 75:
+        raise ProjectBusy("Another boxa command is changing this Project. Nothing was opened. "
+                          "Open it again when that has finished.")
+    if status != 0:
+        raise ProjectBusy("Could not check whether the data of this Project is being deleted. "
+                          "Nothing was opened. Try again.")
+
+
 def ensure_review_server():
     """Bring back a missing `boxa review serve` (ADR 0040), as an attach does.
 
@@ -192,6 +215,8 @@ def ensure_container(path, name, volume):
         start_container(release,path)
         info = inspect_container(name)
         check_history(volume, key)
+    else:
+        refuse_during_deletion(name, path)
     if not info or not info[1]:
         raise RuntimeError("Boxa failed to start.")
     cid, _, mounts = info

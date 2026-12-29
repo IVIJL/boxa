@@ -296,9 +296,14 @@ finished. Nothing waits, repeats itself or is deleted later.
 | `boxa remove`, by name, by path or from the list, also for all | during the removal of each Project |
 | `boxa mcp install` that starts a stopped Container | while the Container starts |
 
-An attach to a running Container, `boxa stop` without `--clean` and other Projects
-are not affected. Two starts of one Project create one Container. The later one
-attaches when the Container already runs, or is refused.
+`boxa stop` without `--clean` and other Projects are not affected. An attach to a
+running Container takes no lock. It only looks once, right before it, whether a
+deletion holds the lock. `boxa stop --clean` first shuts the Inner services down, and
+the Container still runs then. A new shell in it is refused with exit 1, also from the
+list of `boxa <name>`, and so is opening the Project in T3 or Lab. The same holds when
+the entry of the lock cannot be read or understood. An attach during a start works as
+before. Two starts of one Project create one Container. The later one attaches when
+the Container already runs, or is refused.
 
 Two directories with the same last name have one Container name. A start with a
 directory, also `boxa` without an argument, first checks the Project path of an
@@ -351,14 +356,18 @@ deleted. If it cannot be read or changed, the operation is refused.
 
 Limits:
 
-- Docker commands without `boxa`, an IDE that starts a Container, another account
-  or home directory, and an older `boxa` do not know the lock.
+- Docker commands without `boxa`, also `docker exec`, an IDE that starts a Container,
+  another account or home directory, and an older `boxa` do not know the lock.
 - The engine can finish a request after its client is gone. After `INCOMPLETE` or a
   killed command check `docker ps -a` and `docker volume ls` first.
 - A start or a `boxa mcp install` that does not lead its own process group, for
   example one in a script, leaves no lock for its children when it is killed with
   SIGKILL. They delete no volume, route or HTTPS file.
 - An attach by name does not compare the path.
+- The look before an attach is one moment. A `boxa stop --clean` that takes the lock
+  after it stops the Container with the new shell in it, like any stop does to an open
+  shell. Shells that were opened earlier are not ended early, and no lock is held
+  while a shell is open.
 - `boxa port` and a switch of HTTPS take no lock. At the same time as a deletion
   they can leave a route or a certificate behind, but not delete one.
 - `boxa uninstall` and `scripts/migrate-from-devbox.sh` take no lock.

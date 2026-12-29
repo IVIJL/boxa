@@ -3,7 +3,7 @@
 # Boxa Project lock: a start of a Project and a deletion of its data exclude
 # each other (ADR 0035, sixth amendment)
 # =============================================================================
-# Sourced by docker-run.sh and scripts/mcp-cli.sh. The key of the lock is the
+# Sourced by docker-run.sh, scripts/mcp-cli.sh and scripts/t3.py. The key of the lock is the
 # sanitized name that the Container, the volumes, the routes and the HTTPS files
 # are named after, so two paths with the same data have the same lock.
 #
@@ -13,6 +13,9 @@
 #   boxa::project_lock_acquire start "$BOXA_PROJECT_NAME" || refuse and end
 #   ... change things ...
 #   boxa::project_lock_release
+#
+# A shell in a running Container takes no lock. Before it is opened, one look
+# (boxa::project_lock_deleting) says whether the Project is being deleted.
 #
 # On disk: $HOME/.local/state/boxa/project-locks/p-<name>/<N>, a symbolic link
 # whose text says who holds the lock. The path ignores XDG_STATE_HOME on purpose,
@@ -64,6 +67,7 @@ _BOXA_PROJECT_LOCK_NAME=''      # Project name whose lock was refused
 _BOXA_PROJECT_LOCK_HOLDER=''    # start | clean | remove | mcp
 _BOXA_PROJECT_LOCK_PROCESS=''   # PID, or the process group for `rest`
 _BOXA_PROJECT_LOCK_DETAIL=''    # what is unsafe
+_BOXA_PROJECT_LOCK_UNKNOWN=''   # 1 when the record of the owner is not understood
 
 _boxa::project_lock_unsafe() {
     _BOXA_PROJECT_LOCK_REASON=unsafe
@@ -160,10 +164,12 @@ _boxa::project_lock_owner_holds() {
     _BOXA_PROJECT_LOCK_HOLDER="$operation"
     _BOXA_PROJECT_LOCK_PROCESS="$pid"
     _BOXA_PROJECT_LOCK_REASON=busy
+    _BOXA_PROJECT_LOCK_UNKNOWN=''
     if [ "$version" != v1 ] || [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] \
             || [[ ! "$group" =~ ^([1-9][0-9]*)?$ ]] \
             || [ -z "$boot" ] || [ -z "$start" ] || [ -n "$extra" ]; then
         _boxa::project_lock_unsafe "it has an entry that this version of boxa does not know" || true
+        _BOXA_PROJECT_LOCK_UNKNOWN=1
         return 0
     fi
     [ "$boot" = "$_BOXA_BOOT" ] || return 1
@@ -367,6 +373,46 @@ boxa::project_lock_release() {
         _boxa::project_lock_delete "${held%%$'\n'*}" "${held#*$'\n'}"
     done
     _BOXA_PROJECT_LOCK_HELD=()
+}
+
+# Is the data of this Project being deleted right now? For a new shell in a running
+# Container. Reads only: no directory, entry or mark is created or changed. Returns
+# 0 also when that cannot be verified, and boxa::project_lock_explain says why. An
+# owner that starts the Project is no reason to refuse, whatever its state is.
+# Usage: ! boxa::project_lock_deleting <Project name> || refuse and end
+boxa::project_lock_deleting() {
+    local dir="$_BOXA_PROJECT_LOCK_ROOT/p-$1" file top owner attempt
+    _BOXA_PROJECT_LOCK_NAME="$1" _BOXA_PROJECT_LOCK_REASON=''
+    _BOXA_PROJECT_LOCK_HOLDER='' _BOXA_PROJECT_LOCK_PROCESS='' _BOXA_PROJECT_LOCK_DETAIL=''
+    for file in "$_BOXA_PROJECT_LOCK_ROOT" "$dir"; do
+        # Nobody has had the lock yet.
+        [ -e "$file" ] || [ -L "$file" ] || return 1
+        if [ ! -d "$file" ] || [ -L "$file" ] || [ ! -r "$file" ] || [ ! -x "$file" ]; then
+            _boxa::project_lock_unsafe "$file is not a readable directory" || true
+            return 0
+        fi
+    done
+    _boxa::read_boot || _BOXA_BOOT=''
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        _boxa::project_lock_top "$dir"
+        top="$_BOXA_PROJECT_LOCK_TOP"
+        [ "$top" -gt 0 ] || return 1
+        # Gone since the listing: look again.
+        owner="$(readlink -- "$dir/$top" 2>/dev/null)" || {
+            [ -e "$dir/$top" ] || [ -L "$dir/$top" ] || continue
+            _boxa::project_lock_unsafe "$dir/$top is not an entry of boxa" || true
+            return 0
+        }
+        if ! _boxa::project_lock_owner_holds "$owner"; then
+            # Without the boot every owner looks like one from another boot.
+            [ -z "$_BOXA_BOOT" ] || return 1
+            _boxa::project_lock_unsafe "the ID of this boot cannot be read" || true
+        fi
+        [ -z "$_BOXA_PROJECT_LOCK_UNKNOWN" ] || return 0
+        case "$_BOXA_PROJECT_LOCK_HOLDER" in start|mcp) return 1 ;; esac
+        return 0
+    done
+    _boxa::project_lock_unsafe "other boxa commands took it again and again" || true
 }
 
 # Note the marks of all Projects. Call it before anything is looked up that a

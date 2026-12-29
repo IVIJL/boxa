@@ -355,6 +355,14 @@ Project, in `lib/project-lock.sh`.
   Project path of a Container of the name before it attaches, and under the lock
   before it restarts or replaces it, and opens the shell by its ID. The name alone
   stays enough for `boxa <name>`.
+- **A new shell looks at the lock once and takes none.** `boxa stop --clean` holds the
+  lock while the Container still runs, and a host trial opened a shell in it. So an
+  attach, `boxa t3` and Lab ask right before the entry whether a living `clean` or
+  `remove` holds the lock, and refuse. A living start is no reason to refuse, an entry
+  that is not understood is. The look changes nothing, also not the mark. A deletion
+  that takes the lock after the look stops the Container with the new shell in it. To
+  close that gap a shell would have to hold a lock for its whole life. Open shells and
+  `docker exec` without boxa are not covered.
 - **The end of `boxa mcp install` uses the verified stop** of the seventh amendment,
   never one by name, and then the cleanup of Traefik and DNS.
 - **T3 creates its history volume inside the launcher**, under the lock. It was

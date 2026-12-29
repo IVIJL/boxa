@@ -17,6 +17,8 @@ import signal
 import subprocess
 import sys
 import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -290,6 +292,62 @@ class ProjectLockTest(BoxaPtyTestCase):
                 self._assert_complete("app", project)
                 self._forget("app")
 
+    def test_a_container_that_clean_shuts_down_is_not_entered(self) -> None:
+        # The Inner services go first, the Container itself still runs.
+        app, other = self._project("app"), self._project("other")
+        for name, path in (("app", app), ("other", other)):
+            self._data(name, path)
+            self._container(f"boxa-{name}", "running", path)
+        stop = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
+        self.assertTrue(self._read("containers/boxa-app").split("\n")[0].endswith(" running"))
+        locks, volumes = self._lock_entries("app"), self._names("volumes")
+        self.assertEqual(sorted(locks), ["1", "generation"])
+        for args, code, retry in (
+            ([app], 1, f"boxa {app}"),
+            (["app"], 1, "boxa app"),
+            (["--t3-start", self._t3_runtime(), app], 75, f"boxa t3 {app}"),
+        ):
+            with self.subTest(args=args):
+                refused, output = self._refused(args)
+                self.assertEqual(refused, code, output)
+                self.assertNotIn("SHELL", output)
+                self.assertIn("another boxa command is stopping the Project app and deleting its data right now", output)
+                self.assertIn(f"Nothing was opened.\n  When it has finished, run again: {retry}\n", output)
+        with self.subTest("picked"), self._terminal(["nowhere"]) as (send, wait_for):
+            wait_for("/q): ")
+            calls = len(self._calls())
+            send(b"1\n")
+            output, code = wait_for(None)
+            self.assertEqual(code, 1, output)
+            self.assertIn("is stopping the Project app and deleting its data right now", output)
+            self.assertEqual(self._changes(calls), [])
+        with self.subTest("T3 and Lab"):
+            self._assert_t3_opens(app, False)
+        # The look has left no trace, and another Project is open as always.
+        self.assertEqual((self._lock_entries("app"), self._names("volumes")), (locks, volumes))
+        self.assertIn("SHELL", self._run([other])[1])
+
+        self.assertIn("Stopped + data removed:boxa-app", self._go_on(stop))
+        self._assert_deleted("app")
+        self.assertIn("SHELL", self._run([app])[1])
+        self._assert_complete("app", app)
+        self._assert_t3_opens(app, True)
+
+    def test_a_running_container_is_entered_next_to_a_start_or_a_dead_clean(self) -> None:
+        project = self._project("app")
+        # The start still works in the Container and holds the lock.
+        start = self._held(r"^exec -u node boxa-app bash -c ", [project])
+        self.assertEqual(len(self._locks("app")), 1)
+        for args in ([project], ["app"]):
+            self.assertIn("SHELL", self._run(args)[1])
+        self._go_on(start)
+
+        killed = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
+        self._kill_with_children(killed)
+        self.assertEqual(len(self._locks("app")), 1)
+        for args in ([project], ["app"]):
+            self.assertIn("SHELL", self._run(args)[1])
+
     def test_a_start_is_refused_while_remove_goes_on(self) -> None:
         project = self._project("app")
         for args in (["remove", "app"], ["remove", project]):
@@ -491,11 +549,10 @@ class ProjectLockTest(BoxaPtyTestCase):
         code, output = self._run(["stop", "app"])
         self.assertEqual((code, self._locks("app")), (0, []), output)
         self.assertIn("Stopped:boxa-app\n", output)
-        # An ordinary stop is not held up by the lock, and neither is an attach.
+        # An ordinary stop is not held up by the lock.
         self._data("app", project)
         self._container("boxa-app", "running", project)
         stop = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
-        self.assertIn("SHELL", self._run(["app"])[1])
         code, output = self._run(["stop", "app"])
         self.assertEqual(code, 0, output)
         os.write(self.go, b"\n")
@@ -1004,6 +1061,48 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")
             return [entry for entry in os.listdir(os.path.join(self._lock_root(), f"p-{name}")) if entry.isdigit()]
         except FileNotFoundError:
             return []
+
+    def _lock_entries(self, name: str) -> dict[str, str]:
+        directory = os.path.join(self._lock_root(), f"p-{name}")
+        return {entry: os.readlink(os.path.join(directory, entry)) for entry in os.listdir(directory)}
+
+    def _assert_t3_opens(self, path: str, opens: bool) -> None:
+        """Ask `boxa t3` and Lab for the running Container, with the real lock files."""
+        scripts = os.path.join(os.path.dirname(CLI), "scripts")
+        for directory in (scripts, os.path.join(scripts, "t3-host-lab")):
+            if directory not in sys.path:
+                sys.path.append(directory)
+        import projects
+        import t3
+
+        volume = "boxa-app-t3"
+        mounts = {path: {"Type": "bind", "Source": path, "RW": True},
+                  t3.HOME: {"Name": volume}, "/opt/t3": {"RW": False}}
+        probes = []
+
+        def output(*args, **_):
+            if args[1] == "exec":
+                probes.append(args)
+                return json.dumps({"projectKey": path, "project": "app"})
+            self.assertEqual(args[1:3], ("volume", "inspect"))
+            return json.dumps({t3.LABEL: hashlib.sha256(path.encode()).hexdigest()})
+
+        started = Mock()
+        with patch.dict(os.environ, self.env), patch.object(t3, "STATE", Path(self.home) / "t3-state"), \
+                patch.object(t3, "project_names", return_value=("boxa-app", volume)), \
+                patch.object(t3, "inspect_container", return_value=("cid", True, mounts)), \
+                patch.object(t3, "ensure_review_server"), patch.object(t3, "output", side_effect=output), \
+                patch.object(t3, "start_container", started):
+            for ask, error in (
+                (lambda: t3.ensure_container(path, "boxa-app", volume), t3.ProjectBusy),
+                (lambda: projects.regular_container(Path(path), wake=True, on_start=started), projects.ControlError),
+            ):
+                if opens:
+                    self.assertEqual(ask(), "cid")
+                else:
+                    self.assertRaises(error, ask)
+        self.assertEqual(len(probes), 2 if opens else 0)
+        started.assert_not_called()
 
     def _popen(self, args: list[str]) -> subprocess.Popen[str]:
         process = subprocess.Popen(

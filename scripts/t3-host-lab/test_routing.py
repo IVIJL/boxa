@@ -31,6 +31,7 @@ class Enrollment(unittest.TestCase):
                         patch.object(projects.t3,"output",return_value=identity), \
                         patch.object(projects.t3,"ensure_container") as create, \
                         patch.object(projects.t3,"ensure_review_server") as review, \
+                        patch.object(projects.t3,"refuse_during_deletion") as look, \
                         patch.object(projects.t3,"start_container") as resume:
                     started = []
                     self.assertEqual(projects.regular_container(root, wake=True,
@@ -40,22 +41,28 @@ class Enrollment(unittest.TestCase):
                     self.assertEqual(resume.called, initial == stopped)
                     # A start runs the launcher, which looks after the review server.
                     self.assertEqual(review.called, initial == running)
+                    # And refuses a start during a deletion itself.
+                    self.assertEqual(look.called, initial == running)
                     if resume.called:
                         resume.assert_called_once_with(Path("/runtime"),root)
 
     def test_a_start_refused_by_the_lock_is_explained(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            stopped = ("id",False,{str(root): {"Type":"bind","Source":str(root),"RW":True}})
-            for initial, call in ((None,"ensure_container"), (stopped,"start_container")):
+            mount = {str(root): {"Type":"bind","Source":str(root),"RW":True}}
+            for initial, call in ((None,"ensure_container"), (("id",False,mount),"start_container"),
+                                  (("id",True,mount),"refuse_during_deletion")):
                 with self.subTest(call=call), \
                         patch.object(projects.t3,"lock",return_value=contextlib.nullcontext()), \
                         patch.object(projects.t3,"project_names",return_value=("boxa-"+root.name,"volume")), \
                         patch.object(projects.t3,"inspect_container",return_value=initial), \
                         patch.object(projects.t3,"runtime",return_value=Path("/runtime")), \
-                        patch.object(projects.t3,call,side_effect=projects.t3.ProjectBusy("busy")), \
-                        self.assertRaisesRegex(projects.ControlError,"Nic se nespustilo"):
-                    projects.regular_container(root, wake=True)
+                        patch.object(projects.t3,"output") as probe, \
+                        patch.object(projects.t3,call,side_effect=projects.t3.ProjectBusy("busy")):
+                    for wake in (True,False) if call == "refuse_during_deletion" else (True,):
+                        with self.assertRaisesRegex(projects.ControlError,"Nic se nespustilo"):
+                            projects.regular_container(root, wake=wake, on_start=probe)
+                    probe.assert_not_called()
 
     def test_an_agent_start_does_not_look_for_the_review_server(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,6 +73,7 @@ class Enrollment(unittest.TestCase):
                     patch.object(projects.t3,"project_names",return_value=("boxa-"+root.name,"volume")), \
                     patch.object(projects.t3,"inspect_container",return_value=running), \
                     patch.object(projects.t3,"output",return_value=identity), \
+                    patch.object(projects.t3,"refuse_during_deletion"), \
                     patch.object(projects.t3,"ensure_review_server") as review:
                 self.assertEqual(projects.regular_container(root), "id")
                 review.assert_not_called()

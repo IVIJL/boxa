@@ -65,17 +65,21 @@ def regular_container(root, wake=False, on_start=None):
         if info:
             check_mounts(info, root)
         starting = wake and (not info or not info[1])
-        if starting:
-            try:
+        try:
+            if starting:
                 with t3.lock("t3-release"):
                     if not info:
                         # A new Container also supports the original web. Never start a second T3 server.
                         t3.ensure_container(str(root), name, volume)
                     else:
                         t3.start_container(t3.runtime(), root)
-            except t3.ProjectBusy:
-                raise ControlError("S Boxou projektu právě pracuje jiný příkaz boxa. "
-                                   "Nic se nespustilo. Až skončí, zkus to znovu.") from None
+            elif info and info[1]:
+                # A `boxa stop --clean` can be at work in it.
+                t3.refuse_during_deletion(name, str(root))
+        except t3.ProjectBusy:
+            raise ControlError("S Boxou projektu právě pracuje jiný příkaz boxa. "
+                               "Nic se nespustilo. Až skončí, zkus to znovu.") from None
+        if starting:
             info = t3.inspect_container(name)
         if not info or not info[1]:
             raise RuntimeError("Boxa neběží. Otevři ji přes Projekty.")

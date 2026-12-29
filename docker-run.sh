@@ -10104,7 +10104,8 @@ ask_hook_source() {
 # A start holds the lock (lib/project-lock.sh) from its first change to its last
 # one: the restart or the creation of the Container, the routes, the HTTPS files
 # and the registry. It does not hold it while it waits for an answer, nor in the
-# shell of the Project. An attach to a running Container takes no lock.
+# shell of the Project. An attach to a running Container takes no lock. It looks once
+# whether a deletion holds it.
 
 # Is the Container of this name, in any state, the one of this path? The name alone
 # does not say, two checkouts can have the same last part of their path. Refuses,
@@ -10148,6 +10149,19 @@ check_container_path() {
     exit 1
 }
 
+# A confirmed deletion shuts the Inner services down first, and the Container still
+# runs then. Refuse a new shell in it, before anything is changed or connected. This
+# is one look and no lock: a deletion that begins later stops the Container with the
+# new shell in it, like any stop.
+# Usage: refuse_entry_during_deletion <Container name>
+refuse_entry_during_deletion() {
+    boxa::project_lock_deleting "${1#boxa-}" || return 0
+    boxa::project_lock_explain "Nothing was opened." "${START_COMMAND[@]}"
+    # As in take_start_lock.
+    [ "$MODE" != t3-start ] || exit 75
+    exit 1
+}
+
 start_container_runs() {
     docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .
 }
@@ -10158,6 +10172,7 @@ start_container_runs() {
 attach_running_start() {
     local project_path="${1:-}"
     [ -z "$project_path" ] || check_container_path "$project_path"
+    refuse_entry_during_deletion "$CONTAINER_NAME"
     if [ -n "$project_path" ] && [ "$SSH_CONFIG_MOUNT" = true ]; then
         echo "WARNING: --ssh-config ignored — container is already running."
         echo "  To change mounts: boxa stop && boxa --ssh-config"
@@ -10356,6 +10371,7 @@ else
     boxa::names_from_token "$1"
     CONTAINER_NAME="$BOXA_CONTAINER_NAME"
     if docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .; then
+        refuse_entry_during_deletion "$CONTAINER_NAME"
         _boxa::converge_container_resources "$CONTAINER_NAME" "" \
             "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
         start_boxa_connections "$CONTAINER_NAME"   # self-heal forwards (idempotent)
@@ -10386,6 +10402,7 @@ else
     # otherwise start_boxa_connections would print a misleading
     # "Failed to start connection" for a container that simply isn't up.
     if docker ps --filter "name=^${selected}$" --format '{{.ID}}' | grep -q .; then
+        refuse_entry_during_deletion "$selected"
         _boxa::converge_container_resources "$selected" "" \
             "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
         start_boxa_connections "$selected"   # self-heal forwards (idempotent)

@@ -56,6 +56,20 @@ end_hold() {
     rm -f "$_TMPROOT/said" "$_TMPROOT/go"
 }
 
+# Look before a shell and print the result: free, or why not. Usage: look <name>
+look() {
+    if boxa::project_lock_deleting "$1"; then
+        echo "$_BOXA_PROJECT_LOCK_REASON:$_BOXA_PROJECT_LOCK_HOLDER"
+    else
+        echo free
+    fi
+}
+# All entries of <name> with their texts, also the mark.
+texts() {
+    local file
+    for file in "$LOCKS/p-$1"/*; do echo "$file $(readlink "$file")"; done
+}
+
 # --- Take and release ---------------------------------------------------------
 
 assert_eq "a free lock is taken" held "$(try start app)"
@@ -115,6 +129,9 @@ read -r holder_pid child_pid < "$_TMPROOT/said"
 kill -KILL "$holder_pid"
 wait "$!" 2>/dev/null
 assert_eq "the rest of a killed command still holds the lock" rest:start "$(try clean group)"
+entry="$(readlink "$LOCKS/p-group/1")"
+plant group-clean 1 "${entry/|start|/|clean|}"
+assert_eq "a look: the rest of a start, the rest of a deletion" "free rest:clean" "$(look group) $(look group-clean)"
 assert_eq "and the message names its group" "$holder_pid" \
     "$(boxa::project_lock_acquire clean group; echo "$_BOXA_PROJECT_LOCK_PROCESS")"
 echo > "$_TMPROOT/go"
@@ -133,6 +150,48 @@ child_pid="$(setsid bash -c 'source "$LIB"; trap boxa::project_lock_release_at_e
     boxa::project_lock_acquire start trap; sleep 60 > /dev/null 2>&1 & echo "$!"; exit 3')"
 assert_eq "an exit while a child works keeps the lock" "1 rest:start" "$(entries trap) $(try clean trap)"
 kill -KILL "$child_pid"
+
+# --- The look before a shell in a running Container ------------------------------------
+
+assert_eq "a look: never locked, nothing is created" "free no" \
+    "$(look look) $([ -e "$LOCKS/p-look" ] || echo no)"
+for operation in start mcp clean remove; do
+    hold "$operation" look
+    before="$(texts look)"
+    case "$operation" in start|mcp) expected=free ;; *) expected="busy:$operation" ;; esac
+    assert_eq "a look: a living owner, $operation" "$expected" "$(look look)"
+    assert_eq "and it changes nothing" "$before" "$(texts look)"
+    [ "$operation" != remove ] || assert_eq "the message of a look" \
+        "ERROR: another boxa command is deleting the data of the Project look right now (process $holder_pid). Nothing was opened.
+  When it has finished, run again: boxa look" \
+        "$(boxa::project_lock_deleting look; boxa::project_lock_explain "Nothing was opened." boxa look 2>&1)"
+    end_hold
+    assert_eq "a look: a killed owner, $operation" free "$(look look)"
+done
+assert_eq "a look: a free lock with a mark" "free generation" \
+    "$(boxa::project_lock_acquire clean look3; boxa::project_lock_release; look look3) $(ls "$LOCKS/p-look3")"
+
+if _boxa::process_from_proc; then
+    plant look-newer 1 "v2|start|$own"
+    assert_eq "a look: records that are not understood" "unsafe:remove unsafe:start unsafe: unsafe:" \
+        "$(look newer) $(look look-newer) $(look broken) $(look file)"
+    plant look-start 1 "v1|start|$own"
+    plant look-clean 1 "v1|clean|$own"
+    assert_eq "a look: the state of the owner cannot be read" "free unsafe:clean" "$(
+        # shellcheck disable=SC2317 # Called by the lock.
+        _boxa::read_process() { return 1; }
+        echo "$(look look-start) $(look look-clean)")"
+    assert_eq "a look: the boot cannot be read" "free unsafe:clean free" "$(
+        # shellcheck disable=SC2317 # Called by the lock.
+        _boxa::read_boot() { return 1; }
+        echo "$(look look-start) $(look look-clean) $(look look3)")"
+    plant look-gone 1 "v1|clean|$own"
+    plant look-gone 2 "v1|start|$own"
+    assert_eq "a look: an entry that is gone after the listing" busy:clean "$(
+        # shellcheck disable=SC2317 # Called by the lock.
+        readlink() { rm -f "$LOCKS/p-look-gone/2"; command readlink "$@"; }
+        look look-gone)"
+fi
 
 # --- The mark of a deletion that was chosen before ---------------------------------
 
@@ -240,6 +299,12 @@ ln -s "$_TMPROOT/elsewhere" "$LOCKS/p-link"
 assert_eq "a linked directory is refused" unsafe: "$(try start link)"
 : > "$LOCKS/p-plain"
 assert_eq "a file instead of the directory is refused" unsafe: "$(try start plain)"
+assert_eq "a look: a linked directory and a file" "unsafe: unsafe:" "$(look link) $(look plain)"
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir "$LOCKS/p-closed" && chmod 000 "$LOCKS/p-closed"
+    assert_eq "a look: a directory that cannot be read" unsafe: "$(look closed)"
+    chmod 700 "$LOCKS/p-closed"
+fi
 message="$(boxa::project_lock_acquire start plain; boxa::project_lock_explain "Nothing was started." boxa "my dir" 2>&1)"
 assert_eq "the message says where" "ERROR: the lock of the Project plain cannot be taken safely: $LOCKS/p-plain is not a writable directory of this user. Nothing was started.
   Check: ls -la ~/.local/state/boxa/project-locks

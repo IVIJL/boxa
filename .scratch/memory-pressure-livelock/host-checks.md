@@ -152,6 +152,29 @@ real ones.
 - Deferred by name: macOS (`ps`, `kern.bootsessionuuid`, a file system that ignores
   case) and native Linux / Omarchy, the same steps there.
 
+Run on 2026-12-29 on `4de4096`, see [the result](host-checks-result.md). One finding,
+fixed afterwards and proven with fakes: a new caller entered the Container that a
+confirmed `stop --clean` was shutting down.
+
+**Repeat of that finding only.** Planned, not run. Separate approval by the owner, on
+the revision with the fix, one disposable Project as above, nothing else of H4b.
+
+- One Inner Compose service without network that marks TERM, waits 13 s and marks its
+  end, with 24 s of grace. Start `boxa stop <test project> --clean` by name and confirm.
+- After the TERM mark and before the end mark, with the outer Container running and
+  the lock held by the living clean: `boxa <test directory>` and `boxa <test name>` in a
+  second pty, and `projects.regular_container(root, wake=True)` of the candidate Lab in
+  a separate process. Expected: exit 1 with "is stopping the Project … and deleting its
+  data right now" and the command to repeat, no shell, the Czech refusal of Lab, no
+  identity `docker exec`, and the same lock entries and `generation` as before.
+- The clean ends with 0 and deletes only the test resources. Then the repeated start
+  and the repeated wake of Lab succeed with all volumes.
+- Controls: an attach to the running test Container before the clean and during a
+  held start opens the shell as before. Compare the time of an attach with `4de4096`.
+- No model, prompt, live Lab or browser. Outside the fix and no failure: a shell that
+  was open before the clean, a clean that takes the lock after the look, `docker exec`
+  without boxa.
+
 ### H4c. The stop from T3 Lab (issue 10)
 
 Planned, not run. The proofs use a fake `docker` and fixed delays, so nothing is known
