@@ -337,8 +337,24 @@ Project, in `lib/project-lock.sh`.
   `flock` is missing on macOS, and Python must not become necessary for a start.
 - **The owner is a process, not an age**: PID, start time and boot, and its process
   group when the owner led it. What cannot be verified counts as held.
+- **A deletion works in a process group that `boxa` made for it** and takes the lock
+  in there. A command in a script or a pipe does not lead its group, so its own entry
+  could not name one, and the group of the caller can live as long as its shell. The
+  first version had that gap: a held `rm` of a killed `boxa remove` deleted the route
+  of a new start. A worker without its main process starts no other step.
 - **No lock while a person decides**, and none in the shell of the Project. The
-  target is verified again afterwards. Passwords are the exception.
+  target is verified again afterwards. Passwords of a start are the exception.
+- **A mark for each name shows an old choice.** Same name, path and no Container
+  before and after do not mean the same data: a removal, a start and a stop fit in
+  between. The mark is next to the entries, is never deleted, and gets a text that
+  does not repeat when the lock is taken and again before it is released. `boxa
+  remove` notes all marks before it looks anything up, without those of commands
+  that work at that moment, and compares its own under the lock. A clock or a count
+  of entries would not do, because both can repeat.
+- **A start does not take over another checkout.** Under the lock it compares the
+  Project path of a running Container and opens the shell by its ID.
+- **The end of `boxa mcp install` uses the verified stop** of the seventh amendment,
+  never one by name, and then the cleanup of Traefik and DNS.
 - **T3 creates its history volume inside the launcher**, under the lock. It was
   created before the launcher ran, where a deletion could still take it.
 

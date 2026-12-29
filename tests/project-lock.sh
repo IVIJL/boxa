@@ -35,7 +35,7 @@ try() {
         echo "$_BOXA_PROJECT_LOCK_REASON:$_BOXA_PROJECT_LOCK_HOLDER"
     fi
 }
-entries() { find "$LOCKS/p-$1" -mindepth 1 2>/dev/null | wc -l | tr -d ' '; }
+entries() { find "$LOCKS/p-$1" -mindepth 1 ! -name generation 2>/dev/null | wc -l | tr -d ' '; }
 # Write entry <N> of <name> with the owner in the rest of the arguments.
 plant() {
     mkdir -p "$LOCKS/p-$1" && chmod 700 "$LOCKS" "$LOCKS/p-$1" && ln -s "$3" "$LOCKS/p-$1/$2"
@@ -133,6 +133,52 @@ child_pid="$(setsid bash -c 'source "$LIB"; trap boxa::project_lock_release_at_e
     boxa::project_lock_acquire start trap; sleep 60 > /dev/null 2>&1 & echo "$!"; exit 3')"
 assert_eq "an exit while a child works keeps the lock" "1 rest:start" "$(entries trap) $(try clean trap)"
 kill -KILL "$child_pid"
+
+# --- The mark of a deletion that was chosen before ---------------------------------
+
+mark() { readlink "$LOCKS/p-$1/generation"; }
+# Take the lock and say whether nobody else had it since the look.
+chosen() {
+    boxa::project_lock_acquire remove "$@" || { echo refused; return; }
+    if boxa::project_lock_unchanged; then echo same; else echo changed; fi
+    boxa::project_lock_release
+}
+other() { ( boxa::project_lock_acquire start "$1" && boxa::project_lock_release ); }
+
+assert_eq "a first lock after the look, and the own work" $'same\nsame' \
+    "$(boxa::project_lock_look; chosen mark; chosen mark mark2)"
+boxa::project_lock_acquire start mark
+marks="$(mark mark)"
+boxa::project_lock_release
+marks+=$'\n'"$(mark mark)"
+other mark
+marks+=$'\n'"$(mark mark)"
+assert_eq "every lock and release has a new mark" "3 open done done" \
+    "$(sort -u <<< "$marks" | wc -l | tr -d ' ') $(cut -d '|' -f 2 <<< "$marks" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "another command between the look and the lock" $'changed\nsame' \
+    "$(boxa::project_lock_look; other mark; chosen mark; chosen mark2)"
+assert_eq "one of two names changed" changed "$(boxa::project_lock_look; other mark; chosen mark2 mark)"
+hold start zzz
+boxa::project_lock_look
+assert_eq "a refused command does not change the mark" $'busy:start\nsame' "$(try clean mark zzz; chosen mark)"
+end_hold
+hold start mark
+boxa::project_lock_look
+end_hold
+assert_eq "a look while another command worked" changed "$(chosen mark)"
+hold start mark
+end_hold
+assert_eq "a look after a killed command" same "$(boxa::project_lock_look; chosen mark)"
+
+other unread
+rm "$LOCKS/p-unread/generation" && : > "$LOCKS/p-unread/generation"
+assert_eq "a mark that cannot be read is refused" "unsafe: 0" "$(try start unread) $(entries unread)"
+assert_eq "and said" "$LOCKS/p-unread/generation cannot be read" \
+    "$(boxa::project_lock_acquire start unread; echo "$_BOXA_PROJECT_LOCK_DETAIL")"
+assert_eq "a mark that cannot be changed is refused" "unsafe: 0" "$(
+    # shellcheck disable=SC2317 # Called by the lock.
+    mv() { return 1; }
+    try start mark2) $(entries mark2)"
 
 # --- Many at once -------------------------------------------------------------
 

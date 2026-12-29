@@ -27,7 +27,15 @@
 # An owner is its PID with its start time and the boot, so neither a reused PID
 # nor a restart of the host blocks a Project. Its age is never looked at. When the
 # owner led its process group, a rest of the group still counts as the owner: a
-# killed `boxa` can leave a Docker client that goes on.
+# killed `boxa` can leave a Docker client that goes on. A command that deletes
+# therefore takes the lock in a group of its own, see _boxa::run_guarded.
+#
+# Next to the entries is the link `generation`. Its text is never the same twice
+# and changes when a lock is taken and again before it is released. A person can
+# take long to confirm a deletion, and the lock is free meanwhile. So `boxa remove`
+# notes the texts before it shows a choice (boxa::project_lock_look) and deletes
+# only when they are still the same (boxa::project_lock_unchanged). Same names and
+# paths would not show that the data was deleted and made again.
 #
 # Not covered: Docker used without boxa, another account or home directory, and a
 # request that the engine goes on with after its client is gone.
@@ -37,7 +45,17 @@
 # old number must still find the newer ones.
 _BOXA_PROJECT_LOCK_KEEP=8
 
+# "<entry>\n<its text>" of every lock held, and the text of its `generation`
+# before this process took it, empty when there was none.
 _BOXA_PROJECT_LOCK_HELD=()
+_BOXA_PROJECT_LOCK_PREVIOUS=()
+
+# Texts of `generation` that boxa::project_lock_look found, one in a line.
+_BOXA_PROJECT_LOCK_SEEN=$'\n'
+_BOXA_PROJECT_LOCK_UNCHANGED=''
+_BOXA_PROJECT_LOCK_MARKS=0
+
+_BOXA_PROJECT_LOCK_ROOT="$HOME/.local/state/boxa/project-locks"
 
 # Why the last acquire failed: busy (the owner lives), rest (only its process
 # group does) or unsafe.
@@ -197,7 +215,7 @@ _boxa::project_lock_delete() {
 
 # Usage: _boxa::project_lock_take <operation> <Project name>
 _boxa::project_lock_take() {
-    local operation="$1" name="$2" root="$HOME/.local/state/boxa/project-locks"
+    local operation="$1" name="$2" root="$_BOXA_PROJECT_LOCK_ROOT"
     local dir entry record owner group='' top number attempt
     _BOXA_PROJECT_LOCK_NAME="$name"
     # An empty name is a Project too: `boxa` starts one for a directory whose
@@ -254,11 +272,39 @@ _boxa::project_lock_take() {
                 [ "$number" -ge $((top + 1 - _BOXA_PROJECT_LOCK_KEEP)) ] \
                     || rm -f -- "$dir/$number" 2>/dev/null || true
             done
+            # Of a command that ended while it changed the mark.
+            rm -f -- "$dir"/generation.* 2>/dev/null || true
             return 0
         fi
         _boxa::project_lock_delete "$entry" "$record"
     done
     _boxa::project_lock_unsafe "other boxa commands took it again and again"
+}
+
+# Set _BOXA_PROJECT_LOCK_MARK to the text of the mark, empty when there is none
+# yet. Returns 1 when it cannot be read.
+_boxa::project_lock_read_mark() {
+    local file="$1/generation"
+    _BOXA_PROJECT_LOCK_MARK=''
+    if [ ! -L "$file" ] && [ ! -e "$file" ]; then return 0; fi
+    _BOXA_PROJECT_LOCK_MARK="$(readlink -- "$file" 2>/dev/null)" \
+        && [[ "$_BOXA_PROJECT_LOCK_MARK" =~ ^m1\|(open|done)\|[^$'\n']+$ ]]
+}
+
+# Give a held lock a new mark, in one step. `open` says that its owner has not
+# finished its changes. Usage: _boxa::project_lock_new_mark <held> <open|done>
+_boxa::project_lock_new_mark() {
+    local dir="${1%%$'\n'*}" new
+    dir="${dir%/*}"
+    new="$dir/generation.$BASHPID"
+    # The text of the entry has the process, its start and the boot.
+    _BOXA_PROJECT_LOCK_MARKS=$((_BOXA_PROJECT_LOCK_MARKS + 1))
+    _BOXA_PROJECT_LOCK_MARK="m1|$2|$_BOXA_PROJECT_LOCK_MARKS|$RANDOM$RANDOM|${1#*$'\n'}"
+    rm -f -- "$new" 2>/dev/null
+    ln -s -- "$_BOXA_PROJECT_LOCK_MARK" "$new" 2>/dev/null \
+        && mv -f -- "$new" "$dir/generation" 2>/dev/null && return 0
+    rm -f -- "$new" 2>/dev/null
+    return 1
 }
 
 # --- Public ------------------------------------------------------------------
@@ -267,10 +313,11 @@ _boxa::project_lock_take() {
 # commands with the same names take them in the same order.
 # Usage: boxa::project_lock_acquire <start|clean|remove|mcp> <Project name>...
 boxa::project_lock_acquire() {
-    local operation="$1" name sorted
+    local operation="$1" name sorted held
     shift
     _BOXA_PROJECT_LOCK_REASON='' _BOXA_PROJECT_LOCK_HOLDER=''
     _BOXA_PROJECT_LOCK_PROCESS='' _BOXA_PROJECT_LOCK_DETAIL=''
+    _BOXA_PROJECT_LOCK_PREVIOUS=() _BOXA_PROJECT_LOCK_UNCHANGED=''
     # A name with a line break would come back as two.
     for name in "$@"; do
         [[ "$name" != *$'\n'* ]] || {
@@ -289,15 +336,73 @@ boxa::project_lock_acquire() {
             return 1
         }
     done <<< "$sorted"
+    # All locks first, then the marks, so that a refusal changes none.
+    for held in "${_BOXA_PROJECT_LOCK_HELD[@]}"; do
+        name="${held%%$'\n'*}"
+        name="${name%/*}/generation"
+        if ! _boxa::project_lock_read_mark "${name%/*}"; then
+            _boxa::project_lock_unsafe "$name cannot be read"
+        else
+            _BOXA_PROJECT_LOCK_PREVIOUS+=("$_BOXA_PROJECT_LOCK_MARK")
+            _boxa::project_lock_new_mark "$held" open && continue
+            _boxa::project_lock_unsafe "$name cannot be changed"
+        fi || {
+            boxa::project_lock_release
+            return 1
+        }
+    done
 }
 
 # Release every lock this process holds. Fine to call without one.
 boxa::project_lock_release() {
     local held
     for held in ${_BOXA_PROJECT_LOCK_HELD[@]+"${_BOXA_PROJECT_LOCK_HELD[@]}"}; do
+        # Nothing was changed when not all locks were taken. When this mark cannot
+        # be written the `open` one stays, which no look before has seen either.
+        if [ "${#_BOXA_PROJECT_LOCK_PREVIOUS[@]}" -gt 0 ] \
+                && _boxa::project_lock_new_mark "$held" "done" \
+                && [ -n "$_BOXA_PROJECT_LOCK_UNCHANGED" ]; then
+            _BOXA_PROJECT_LOCK_SEEN+="$_BOXA_PROJECT_LOCK_MARK"$'\n'
+        fi
         _boxa::project_lock_delete "${held%%$'\n'*}" "${held#*$'\n'}"
     done
     _BOXA_PROJECT_LOCK_HELD=()
+}
+
+# Note the marks of all Projects. Call it before anything is looked up that a
+# person or the command decides by. The mark of a Project that somebody changes
+# right now is left out, so the decision will not count for it.
+boxa::project_lock_look() {
+    local marks mark dir owner
+    _BOXA_PROJECT_LOCK_SEEN=$'\n'
+    # One call for all, most have finished.
+    marks="$(readlink -- "$_BOXA_PROJECT_LOCK_ROOT"/p-*/generation 2>/dev/null)" || true
+    while IFS= read -r mark; do
+        [[ "$mark" != 'm1|done|'* ]] || _BOXA_PROJECT_LOCK_SEEN+="$mark"$'\n'
+    done <<< "$marks"
+    if [[ "$marks" != *'m1|open|'* ]] || ! _boxa::read_boot; then return 0; fi
+    for dir in "$_BOXA_PROJECT_LOCK_ROOT"/p-*; do
+        _boxa::project_lock_read_mark "$dir" || continue
+        [[ "$_BOXA_PROJECT_LOCK_MARK" == 'm1|open|'* ]] || continue
+        # The owner was killed, or it works.
+        _boxa::project_lock_top "$dir"
+        if [ "$_BOXA_PROJECT_LOCK_TOP" -gt 0 ]; then
+            owner="$(readlink -- "$dir/$_BOXA_PROJECT_LOCK_TOP" 2>/dev/null)" || continue
+            ! _boxa::project_lock_owner_holds "$owner" || continue
+        fi
+        _BOXA_PROJECT_LOCK_SEEN+="$_BOXA_PROJECT_LOCK_MARK"$'\n'
+    done
+}
+
+# With the locks held: has nobody else had them since boxa::project_lock_look? The
+# own work since then does not count, so one command can go on with a next name.
+boxa::project_lock_unchanged() {
+    local mark
+    for mark in "${_BOXA_PROJECT_LOCK_PREVIOUS[@]}"; do
+        # A mark is never deleted, so without one there was none before either.
+        [ -z "$mark" ] || [[ "$_BOXA_PROJECT_LOCK_SEEN" == *$'\n'"$mark"$'\n'* ]] || return 1
+    done
+    _BOXA_PROJECT_LOCK_UNCHANGED=1
 }
 
 # For an EXIT trap: release, but not while a child still works. Its entry then

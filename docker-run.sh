@@ -1430,6 +1430,7 @@ YAML
 _boxa::remove_project_https_artifacts() {
     local project="$1"
     [ -n "$project" ] || return 0
+    _boxa::main_runs || return 1
     rm -f \
         "$BOXA_CERTS_DIR/${project}.pem" \
         "$BOXA_CERTS_DIR/${project}.key" \
@@ -1512,6 +1513,7 @@ _boxa::remove_project_agent_browser_archives() {
     done <<< "$listing"
 
     [ "${#victims[@]}" -gt 0 ] || return 0
+    _boxa::main_runs || return 1
 
     if "${agent_run[@]}" rm -f -- "${victims[@]}" 2>/dev/null; then
         echo "  Removed ${#victims[@]} agent-browser archive file(s)"
@@ -1561,6 +1563,7 @@ _boxa::remove_project_route_yamls() {
         esac
         prefix="${base%-*}"
         [ "$prefix" = "boxa-${project}" ] || continue
+        _boxa::main_runs || return 1
         rm -f "$f" 2>/dev/null || true
     done
 }
@@ -4071,7 +4074,7 @@ attach_to_container() {
             ws="/workspace"
         fi
     fi
-    exec docker exec -it -u node -w "$ws" "$name" zsh
+    exec docker exec -it -u node -w "$ws" "${_BOXA_ATTACH_ID:-$name}" zsh
 }
 
 # --- Docker DNS upstream detection (ADR 0015) -------------------------------
@@ -4260,6 +4263,7 @@ _boxa::remove_container_after_oom_sweep() {
     if [ -x "$BOXA_DIR/scripts/sweep-oom-events.sh" ]; then
         "$BOXA_DIR/scripts/sweep-oom-events.sh" || true
     fi
+    [ -z "${_BOXA_BOUNDED_MAIN_PID:-}" ] || _boxa::main_runs || return 1
     docker rm "$name" > /dev/null
 }
 
@@ -8586,6 +8590,17 @@ fi
 # --- boxa remove [nazev] ----------------------------------------------------
 
 if [ "$MODE" = "remove" ]; then
+    # The work that deletes runs in a process group of its own, see
+    # remove_guarded. It starts no step when this process is gone.
+    _BOXA_BOUNDED_MAIN_PID="$$"
+
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
+    removal_goes_on() {
+        _boxa::main_runs && return 0
+        echo "  ERROR: the boxa process was ended meanwhile. The rest was not deleted, run the removal again." >&2
+        return 1
+    }
+
     # Print `running` or `stopped` for the Container of a name, nothing when
     # there is none. A paused or restarting Container counts as running: Docker
     # lists it without `-a`. Fails when Docker does not answer.
@@ -8643,12 +8658,15 @@ if [ "$MODE" = "remove" ]; then
 
     # Remove a Container that was stopped when it was checked. Never by force:
     # Docker refuses one that has started since.
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_stopped_container() {
         local container="$1" reason state
+        removal_goes_on || return 1
         if reason="$(_boxa::remove_container_after_oom_sweep "$container" 2>&1)"; then
             echo "  Removed Container: $container"
             return 0
         fi
+        removal_goes_on || return 1
         state="$(project_container_state "${container#boxa-}" 2>/dev/null)" \
             || state=unknown
         case "$state" in
@@ -8669,6 +8687,7 @@ if [ "$MODE" = "remove" ]; then
 
     # Fails when a volume could not be deleted, and then leaves the rest of the
     # Project as it is, so that the removal can be run again.
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_project_artifacts() {
         local proj="$1" suffix vol volumes reason volume_count=0 archive_output
         local volume_failed=false
@@ -8680,6 +8699,7 @@ if [ "$MODE" = "remove" ]; then
         for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
             vol="$(boxa::volume_name "$proj" "$suffix")"
             grep -qxF -- "$vol" <<< "$volumes" || continue
+            removal_goes_on || return 1
             if reason="$(docker volume rm "$vol" 2>&1)"; then
                 echo "  Removed volume: $vol"
                 volume_count=$((volume_count + 1))
@@ -8695,21 +8715,24 @@ if [ "$MODE" = "remove" ]; then
         fi
         [ "$volume_count" -gt 0 ] \
             || echo "  Note: no volumes for project $proj."
+        removal_goes_on || return 1
         if project_has_route_yamls "$proj"; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             echo "  Removed Traefik route files"
         else
             echo "  Note: no Traefik route files."
         fi
-        _boxa::remove_project_route_yamls "$proj"
+        _boxa::remove_project_route_yamls "$proj" || true
+        removal_goes_on || return 1
         if project_has_https_artifacts "$proj"; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             echo "  Removed HTTPS artifacts"
         else
             echo "  Note: no HTTPS artifacts."
         fi
-        _boxa::remove_project_https_artifacts "$proj"
-        archive_output="$(_boxa::remove_project_agent_browser_archives "$proj")"
+        _boxa::remove_project_https_artifacts "$proj" || true
+        removal_goes_on || return 1
+        archive_output="$(_boxa::remove_project_agent_browser_archives "$proj")" || true
         if [ -n "$archive_output" ]; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             printf '%s\n' "$archive_output"
@@ -8778,6 +8801,7 @@ if [ "$MODE" = "remove" ]; then
         return 1
     }
 
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
     purge_project_path_config() {
         local project_path="$1" status purge_result forge_status
         local ssh_status registry_status project_status row
@@ -8940,6 +8964,7 @@ if [ "$MODE" = "remove" ]; then
     # Is everything the name stands for now also in the earlier snapshot? Less is
     # fine, another command may have deleted it.
     # Usage: removal_confirmed <earlier snapshot>
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
     removal_confirmed() {
         local item
         while IFS= read -r item; do
@@ -8987,22 +9012,18 @@ if [ "$MODE" = "remove" ]; then
         return 1
     }
 
-    # Choose the paths and take the lock of the Project, so that no start and no
-    # `boxa stop --clean` of it runs meanwhile. The lock covers every name whose
-    # data or settings are deleted.
-    #
-    # Returns 2 when there is nothing to remove, 1 for every other failure.
-    # `set -e` is off in here, because the callers look at the result: every
-    # step that can fail is checked.
-    # Usage: remove_target <name or path> [all paths: true] [confirmed snapshot]
-    remove_target() {
-        local requested="$1" purge_all_mappings="${2:-false}" confirmed="${3:-}"
-        local path selected index status=0
-        local -a paths=() path_choices=() lock_names=()
+    # Choose what is deleted for a name or a path. Sets _BOXA_REMOVE_CONFIRMED to
+    # the snapshot it holds for, _BOXA_REMOVE_CHOSEN to the paths, and leaves
+    # _BOXA_REMOVE_NAMES for remove_chosen. Asks when there are more paths.
+    # Usage: choose_removal <name or path> [all paths: true] [confirmed snapshot]
+    choose_removal() {
+        local requested="$1" purge_all_mappings="${2:-false}"
+        local path selected index
+        local -a paths=() path_choices=()
 
         check_project_registry || return 1
         read_removal "$requested" || return 1
-        [ -n "$confirmed" ] || confirmed="$_BOXA_REMOVE_SNAPSHOT"
+        _BOXA_REMOVE_CONFIRMED="${3:-$_BOXA_REMOVE_SNAPSHOT}"
         paths=("${_BOXA_REMOVE_PATHS[@]}")
         if [ "${#paths[@]}" -gt 1 ] && [ "$purge_all_mappings" != true ]; then
             for path in "${paths[@]}"; do
@@ -9020,23 +9041,90 @@ if [ "$MODE" = "remove" ]; then
                 done
             fi
         fi
+        _BOXA_REMOVE_CHOSEN=("${paths[@]}")
+    }
 
-        lock_names=("${_BOXA_REMOVE_NAMES[@]}")
-        for path in "${paths[@]}"; do
+    # Take the lock of the Project, so that no start and no `boxa stop --clean` of
+    # it runs meanwhile, and delete what choose_removal chose. The lock covers
+    # every name whose data or settings are deleted.
+    #
+    # Returns 2 when there is nothing to remove, 1 for every other failure.
+    # `set -e` is off in here, because the callers look at the result: every
+    # step that can fail is checked.
+    # Usage: remove_chosen <name or path>
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
+    remove_chosen() {
+        local requested="$1" path status=0
+        local -a lock_names=("${_BOXA_REMOVE_NAMES[@]}")
+
+        for path in "${_BOXA_REMOVE_CHOSEN[@]}"; do
             lock_names+=("$(boxa::sanitize "$(basename -- "$path")")")
         done
+        removal_goes_on || return 1
         if ! boxa::project_lock_acquire remove "${lock_names[@]}"; then
             boxa::project_lock_explain "Nothing was deleted." boxa remove "$requested"
             return 1
         fi
-        remove_locked_target "$requested" "$confirmed" "${paths[@]}" || status=$?
+        remove_locked_target "$requested" "$_BOXA_REMOVE_CONFIRMED" "${_BOXA_REMOVE_CHOSEN[@]}" \
+            || status=$?
         boxa::project_lock_release
         return "$status"
+    }
+
+    # Every target of the picker, without more questions.
+    # Usage: remove_all_targets <name or path>...
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
+    remove_all_targets() {
+        local proj status
+        local -a failed_targets=()
+        for proj in "$@"; do
+            status=0
+            choose_removal "$proj" true "${removal_snapshots[$proj]}" \
+                && remove_chosen "$proj" || status=$?
+            # 2: an entry before it had the same data, and nothing is left.
+            case "$status" in
+                0|2) ;;
+                *) failed_targets+=("$proj") ;;
+            esac
+            removal_goes_on || return 1
+        done
+        if [ "${#failed_targets[@]}" -gt 0 ]; then
+            echo "ERROR: these Projects were not removed, or only in part:" >&2
+            printf '  %s\n' "${failed_targets[@]}" >&2
+            return 1
+        fi
+    }
+
+    # Run the work that takes the lock and deletes. It leads a process group of
+    # its own, so the lock knows it, and holds as long as any part of it works,
+    # also when this process was killed alone. Does not return.
+    # Usage: remove_guarded <function> [args...]
+    remove_guarded() {
+        # shellcheck disable=SC2317 # Called through _boxa::run_guarded.
+        removal_work() { "$@" || return; }
+        prime_archive_sudo
+        _boxa::run_guarded removal_work "$@"
+        [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
+        exit 0
+    }
+
+    # sudo cannot ask for its password in the guarded work, so ask before it when
+    # the agent-browser logs will need one. A refusal leaves only the logs there.
+    prime_archive_sudo() {
+        [ -d /var/log/boxa/agent-browser ] || return 0
+        # On macOS the logs belong to the user.
+        [ "$(uname -s 2>/dev/null || echo Unknown)" != Darwin ] || return 0
+        command -v sudo >/dev/null 2>&1 || return 0
+        { : </dev/tty >/dev/tty; } 2>/dev/null || return 0
+        ! sudo -n -u boxa-agent true 2>/dev/null || return 0
+        echo "Deleting the agent-browser logs needs sudo, you may be asked for your password." >&2
+        sudo -v || true
     }
 
     # The removal under the lock. What was found or confirmed before it can have
     # changed until the lock was taken, so it is looked up again.
     # Usage: remove_locked_target <name or path> <confirmed snapshot> [path]...
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_locked_target() {
         local requested="$1" confirmed="$2"
         local target path found=false container
@@ -9058,6 +9146,12 @@ if [ "$MODE" = "remove" ]; then
             echo "  Look at it and run again: boxa remove$(printf ' %q' "$requested")" >&2
             return 1
         fi
+        # The same names and paths can have new data by now.
+        if ! boxa::project_lock_unchanged; then
+            echo "ERROR: another boxa command worked with $(printable_path "$requested") after you chose it, so its data can be new. Nothing was deleted." >&2
+            echo "  Look at it and choose again: boxa remove$(printf ' %q' "$requested")" >&2
+            return 1
+        fi
         for path in "${paths[@]}"; do
             if ! _boxa::forge_validate_project_purge_state "$path"; then
                 echo "  ERROR: invalid path-keyed state prevents removal of $path." >&2
@@ -9076,8 +9170,10 @@ if [ "$MODE" = "remove" ]; then
             echo "  Note: no projects.json path mapping for $target; config purge skipped."
         else
             for path in "${paths[@]}"; do
+                removal_goes_on || return 1
                 purge_project_path_config "$path" || return 1
                 [ "$_BOXA_REMOVE_CONFIG_FOUND" = false ] || found=true
+                removal_goes_on || return 1
                 agent_status=0
                 _boxa::ssh_remove_project_agent "$path" || agent_status=$?
                 case "$agent_status" in
@@ -9094,9 +9190,12 @@ if [ "$MODE" = "remove" ]; then
         [ "$agent_failed" = false ]
     }
 
+    # Before anything is looked up: see remove_locked_target.
+    boxa::project_lock_look
+
     if [ -n "$PROJECT_FILTER" ]; then
-        remove_target "$PROJECT_FILTER" || exit 1
-        exit 0
+        choose_removal "$PROJECT_FILTER" || exit 1
+        remove_guarded remove_chosen "$PROJECT_FILTER"
     fi
 
     # Interactive: union volume-backed Projects with every path-keyed store.
@@ -9151,25 +9250,10 @@ if [ "$MODE" = "remove" ]; then
     trap - INT
 
     if [ "$selected" = "* Remove all" ]; then
-        failed_targets=()
-        for proj in "${removal_target_list[@]}"; do
-            removal_status=0
-            remove_target "$proj" true "${removal_snapshots[$proj]}" || removal_status=$?
-            # 2: an entry before it had the same data, and nothing is left.
-            case "$removal_status" in
-                0|2) ;;
-                *) failed_targets+=("$proj") ;;
-            esac
-        done
-        if [ "${#failed_targets[@]}" -gt 0 ]; then
-            echo "ERROR: these Projects were not removed, or only in part:" >&2
-            printf '  %s\n' "${failed_targets[@]}" >&2
-            exit 1
-        fi
-    else
-        remove_target "$selected" false "$removal_snapshot" || exit 1
+        remove_guarded remove_all_targets "${removal_target_list[@]}"
     fi
-    exit 0
+    choose_removal "$selected" false "$removal_snapshot" || exit 1
+    remove_guarded remove_chosen "$selected"
 fi
 
 # --- boxa blocked -----------------------------------------------------------
@@ -10022,6 +10106,37 @@ ask_hook_source() {
 # and the registry. It does not hold it while it waits for an answer, nor in the
 # shell of the Project. An attach to a running Container takes no lock.
 
+# Is the running Container the one of this path? The name alone does not say, two
+# checkouts can have the same last part of their path. Refuses, before anything is
+# changed or connected, another path and one that cannot be read. Sets
+# _BOXA_ATTACH_ID, so that the shell opens in this Container and in no later one.
+# Usage: check_running_path <project path>
+check_running_path() {
+    local found id='' env='' line path=''
+    if found="$(docker inspect -f '{{.Id}}{{range .Config.Env}}{{println}}{{.}}{{end}}' \
+            "$CONTAINER_NAME" 2>/dev/null)"; then
+        id="${found%%$'\n'*}"
+        env="${found#*$'\n'}"
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            BOXA_PROJECT_HOST_PATH=*) path="${line#*=}"; break ;;
+        esac
+    done <<< "$env"
+    if [ -n "$id" ] && [ "$path" = "$1" ]; then
+        _BOXA_ATTACH_ID="$id"
+        return 0
+    fi
+    if [ -n "$path" ]; then
+        echo "ERROR: Container $CONTAINER_NAME runs for another path now: $path. Nothing was started." >&2
+        echo "  Both have the name $BOXA_PROJECT_NAME, so only one of them can run. Stop it first: boxa stop $BOXA_PROJECT_NAME" >&2
+    else
+        echo "ERROR: Docker did not say which path the running Container $CONTAINER_NAME is for. Nothing was started." >&2
+        echo "  Look at it: boxa ls" >&2
+    fi
+    exit 1
+}
+
 start_container_runs() {
     docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .
 }
@@ -10055,10 +10170,12 @@ take_start_lock() {
     if boxa::project_lock_acquire start "$BOXA_PROJECT_NAME"; then
         trap boxa::project_lock_release_at_exit EXIT
         start_container_runs || return 0
+        [ "$#" -eq 0 ] || check_running_path "$1"
         release_start_lock
         attach_running_start "$@"
     elif [ "$_BOXA_PROJECT_LOCK_REASON" = busy ] \
             && [ "$_BOXA_PROJECT_LOCK_HOLDER" = start ] && start_container_runs; then
+        [ "$#" -eq 0 ] || check_running_path "$1"
         attach_running_start "$@"
     fi
     boxa::project_lock_explain "Nothing was started." "${START_COMMAND[@]}"

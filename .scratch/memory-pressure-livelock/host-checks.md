@@ -124,7 +124,8 @@ force on a live Project, and no `remove` from the list, because the list has the
 real ones.
 
 - Read only: `~/.local/state/boxa/project-locks` is private, no Container mounts it,
-  and it is empty or has only entries of ended commands after ordinary work.
+  and after ordinary work it has only the link `generation` for each name (`m1|done|…`)
+  and entries of ended commands.
 - An ordinary start, a second `boxa` in another terminal while the first is still in
   its setup, and one after it. One Container, the same output as before, no entry
   left when the shell is open. Compare the time of a start with the version before.
@@ -136,6 +137,12 @@ real ones.
 - The same with a start from T3 Lab: the Czech message, and the T3 history volume with
   its label after the repeat.
 - SIGKILL of the start of the test Project, then a start and a stop: no block.
+- `boxa remove <test project>` by name, stopped before: the same output as before. With
+  agent-browser logs on the host the `sudo` password is asked for once, before the first
+  deletion, and the logs of the test Project are gone.
+- Only with fakes, not on the host: an old choice in the list of `remove`, SIGKILL of the
+  main process during a deletion, two checkouts with the same last name, and a Container
+  that is replaced while `boxa mcp install` ends.
 - Deferred by name: macOS (`ps`, `kern.bootsessionuuid`, a file system that ignores
   case) and native Linux / Omarchy, the same steps there.
 

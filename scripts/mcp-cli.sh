@@ -1615,6 +1615,30 @@ _container_start_id() {
     docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$1" 2>/dev/null || true
 }
 
+# Stop the Container that was started for an install, and Traefik and DNS when
+# nothing needs them any more, as an ordinary `boxa stop` does. The name alone is
+# never enough: the Container can have ended meanwhile, and another one, or
+# another start of it, is not ours. `boxa stop` compares both itself, at the stop.
+# Usage: _stop_install_container <container> <answer of _container_start_id>
+_stop_install_container() {
+    local container="$1" id="${2%% *}" started="${2#* }" report rc=0
+    if [[ ! "$id" =~ ^[0-9a-f]{64}$ ]] || [ "$started" = "$2" ] || [ -z "$started" ]; then
+        echo "Note: '$container' is not verified as the one started for the install, so it was not stopped." >&2
+        return 0
+    fi
+    echo "Stopping container '$container' (started only for the install)..." >&2
+    report="$("$_BOXA_ENTRYPOINT" stop "${container#boxa-}" \
+        --expect-id "$id" --expect-started "$started" 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        "$_BOXA_ENTRYPOINT" stop --shared-if-idle >/dev/null 2>&1 \
+            || echo "Note: could not check whether Traefik and DNS are still needed; they may still run." >&2
+    elif [[ $'\n'"$report"$'\n' == *$'\n'"boxa-stop 1 $id result changed"$'\n'* ]]; then
+        echo "Note: '$container' is not verified as the one started for the install, so it was not stopped." >&2
+    else
+        echo "Note: could not stop '$container'; stop it manually if needed." >&2
+    fi
+}
+
 # Resolve the target container for a GLOBAL install (ADR 0013 / plan decision
 # 15). A global server installs into shared runtime, but the install runs INSIDE
 # an existing boxa runtime — never by creating a new Project in an unintended
@@ -1866,7 +1890,7 @@ cmd_install() {
     #
     # The start holds the lock of the Project, the install itself does not: a
     # running Container keeps its volumes, and `boxa remove` refuses it.
-    local started_as="" running_as=""
+    local started_as=""
     if [ "$target_state" = "stopped" ]; then
         if ! boxa::project_lock_acquire mcp "${container#boxa-}"; then
             boxa::project_lock_explain "Nothing was started or installed." \
@@ -1934,16 +1958,8 @@ cmd_install() {
     fi
 
     # Stop a container we started for the install (global install into a stopped
-    # Project), leaving the user's environment as we found it. One that ended and
-    # was started again meanwhile is not ours any more.
-    [ "$started_here" = false ] || running_as="$(_container_start_id "$container")"
-    if [ "$started_here" = true ] && { [ -z "$started_as" ] || [ "$running_as" != "$started_as" ]; }; then
-        echo "Note: '$container' is not verified as the one started for the install, so it was not stopped." >&2
-    elif [ "$started_here" = true ]; then
-        echo "Stopping container '$container' (started only for the install)..." >&2
-        "$_BOXA_ENTRYPOINT" stop "${container#boxa-}" >/dev/null 2>&1 \
-            || echo "Note: could not stop '$container'; stop it manually if needed." >&2
-    fi
+    # Project), leaving the user's environment as we found it.
+    [ "$started_here" = false ] || _stop_install_container "$container" "$started_as"
 
     if [ "$rc" -eq 4 ]; then
         # Blocked-network exit from the Python core already printed the

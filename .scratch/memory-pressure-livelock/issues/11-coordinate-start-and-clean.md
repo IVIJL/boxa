@@ -79,8 +79,8 @@ These answer the three questions above and bind the implementation.
 - [x] A `boxa` process that was killed while it held the lock does not block the next start or stop.
 - [x] The ordinary start and the ordinary stop keep their output and exit status.
   The existing suites pass unchanged. A comparison of 30 scenarios against `ce03330` by the coding agent showed the same output, exit status and changing Docker calls. That comparison is not a test in the repo. One visible difference only when a question is shown: it comes before the "Memory limit" line.
-- [ ] `boxa remove` of a Project whose start has begun deletes nothing and exits non-zero, by name, by path and from the picker, with and without `--purge`. A start during `remove` is refused the same way.
-  Left open: proven by name and by path, and a start during `remove` is refused. A start that begins while the picker of `remove` waits is not a case, the picker leads to the same locked function. There is no `--purge` flag, the choice of all paths stands for it.
+- [x] `boxa remove` of a Project whose start has begun deletes nothing and exits non-zero, by name, by path and from the picker, with and without `--purge`. A start during `remove` is refused the same way.
+  Proven by name and by path, a start during `remove` is refused, and after the fixes of 2026-12-29 a choice in the picker that was made before or during another command is refused. There is no `--purge` flag, the choice of all paths stands for it.
 - [x] The refused operation has no side effect: no Docker call that changes anything, no file removed, no route or registry entry changed. The message names the Project, the reason and the manual retry.
 - [x] Two starts of one Project at the same time end with one Container.
 - [x] Two names or paths that map to the same data take the same lock, two Projects with different data do not. Proven with a same last name in two paths and with the alias of `resolve_removal_target`.
@@ -170,3 +170,59 @@ Limits that stay, all in `docs/docker-in-docker.md`:
   `host-checks.md` is planned and not run.
 
 The status stays `in-progress` until the independent check by Codex.
+
+2026-12-29 — Independent check of `9fcb4d1` by Codex, from `git archive`, four
+own reproductions on `ProjectLockTest` in one offline Inner, 5.84 s. They are
+not tests in the repo. All four showed unwanted behaviour, the handoff is
+`memory-p0-11-review`. The owner approved the fixes A to D. They were made after
+issue 10 was committed (`5c7feea`), by the same native Opus 5.6 at high effort.
+
+- A. An old choice of `remove` deleted new volumes. Name, path and owner were
+  equal again after a removal, a new start and a plain stop, and no Container
+  existed at either moment. Fix: a link `generation` in the directory of each
+  lock, with a text that never repeats. It changes after all locks are taken and
+  before the first change, and again before the release. `boxa remove` notes
+  the marks before it looks anything up and compares them under the lock. A
+  difference deletes nothing and asks for a new choice. A mark of a command
+  that still works is not noted, and one that cannot be read or written
+  refuses. Cases: the reproduction, "Remove all", a picker opened during a
+  start, a control run where only another Project changed.
+- B. A child of a killed holder deleted a new route. The command did not lead
+  its process group, so the lock was free while its `rm` was still pending.
+  Fix: the locked part of `remove` runs through `_boxa::run_guarded` in a group
+  that boxa creates, takes the lock in there, and checks before each deletion
+  step that the main process lives. `stop --clean` already led its group in
+  every call and got a case. The `sudo` password for the agent-browser logs is
+  asked before the deletion now, under the same condition as before. Cases: a
+  held `rm`, only the parent killed, PID unequal to PGID, for both commands.
+- C. After a question another checkout of the same name was opened. Fix: both
+  attach branches of `take_start_lock` read the ID and the Project path of the
+  running Container first. Another or an unknown path is refused with exit 1
+  and no shell, also for `--t3-start`, and the shell opens by ID. The ordinary
+  attach by name and the first check before the lock are unchanged.
+- D. The MCP cleanup stopped a replacement. Fix: it calls the verified stop of
+  issue 10 with the ID and the start time read after its `docker start`, then
+  `stop --shared-if-idle` once, and never a stop by name.
+
+Proof, fakes only, offline `golang:1.22` containers: 107 s by the coding agent
+and 70 s by the orchestrator, who ran `tests/project-lock.sh` and all 29 cases of
+`tests/test_project_lock.py` on the final tree, all passed. Also green once:
+`test_remove_pty.py` 20, `tests/remove.sh` 143, `tests/oom-sweep.sh` 75,
+`test_review_launch` 41. The first failures were in new test code. No expected
+result of an existing test changed, one barrier pattern of an MCP test was
+widened. Static checks are clean. The batch stands at 531 s of 720 s.
+
+Limits that stay:
+
+- A start or an MCP install that does not lead its process group leaves no lock
+  for its children after SIGKILL. By reading, they delete no volume, route or
+  HTTPS file. No case proves that.
+- Between the path check and the shell, limits and connections still go by
+  name. An attach by name and a start that finds the running Container at once
+  do not compare the path.
+- The `sudo` prompt before `remove` has no case.
+- A plain `boxa stop` takes no lock and changes no mark, so a choice of `remove`
+  stays valid across it, as before.
+- macOS and native Linux, a real engine, H4b.
+
+The status stays `in-progress` until the next independent check by Codex.

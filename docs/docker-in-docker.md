@@ -298,7 +298,10 @@ finished. Nothing waits, repeats itself or is deleted later.
 
 An attach to a running Container, `boxa stop` without `--clean` and other Projects
 are not affected. Two starts of one Project create one Container. The later one
-attaches when the Container already runs, or is refused.
+attaches when the Container already runs, or is refused. If a start finds only under
+the lock, for example after a question, that a Container of this name runs, it first
+checks its Project path. A Container of another directory with the same last name, or
+one whose path Docker does not say, is refused and no shell opens.
 
 The lock belongs to the name that the data has. Two directories with the same
 last name share their data, so they share the lock. `boxa remove` locks every name
@@ -310,12 +313,17 @@ lock:
 - `boxa remove` and `boxa stop --clean` look again after the answer. If the name
   stands for another Container, start, name or path than the one shown, nothing is
   deleted.
+- `boxa remove` also deletes nothing when another command had the lock of the Project
+  since the list was made, or still had it then. The name and the path can be the same
+  and the data new, for example after a removal and a new start. Choose again. Changes
+  of other Projects do not matter.
 - A start asks its questions (host files of hooks, the SSH keys of an old
   configuration) before it creates the Container. A deletion that is confirmed in
   that time wins. The start then checks everything again and creates the Container
   anew, with empty volumes.
-- A password for `sudo` or an SSH key is asked for while the lock is held. Other
-  operations on that Project are refused until then.
+- A start can ask for a password of `sudo` or of an SSH key while it holds the lock.
+  Other operations on that Project are refused until then. `boxa remove` and
+  `boxa stop --clean` ask for the `sudo` password before they take it.
 
 The locks are in `~/.local/state/boxa/project-locks`, in one directory for each
 name. No Container mounts it, unless you open your home directory as a Project. An
@@ -326,20 +334,32 @@ the lock holds until that ends, and the message has the number of the group. If 
 lock cannot be taken safely, the command is refused and names the directory. Never
 delete an entry of a running command.
 
+`boxa remove` and `boxa stop --clean` delete in a process group of their own, also
+when a script runs them. If only the main process is killed, the rest of the group
+ends the one step it is at, starts no other one, and holds the lock until then. Run
+the command again to delete what is left.
+
+The entry `generation` in each directory is not a lock. It changes with every
+operation and shows `boxa remove` that a choice is old. It stays when the Project is
+deleted. If it cannot be read or changed, the operation is refused.
+
 Limits:
 
 - Docker commands without `boxa`, an IDE that starts a Container, another account
   or home directory, and an older `boxa` do not know the lock.
 - The engine can finish a request after its client is gone. After `INCOMPLETE` or a
   killed command check `docker ps -a` and `docker volume ls` first.
-- A command that did not lead its own process group, for example one in a script,
-  leaves no lock for its children when it is killed with SIGKILL.
+- A start or a `boxa mcp install` that does not lead its own process group, for
+  example one in a script, leaves no lock for its children when it is killed with
+  SIGKILL. They delete no volume, route or HTTPS file.
+- An attach by name, and a start that finds the running Container at once, do not
+  compare the path.
 - `boxa port` and a switch of HTTPS take no lock. At the same time as a deletion
   they can leave a route or a certificate behind, but not delete one.
 - `boxa uninstall` and `scripts/migrate-from-devbox.sh` take no lock.
 - Someone who attaches to a Container that `boxa mcp install` started temporarily
-  loses it when the install ends. It is stopped only if it is still the same start
-  of the same Container.
+  loses it when the install ends. The stop compares the full ID and the start time
+  itself, so another Container, or another start of it, is left alone.
 - Proven with a stand-in for Docker on Linux. The checks on macOS, where `ps` and
   `sysctl` replace `/proc`, and on native Linux are deferred.
 
