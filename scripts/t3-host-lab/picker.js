@@ -147,6 +147,9 @@ function cleanupPanel(entry) {
 function showOperation(operation, cleanup = []) {
   const box = $("operation");
   operationId = operation?.id ?? null;
+  // Only a row that still waits has a clock and choices, whatever else the answer has.
+  if (operation) operation = {...operation, rows:operation.rows.map(row =>
+    operation.done || row.state !== "working" ? {...row, recovery:null} : row)};
   // The number alone is no reason to draw the buttons again.
   const still = operation && {...operation, rows:operation.rows.map(row => row.recovery ?
     {...row, seconds:null, recovery:{...row.recovery, left:row.recovery.left !== null}} : row)};

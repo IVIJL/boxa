@@ -38,8 +38,9 @@ async function test() {
   let preview = "mine";  // each one has its own ID
   let job = {}, fallback = {}, cleanup = [], quitCleanup = {};
   let dest, quitSuccess = false, closes = 0;
+  let clock = 0, tick;   // the time of the page and what it does every second
   const context = {
-    setTimeout, URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
+    setTimeout, URLSearchParams, performance:{now:()=>clock}, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
     localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     document:{getElementById:id=>elements.get(id),createElement,
       createElementNS:(_,tag)=>createElement(tag),querySelectorAll:()=>tabs},
@@ -70,7 +71,7 @@ async function test() {
         {environment:"env",thread:"thread",stopped:1}};
     }
   };
-  context.window = {};
+  context.window = {setInterval:(run,ms)=>{ if (ms === 1000) tick = run; }};
   context.window.parent = context.window;
   await vm.runInNewContext(read("picker.js"),{...context});
   assert.equal(dest,app+"/pair#token=sample");
@@ -225,6 +226,36 @@ async function test() {
   assert.equal(calls.slice(before).filter(c=>c.url==="/recovery").length,1,"a lost choice is not sent again");
   assert.match(elements.get("notice").textContent,/Volba možná platí/);
   lost.clear();
+  // The clock runs only for a row that still waits. An answer of an older server can
+  // have a window after the end, and also while another Project is still working.
+  const clocks = ()=>said().filter(x=>/ nouzově za /.test(x));
+  const cancelled = line({state:"cancelled",text:"Boxa běží dál.",recovery:{...waiting,left:118}});
+  const notice = [{name:"signage",id:"d".repeat(16),kinds:["firewall-rule"]}];
+  for (const over of [{...stuck(118),done:true,cancel:false,rows:[cancelled]},
+    {...stuck(118),cancel:false,rows:[cancelled,line({name:"other",sent:true})]},
+    {...stuck(118),done:true,cancel:false}]) {
+    operation = stuck(60);
+    await elements.get("reload").onclick();
+    clock += 3000;
+    tick();
+    assert.deepEqual(clocks(),["Bez tvé volby se Boxa zastaví nouzově za 57 s."]);
+    assert.ok(press("Znovu ověřit") && press("Zastavit nouzově teď"));
+    const old = tree(panel).find(x=>x.className==="countdown");
+    operation = over;
+    cleanup = notice;
+    for (let look = 0; look < 2; look++) {   // the second answer is the same one
+      await elements.get("reload").onclick();
+      const before = old.textContent;
+      clock += 3000;
+      tick();
+      assert.deepEqual(clocks(),[]);
+      assert.equal(old.textContent,before,"the old clock has stopped");
+      assert.ok(!press("Znovu ověřit") && !press("Zastavit nouzově teď") && press("Beru na vědomí"));
+      assert.equal(!!press("Skrýt"),over.done);
+      assert.ok(said().includes(over.rows[0].text));
+    }
+    cleanup = [];
+  }
   // Nothing safe can be done, so there is no countdown and no button for it.
   operation = {...stuck(null),id:"blocked"};
   operation.rows[0].recovery.risk = "";

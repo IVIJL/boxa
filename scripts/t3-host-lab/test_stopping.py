@@ -530,6 +530,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(len(self.engine.sent), 4)
         self.assertEqual((self.ended, self.operation()["ok"], self.shared.call_count), ([], False, 0))
         self.assertIn("Vypnutí je zrušené. Boxa běží dál.", self.operation()["rows"][0]["text"])
+        self.assertEqual([row["recovery"] for row in self.operation()["rows"]], [None]*6)
         for choice, view in (("cancel", None), ("now", views["a"]), ("check", views["a"])):
             with self.subTest(choice), self.assertRaisesRegex(ControlError, "skončila"):
                 self.choose(choice, view)
@@ -631,6 +632,142 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(self.rows()["a"], stopping.KEPT if sent else stopping.CANCELLED)
                 self.assertRegex(text, "Zastavené Boxy · a" if sent else "Nezastavené Boxy · a")
                 self.assertEqual(self.ended, [])
+
+    def test_a_worker_that_is_late_after_a_cancel_brings_no_window_back(self):
+        # It is held right before it opens its window, or right before it takes it away.
+        for moment, names in (("close", "a"), ("close", "ab"), ("open", "a"), ("open", "ab")):
+            with self.subTest(moment, names=names):
+                self.record = self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+                self.prepare(names)
+                held, release, through, sent, end = (threading.Event() for _ in range(5))
+                def row(name, real=self.record.row, **values):
+                    closing = values == {"window": None}
+                    if name == "boxa-a" and (closing if moment == "close" else values.get("window")):
+                        held.set()
+                        release.wait(5)
+                    real(name, **values)
+                    if closing:
+                        through.set()
+                def slow(project, say, _):
+                    say("step outer")
+                    sent.set()
+                    end.wait(5)
+                    return self.engine.resume(project, say)
+                def look():
+                    operation = self.operation()
+                    first, *others = operation["rows"]
+                    self.assertEqual((operation["done"], operation["ok"], operation["cancel"]), (names == "a", False, False))
+                    self.assertEqual((first["state"], first["sent"], first["recovery"]), (stopping.CANCELLED, False, None))
+                    self.assertIn("Příprava už ale začala", first["text"])
+                    self.assertEqual([(other["state"], other["sent"], other["recovery"]) for other in others],
+                                     [("working", True, None)] * (names == "ab"))
+                self.engine.script.update({("a", "report-stalls"): Engine.stalls(), ("b", "report-stalls"): slow})
+                self.enterContext(patch.object(self.record, "row", row))
+                self.start()
+                try:
+                    view = window() if moment == "close" else {"window": "0"*16}
+                    self.assertTrue(moment == "close" or held.wait(5))
+                    self.assertTrue(names == "a" or sent.wait(5))
+                    self.choose("cancel")
+                    self.assertTrue(held.wait(5))
+                    if names == "a":
+                        self.finish()
+                    else:
+                        wait_for(lambda: self.rows()["a"] == stopping.CANCELLED)
+                    look()
+                    release.set()
+                    self.assertTrue(through.wait(5))
+                    look()
+                    with self.assertRaisesRegex(ControlError, "skončila" if names == "a" else "neplatí"):
+                        self.choose("now", view)
+                finally:
+                    release.set()
+                    end.set()
+                    text = self.finish()
+                self.assertRegex(text, "Nezastavené Boxy · a")
+                self.assertEqual(self.rows(), {"a": stopping.CANCELLED} | ({"b": STOPPED} if names == "ab" else {}))
+                self.assertEqual(self.engine.sent, [("stop", "b")] * (names == "ab"))
+
+    def test_a_row_that_is_over_takes_nothing_but_a_warning(self):
+        def begin():
+            self.record.begin("stop", self.targets)
+            self.record.row("boxa-a", state="working", window=shown)
+            self.assertTrue(self.operation()["rows"][0]["recovery"])
+        shown = stopping.Window(stopping.Stall("job"), 120)
+        begin()
+        self.record.settle("boxa-a", stopping.CANCELLED, "x")
+        self.record.row("boxa-a", state="working", text="y", window=shown)
+        self.record.running("boxa-a", "y")
+        self.record.warn("boxa-a", ["files"])
+        row = self.operation()["rows"][0]
+        self.assertEqual((row["state"], row["text"], row["recovery"], row["warnings"]),
+                         (stopping.CANCELLED, "x", None, ["files"]))
+        begin()
+        self.record.finish(False)   # the action broke off while one still waited
+        self.assertIsNone(self.operation()["rows"][0]["recovery"])
+
+    def test_a_closed_gate_shows_no_window_before_the_row_is_over(self):
+        for how in ("cancel", "halt"):
+            with self.subTest(how):
+                self.record = self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+                self.prepare("a")
+                self.engine.script["a", "report-stalls"] = Engine.stalls()
+                release = threading.Event()
+                # Neither the main loop nor the worker gets on with the row.
+                def settle(*args, real=self.record.settle):
+                    release.wait(5)
+                    real(*args)
+                def row(name, real=self.record.row, **values):
+                    if values == {"window": None}:
+                        release.wait(5)
+                    real(name, **values)
+                self.enterContext(patch.object(self.record, "settle", settle))
+                self.enterContext(patch.object(self.record, "row", row))
+                self.start()
+                try:
+                    window()    # an open gate shows it
+                    if how == "cancel":
+                        answer = self.choose("cancel")
+                    else:
+                        self.record.gate.close()
+                        answer = self.record.view()
+                    operation = answer["operation"]
+                    self.assertEqual((operation["done"], operation["rows"][0]["state"], operation["rows"][0]["recovery"]),
+                                     (False, "working", None))
+                finally:
+                    release.set()
+                    self.finish()
+                self.assertEqual((self.rows()["a"], self.engine.sent), (stopping.CANCELLED, []))
+
+    def test_a_window_that_outlives_its_operation_sends_nothing(self):
+        self.prepare("ab")
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        workers, seen, real = [], [], threading.Thread.start
+        def begin(thread):
+            if thread.name == "stop":
+                if workers:
+                    seen.append((window(), self.record.gate, self.operation()["id"]))
+                    raise RuntimeError("can't start new thread")
+                workers.append(thread)
+            real(thread)
+        with patch.object(threading.Thread, "start", begin), self.assertRaisesRegex(RuntimeError, "new thread"):
+            stopping.stop_many("stop", self.targets, lambda _, expected, gate: stopping.stop(*expected, gate.start, turn=gate)[0],
+                               lambda *_: True, rescue=lambda *_: contextlib.nullcontext(), look=lambda *_: None)
+        (view, gate, ident), = seen
+        self.now += 120
+        workers[0].join(5)
+        self.assertFalse(workers[0].is_alive())
+        self.assertEqual((self.engine.sent, [run[:2] for run in self.engine.runs]),
+                         ([], [("a", "report-stalls"), ("a", "check")]))
+        operation = self.operation()
+        self.assertEqual((operation["done"], operation["ok"], [row["recovery"] for row in operation["rows"]]),
+                         (True, False, [None]*2))
+        self.assertIn("nečekaně", operation["note"])
+        self.assertEqual((gate.closed, gate.cancelled), (True, False))
+        with self.assertRaisesRegex(ControlError, "neplatí"):   # one that had come just before the end
+            gate.choose(view["window"], "now")
+        with self.assertRaisesRegex(ControlError, "skončila"):
+            self.record.choose({"choice": "now", "operation": ident, "window": view["window"]})
 
     def test_a_worker_that_hangs_before_the_cli_does_not_hold_up_a_cancel(self):
         hold = threading.Event()

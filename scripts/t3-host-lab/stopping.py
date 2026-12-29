@@ -49,6 +49,7 @@ KEPT, CANCELLED = "kept", "cancelled"   # ended but not removed; its stop did no
 STATES = (STOPPED, GONE, ERRORS, KEPT, RUNNING, CHANGED, UNVERIFIED)
 ENDED = (STOPPED, GONE, ERRORS, KEPT)
 SUCCESS = (STOPPED, GONE, KEPT)
+OPEN = {"queued", "working"}            # a row without a result yet
 STEPS = {"check": "Ověřuje se kontejner", "prepare": "Připravuje se zastavení",
          "inner": "Zastavují se vnitřní služby", "outer": "Zastavuje se Boxa",
          "remove": "Uklízí se zastavený kontejner"}
@@ -167,10 +168,11 @@ class Record:
 
     def row(self, name, **values):
         with self.changed:
-            # A worker that a cancel left behind can still be here after the end.
+            # A worker that a cancel left behind can still be here after the end of its row
+            # or of the action. It brings nothing back, only what a stop has left counts.
             row = self.data and self.data["done"] is None and self.data["rows"].get(name)
-        if row:
-            self._update(lambda: row.update(values))
+            if row and (row["state"] in OPEN or values.keys() == {"warnings"}):
+                self._update(lambda: row.update(values))
 
     def running(self, name, text):
         self.row(name, state="working", text=text)
@@ -245,7 +247,8 @@ class Record:
         with self.changed:
             row = self.data["rows"][name]
             start, cid = row["from"], row["container"]
-        self.row(name, state=state, text=text, seconds=start and round(time.monotonic() - start),
+        # With its window: the worker takes it away too, but maybe later.
+        self.row(name, state=state, text=text, seconds=start and round(time.monotonic() - start), window=None,
                  check=f"docker inspect -f '{{{{.State.Status}}}}' {cid}"
                  if state in (RUNNING, UNVERIFIED) else "")
 
@@ -255,8 +258,10 @@ class Record:
     def finish(self, ok):
         def change():
             open_rows = {row["state"] for row in self.data["rows"].values()}.difference(SUCCESS)
-            if not ok and not self.data["note"] and (not open_rows or open_rows & {"queued", "working"}):
+            if not ok and not self.data["note"] and (not open_rows or open_rows & OPEN):
                 self.data["note"] = "Akce se nečekaně přerušila. Ověř stav Box."
+            for row in self.data["rows"].values():
+                row["window"] = None
             self.data.update(ok=ok, done=time.monotonic())
             self.gate = None
         self._update(change)
@@ -270,11 +275,11 @@ class Record:
             if not data or (data["done"] is not None and now - data["done"] > KEEP
                             and all(FILES_ONLY.issuperset(row["warnings"]) for row in data["rows"].values())):
                 return {"version": self.version, "operation": None} | left
-            rows = []
+            rows, closed = [], self.gate and self.gate.closed    # it takes no choice then
             for row in data["rows"].values():
                 row = dict(row)
                 start, window = row.pop("from"), row.pop("window")
-                row["recovery"] = window.view() if window else None
+                row["recovery"] = window.view() if window and not closed else None
                 if row["state"] == "working" and start is not None:
                     row["seconds"] = round(now - start)
                 rows.append(row)
@@ -1043,4 +1048,8 @@ def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, f
         ok = True
         return result
     finally:
-        RECORD.finish(ok)
+        # Closed, not cancelled: a window that is still open sends nothing any more, and a run
+        # that has begun goes on. Under one lock, so no worker writes between the two.
+        with gate.cond:
+            gate.close()
+            RECORD.finish(ok)
