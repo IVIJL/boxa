@@ -5,6 +5,7 @@ import http.client
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -20,6 +21,7 @@ from stopping import (STOPPED, GONE, ERRORS, RUNNING, CHANGED, UNVERIFIED, SKIPP
 import t3
 import t3_web
 
+ROOT = Path(__file__).resolve().parents[2]
 ID = "a"*64
 START = "2026-12-29T08:00:00.123456789Z"
 
@@ -204,23 +206,29 @@ class Many(unittest.TestCase):
         self.shared.assert_called_once_with()
 
     def test_halt_closes_the_admission_and_lets_started_work_end(self):
-        failed, started = threading.Event(), threading.Barrier(3, timeout=5)
-        def stop(root, expected):
+        failed, started, busy = threading.Event(), threading.Barrier(3, timeout=5), []
+        def admit(*_):
+            if busy:
+                raise ControlError("T3 pracuje.")
+        def stop(root, expected, gate):
             started.wait()
             if root.name == "b":
-                failed.set()
-                raise Problem(RUNNING)
+                busy.append(1)
+                try:
+                    gate.check(root, expected)
+                finally:
+                    failed.set()
             self.assertTrue(failed.wait(5))
             time.sleep(.05)
             return self.stop(root, expected)
-        with self.assertRaisesRegex(ControlError, "nezdařil u b.*Nedotčené Boxy · d, e, f"):
-            self.run_all(stop, halt=True)
+        with self.assertRaisesRegex(ControlError, "nezdařil u b. T3 pracuje. Nedotčené Boxy · d, e, f"):
+            stopping.stop_many("quit", self.targets, stop, admit, halt=True)
         self.assertEqual((sorted(self.done), self.rows()),
-                         (["a", "c"], [STOPPED, RUNNING, STOPPED, UNTOUCHED, UNTOUCHED, UNTOUCHED]))
+                         (["a", "c"], [STOPPED, UNTOUCHED, STOPPED, UNTOUCHED, UNTOUCHED, UNTOUCHED]))
 
     def test_a_failure_during_a_slow_check_of_the_next_target(self):
         real, before = self.record.settle, []
-        def run(halt):
+        def run(halt, busy=False):
             self.done, failed, checking = [], threading.Event(), threading.Event()
             meet = threading.Barrier(3, timeout=5)
             def settle(name, *args):
@@ -232,33 +240,43 @@ class Many(unittest.TestCase):
                     checking.set()
                     self.assertTrue(failed.wait(5))
                     before.append(self.rows()[:2])
-            def stop(root, expected):
+                elif root.name == "a" and checking.is_set():
+                    raise ControlError("T3 pracuje.")
+            def stop(root, expected, gate):
                 if root.name == "a":
                     self.assertTrue(checking.wait(5))
+                    if busy:
+                        gate.check(root, expected)
                     raise Problem(UNVERIFIED)
                 if root.name in "bcd":
                     meet.wait()     # three still run together
                 return self.stop(root, expected)
             with patch.object(self.record, "settle", side_effect=settle), self.assertRaises(ControlError):
-                self.run_all(stop, admit, halt=halt)
-        run(halt=True)
-        self.assertEqual((self.done, self.rows()), ([], [UNVERIFIED] + [UNTOUCHED]*5))
-        run(halt=False)
-        self.assertEqual((sorted(self.done), self.rows()), (list("bcdef"), [UNVERIFIED] + [STOPPED]*5))
-        self.assertEqual(before, [[UNVERIFIED, "queued"]]*2)
+                stopping.stop_many("quit", self.targets, stop, admit, halt=halt)
+        run(halt=True, busy=True)
+        self.assertEqual((self.done, self.rows()), ([], [UNTOUCHED]*6))
+        # A fault of one Project is no reason to leave the others, also in a quit.
+        for halt in (True, False):
+            run(halt)
+            self.assertEqual((sorted(self.done), self.rows()), (list("bcdef"), [UNVERIFIED] + [STOPPED]*5))
+        self.assertEqual(before, [[UNTOUCHED, "queued"]] + [[UNVERIFIED, "queued"]]*2)
 
     def test_the_last_look_at_the_gate_is_right_before_the_process(self):
-        checked, failed, began = threading.Event(), threading.Event(), []
+        checked, failed, began, busy = threading.Event(), threading.Event(), [], []
         real = self.record.settle
         def settle(name, *args):
             real(name, *args)
             if name == "boxa-a":
                 failed.set()
+        def admit(*_):
+            if busy:
+                raise ControlError("T3 pracuje.")
         def stop(root, expected, gate):
             gate.check(root, expected)
             if root.name == "a":
                 self.assertTrue(checked.wait(5))
-                raise Problem(UNVERIFIED)
+                busy.append(1)
+                gate.check(root, expected)
             checked.set()       # every check of b has passed
             self.assertTrue(failed.wait(5))
             return stopping.stop(*expected, gate.start)
@@ -268,8 +286,8 @@ class Many(unittest.TestCase):
         with patch.object(self.record, "settle", side_effect=settle), \
                 patch.object(stopping.sp, "Popen", side_effect=popen), \
                 self.assertRaisesRegex(ControlError, "Nedotčené Boxy · b"):
-            stopping.stop_many("quit", self.targets[:2], stop, lambda *_: True, halt=True)
-        self.assertEqual((began, self.rows()), ([], [UNVERIFIED, UNTOUCHED]))
+            stopping.stop_many("quit", self.targets[:2], stop, admit, halt=True)
+        self.assertEqual((began, self.rows()), ([], [UNTOUCHED, UNTOUCHED]))
 
     def test_an_unexpected_end_closes_the_record_with_an_error(self):
         self.shared.side_effect = KeyboardInterrupt
@@ -305,7 +323,503 @@ class Many(unittest.TestCase):
         self.assertFalse(view["ok"])
 
 
+class Engine:
+    """The CLI and Docker without a process. A Boxa is in `boxes` with its state while it
+    exists. `script` replaces what one step of the CLI does for one Project."""
+
+    def __init__(self, targets):
+        self.ids = {name: cid for name, cid, _ in targets}
+        self.starts = {cid: started for _, cid, started in targets}
+        self.boxes = dict.fromkeys(self.ids, "running")
+        self.script, self.runs, self.sent, self.limits = {}, [], [], []
+
+    def run(self, args, line, limit, start=contextlib.nullcontext, abort=None):
+        project, cid, step = args[0], args[2], args[5].removeprefix("--").removeprefix("recovery-")
+        def say(*lines):
+            for text in lines:
+                line(f"boxa-stop 1 {cid} {text}")
+        with start():
+            self.runs.append((project, step, *args[6:]))
+        result = self.script.get((project, step), getattr(self, step.replace("-", "_")))(project, say, abort)
+        self.limits.append(limit() if callable(limit) else limit)
+        return result
+
+    def report_stalls(self, project, say, _=None):
+        say("step check", "step prepare")
+        return self.resume(project, say)
+
+    def resume(self, project, say, _=None):
+        say("step inner", "step outer")
+        self.sent.append(("stop", project))
+        del self.boxes["boxa-" + project]
+        say("step remove", "result stopped")
+        return 0
+
+    def check(self, project, say, _=None):
+        say("eligible direct")
+        return 0
+
+    def look(self, project, say, _=None):
+        say("recheck same")
+        return 0
+
+    def emergency(self, project, say, _=None):
+        self.sent.append(("force", project))
+        say("emergency sent")
+        self.boxes["boxa-" + project] = "exited"
+        say("emergency stopped")
+        return 0
+
+    @staticmethod
+    def stalls(reason="probe-silent", rest=0):
+        def run(project, say, _=None):
+            say("step check", "step prepare")
+            if reason.startswith("cleanup"):
+                say("step inner")
+            say(f"stalled {reason} 10 {rest} 123", "result unknown")
+            return 1
+        return run
+
+    @staticmethod
+    def says(code, *lines):
+        def run(project, say, _=None):
+            say(*lines)
+            return code
+        return run
+
+    def output(self, *args, **_):
+        if args[1] == "ps":
+            name = re.search("name=\\^/(.*)\\$", " ".join(args))[1]
+            return f"{self.ids[name]} {self.boxes[name]}" if name in self.boxes else ""
+        name = next(name for name, cid in self.ids.items() if cid == args[-1])
+        if name not in self.boxes:
+            raise OSError("no such object")
+        return f"{self.starts[args[-1]]} {self.boxes[name]}"
+
+    def patched(self, case):
+        """Install it, with a clock in `case.now` and short waits."""
+        case.now = 1000
+        for target, name, value in ((stopping, "_run", self.run), (stopping, "clock", lambda: case.now),
+                                    (stopping, "GAP", 1e9), (stopping, "TICK", .005), (stopping, "OBSERVE", 0),
+                                    (t3, "output", self.output)):
+            case.enterContext(patch.object(target, name, value))
+        return self
+
+
+def wait_for(check):
+    limit = time.monotonic() + 5
+    while not (value := check()):
+        if time.monotonic() > limit:
+            raise AssertionError("nothing happened: " + json.dumps(stopping.RECORD.view(), ensure_ascii=False))
+        time.sleep(.003)
+    return value
+
+
+def window(name="a", left=120):
+    """The window of a Project once it shows this time."""
+    def find():
+        operation = stopping.RECORD.view()["operation"]
+        for row in operation["rows"] if operation else ():
+            if row["name"] == name and row["recovery"] and row["recovery"]["left"] == left:
+                return row["recovery"]
+    return wait_for(find)
+
+
+class Recovery(unittest.TestCase):
+    """A stalled stop with a window. No process, no Docker and no real wait."""
+
+    def setUp(self):
+        self.record = self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+        self.shared = self.enterContext(patch.object(stopping, "shared", return_value=True))
+        self.prepare("a")
+
+    def prepare(self, names):
+        self.targets = [(Path("/p")/name, ("boxa-"+name, f"{number:x}"*64, START))
+                        for number, name in enumerate(names, 1)]
+        self.engine = Engine([entry for _, entry in self.targets]).patched(self)
+        self.ended, self.result, self.new_work = [], [], None
+        self.looks = lambda *_: None
+
+    def start(self, first=None):
+        """Run the operation in another thread, as a request does."""
+        @contextlib.contextmanager
+        def rescue(root, expected, gate):
+            if self.new_work:
+                raise self.new_work
+            yield
+        def stop(root, expected, gate):
+            if first and not self.engine.runs:
+                raise stopping.Stall(first)
+            return stopping.stop(*expected, gate.start, turn=gate)[0]
+        def run():
+            try:
+                self.result.append(stopping.stop_many("quit", self.targets, stop, lambda *_: True, halt=True,
+                                                      rescue=rescue, look=lambda *args: self.looks(*args),
+                                                      then=lambda states: self.ended.append("then") or states))
+            except ControlError as exc:
+                self.result.append(str(exc))
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        wait_for(self.operation)
+
+    def finish(self):
+        return wait_for(lambda: self.result)[0]
+
+    def operation(self):
+        return self.record.view()["operation"]
+
+    def rows(self):
+        return {row["name"]: row["state"] for row in self.operation()["rows"]}
+
+    def choose(self, choice, view=None, **other):
+        body = {"choice": choice, "operation": self.operation()["id"]}
+        if view:
+            body["window"] = view["window"]
+        return self.record.choose(body | other)
+
+    def test_the_numbers_are_those_of_the_cli(self):
+        text = (ROOT/"lib/deadline.sh").read_text()
+        for name, value in (("RECOVERY_MS", stopping.WINDOW), ("RECOVERY_RECHECK_MS", stopping.RECHECK),
+                            ("RECOVERY_GAP_MS", 5), ("CALLER_WAIT_MS", stopping.LIMIT)):
+            self.assertEqual(int(re.search(rf"^ *BOXA_STOP_{name}=(\d+)", text, re.M)[1]), value*1000)
+        total = int(re.search(r"^ *BOXA_STOP_FORCE_TOTAL_MS=(\d+)", text, re.M)[1])
+        self.assertLess(total + 20000, stopping.STEP_LIMIT*1000)
+
+    def test_the_end_of_the_countdown_sends_one_emergency_stop(self):
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        self.start()
+        view = window()
+        self.assertEqual((view["stage"], view["reason"], view["risk"]),
+                         ("Příprava zastavení", "Docker uvnitř Boxy neodpověděl včas.", stopping.RISK))
+        self.assertTrue(view["next"])
+        self.now += 119
+        window(left=1)
+        self.assertEqual(self.engine.sent, [])
+        self.now += 1
+        root = self.targets[0][0]
+        self.assertEqual(self.finish(), {root: stopping.KEPT})
+        self.assertEqual((self.engine.sent, self.ended), ([("force", "a")], ["then"]))
+        self.assertEqual(self.engine.runs[-1], ("a", "emergency", "direct"))
+        self.shared.assert_called_once_with()
+        operation = self.operation()
+        self.assertEqual((operation["ok"], operation["cancel"], operation["rows"][0]["text"]), (True, False, stopping.FORCED))
+
+    def test_three_that_wait_leave_place_for_three_healthy_ones(self):
+        self.prepare("abcdef")
+        for name in "abc":
+            self.engine.script[name, "report-stalls"] = Engine.stalls()
+        self.start()
+        views = {name: window(name) for name in "abc"}
+        wait_for(lambda: [self.rows()[name] for name in "def"] == [STOPPED]*3)
+        self.assertCountEqual(self.engine.sent, [("stop", name) for name in "def"])
+        self.assertTrue(self.operation()["cancel"])
+        # The same choice from two tabs, and one with the window of nobody.
+        for _ in range(2):
+            with contextlib.suppress(ControlError):
+                self.choose("now", views["b"])
+        with self.assertRaisesRegex(ControlError, "neplatí"):
+            self.choose("now", {"window": "0"*16})
+        wait_for(lambda: self.rows()["b"] == stopping.KEPT)
+        self.now += 60
+        window("a", 60)     # its own countdown went on
+        self.choose("cancel")
+        text = self.finish()
+        self.assertRegex(text, "zrušené.*Zastavené Boxy · b, d, e, f.*Nezastavené Boxy · a, c.*T3 Lab běží dál")
+        self.assertEqual(self.engine.sent.count(("force", "b")), 1)
+        self.assertEqual(len(self.engine.sent), 4)
+        self.assertEqual((self.ended, self.operation()["ok"], self.shared.call_count), ([], False, 0))
+        self.assertIn("Vypnutí je zrušené. Boxa běží dál.", self.operation()["rows"][0]["text"])
+        for choice, view in (("cancel", None), ("now", views["a"]), ("check", views["a"])):
+            with self.subTest(choice), self.assertRaisesRegex(ControlError, "skončila"):
+                self.choose(choice, view)
+
+    def test_an_old_choice_never_reaches_another_operation(self):
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        self.start()
+        old = {"choice": "now", "operation": self.operation()["id"], "window": window()["window"]}
+        self.choose("cancel")
+        self.finish()
+        self.result.clear()
+        self.start()
+        view = wait_for(lambda: self.operation()["id"] != old["operation"] and window())
+        for body in (old, old | {"operation": self.operation()["id"]}, {"choice": "cancel", "operation": old["operation"]}):
+            with self.assertRaises(ControlError):
+                self.record.choose(body)
+        self.assertEqual((self.engine.sent, window()["window"]), ([], view["window"]))
+        for bad in ({}, {"choice": "now"}, old | {"window": "../x"}, old | {"operation": 1}, old | {"container": ID},
+                    {"choice": ["now"]}, old | {"choice": "force"}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.record.choose(bad)
+        self.choose("cancel")
+        self.finish()
+
+    def test_a_late_end_of_the_cleanup_goes_on_without_force(self):
+        self.engine.script["a", "report-stalls"] = Engine.stalls("cleanup-lost", 300)
+        self.start()
+        view = window(left=420)     # the configured grace first
+        self.choose("check", view)
+        wait_for(lambda: window(left=420)["looks"] == 2)
+        self.assertEqual(self.engine.runs[-1], ("a", "look", "cleanup-lost", "123", "true"))
+        self.engine.script["a", "look"] = Engine.says(0, "recheck done-0")
+        self.now += 15
+        self.assertEqual(list(self.finish().values()), [STOPPED])
+        self.assertEqual(self.engine.runs[-2:], [("a", "look", "cleanup-lost", "123", "false"), ("a", "resume", "done-0")])
+        self.assertEqual(self.engine.sent, [("stop", "a")])
+
+    def test_what_is_left_of_a_countdown_is_not_given_again(self):
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        self.start()
+        window()
+        self.engine.script["a", "look"] = Engine.says(0, "recheck ready")
+        self.engine.script["a", "resume"] = Engine.stalls("helper-lost")
+        self.now += 50
+        wait_for(lambda: window(left=70)["reason"] == stopping.STALLS["helper-lost"][1])
+        self.engine.script.pop(("a", "look"))
+        self.now += 70
+        self.finish()
+        self.assertEqual(self.engine.sent, [("force", "a")])
+
+    def test_a_blocked_look_ends_neither_the_countdown_nor_a_cancel(self):
+        for choice in ("now", "cancel", "expiry"):
+            with self.subTest(choice):
+                self.prepare("a")
+                left_behind = threading.Event()
+                def hangs(project, say, abort):
+                    wait_for(abort)
+                    left_behind.set()
+                self.engine.script.update({("a", "report-stalls"): Engine.stalls(), ("a", "look"): hangs})
+                self.start()
+                self.choose("check", window())
+                view = wait_for(lambda: window()["looking"] and window())
+                if choice == "expiry":
+                    self.now += 120
+                else:
+                    self.choose(choice, view if choice == "now" else None)
+                self.finish()
+                self.assertTrue(left_behind.wait(5))
+                self.assertEqual(self.engine.sent, [] if choice == "cancel" else [("force", "a")])
+
+    def test_a_cancel_wins_until_the_stop_is_sent_and_then_only_watches(self):
+        for moment in ("prepare", "emergency", "sent"):
+            with self.subTest(moment):
+                self.prepare("a")
+                reached = threading.Event()
+                def late(project, say, abort):
+                    if moment == "sent":
+                        self.engine.sent.append(("force", project))
+                        say("emergency sent")
+                    elif moment == "prepare":
+                        say("step prepare")
+                    reached.set()
+                    wait_for(lambda: self.operation()["cancel"] is False)
+                    if abort():
+                        return None
+                    self.engine.boxes["boxa-a"] = "exited"
+                    say("emergency stopped")
+                    return 0
+                self.engine.script["a", "report-stalls"] = late if moment == "prepare" else Engine.stalls()
+                self.engine.script["a", "emergency"] = late
+                self.start()
+                if moment != "prepare":
+                    self.choose("now", window())
+                self.assertTrue(reached.wait(5))
+                self.choose("cancel")
+                text = self.finish()
+                sent = moment == "sent"
+                self.assertEqual(self.engine.sent, [("force", "a")] * sent)
+                self.assertEqual(self.rows()["a"], stopping.KEPT if sent else stopping.CANCELLED)
+                self.assertRegex(text, "Zastavené Boxy · a" if sent else "Nezastavené Boxy · a")
+                self.assertEqual(self.ended, [])
+
+    def test_a_worker_that_hangs_before_the_cli_does_not_hold_up_a_cancel(self):
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        def stop(root, expected, gate):
+            hold.wait(5)    # the lock of the Container, or Docker
+            return stopping.stop(*expected, gate.start, turn=gate)[0]
+        def cancel():
+            wait_for(lambda: self.operation() and self.operation()["cancel"])
+            self.choose("cancel")
+        other = threading.Thread(target=cancel)
+        other.start()
+        with self.assertRaisesRegex(ControlError, "Nezastavené Boxy · a"):
+            stopping.stop_many("stop", self.targets, stop, lambda *_: True, rescue=contextlib.nullcontext)
+        other.join()
+        hold.set()
+        time.sleep(.05)
+        self.assertEqual((self.engine.runs, self.rows()), ([], {"a": UNTOUCHED}))
+
+    def test_a_lost_answer_to_the_emergency_stop_is_never_sent_again(self):
+        for lines, code, after, state in (
+                (["emergency sent"], None, "running", UNVERIFIED), (["emergency sent"], None, "exited", stopping.KEPT),
+                (["emergency sent", "emergency pending"], 1, "running", UNVERIFIED),
+                (["emergency sent", "emergency refused"], 1, "running", RUNNING),
+                (["emergency sent", "hello"], 1, "running", UNVERIFIED), (["hello"], 1, "running", UNVERIFIED),
+                ([], 1, "running", UNVERIFIED), (["result changed"], 1, "running", CHANGED)):
+            with self.subTest(lines=lines, after=after):
+                self.prepare("a")
+                def answer(project, say, _):
+                    self.engine.boxes["boxa-a"] = after
+                    say(*lines)
+                    return code
+                self.engine.script.update({("a", "report-stalls"): Engine.stalls(), ("a", "emergency"): answer})
+                self.start()
+                self.choose("now", window())
+                self.finish()
+                self.assertEqual(self.rows()["a"], state)
+                self.assertEqual([run[1] for run in self.engine.runs].count("emergency"), 1)
+                self.assertEqual(self.ended, ["then"] * (state == stopping.KEPT))
+
+    def test_without_the_proof_from_outside_there_is_no_countdown(self):
+        for word in ("docker", "state", "owner"):
+            with self.subTest(word):
+                self.prepare("a")
+                self.engine.script.update({("a", "report-stalls"): Engine.stalls(),
+                                           ("a", "check"): Engine.says(1, "blocked " + word)})
+                self.start()
+                view = wait_for(lambda: window(left=None)["looks"] and window(left=None))
+                self.assertEqual((view["next"], view["risk"]), (stopping.BLOCKED[word], ""))
+                with self.assertRaisesRegex(ControlError, "bezpečně"):
+                    self.choose("now", view)
+                if word == "docker":    # it answers again: only now the 120 s begin
+                    self.engine.script.pop(("a", "check"))
+                    self.choose("check", view)
+                    window()
+                    self.now += 120
+                    self.finish()
+                    self.assertEqual(self.engine.sent, [("force", "a")])
+                else:
+                    self.now += 120
+                    self.assertIn("Nouzové zastavení se neposlalo.", self.finish())
+                    self.assertEqual((self.engine.sent, self.rows()["a"]), ([], UNVERIFIED))
+
+    def test_a_run_over_its_limit_gets_a_window_only_before_its_outer_stop(self):
+        self.engine.script["a", "report-stalls"] = Engine.says(None, "step prepare", "step inner", "long 757 500")
+        self.start()
+        self.assertEqual(window()["reason"], stopping.STALLS["run-silent"][1])
+        self.assertEqual(self.engine.limits[0], 757 + stopping.RESERVE)
+        self.choose("cancel")
+        self.finish()
+        for line in ("step outer", "hello"):
+            self.prepare("a")
+            self.engine.script["a", "report-stalls"] = Engine.says(None, "step inner", line)
+            self.start()
+            self.finish()
+            self.assertEqual((self.rows()["a"], len(self.engine.runs)), (UNVERIFIED, 1))
+
+    def test_a_stall_before_the_cli_goes_on_when_the_checks_pass(self):
+        self.looks = lambda *_: (_ for _ in ()).throw(stopping.Stall("job"))
+        self.start(first="job")
+        self.assertEqual(window()["stage"], "Ověření před zastavením")
+        self.now += 15
+        wait_for(lambda: window(left=105)["looks"] == 2)
+        self.looks = lambda *_: None
+        self.now += 15
+        self.finish()
+        self.assertEqual(self.engine.sent, [("stop", "a")])
+        self.assertEqual([run[1] for run in self.engine.runs], ["check", "report-stalls"])
+
+    def test_new_work_at_the_last_moment_prevents_the_emergency_stop(self):
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        self.start()
+        window()
+        self.new_work = Problem(SKIPPED)
+        self.now += 120
+        self.finish()
+        self.assertEqual((self.engine.sent, self.rows()["a"], self.ended), ([], SKIPPED, []))
+
+    def test_time_that_nobody_could_see_counts_only_a_little(self):
+        with patch.object(stopping, "GAP", 5):
+            view = stopping.Window(stopping.Stall("job"), 120)
+            view.place = "direct"
+            self.now += 3600
+            self.assertEqual(view.view()["left"], 115)
+            view.charge()
+            self.now -= 50      # back is no time at all
+            view.charge()
+            self.assertEqual(view.left, 115)
+
+    def test_an_open_access_stays_until_it_is_acknowledged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder)/"left.json"
+            self.record.load(file)
+            self.record.begin("stop", self.targets)
+            self.record.warn("boxa-a", ["files"])
+            self.assertNotIn("cleanup", self.record.view())
+            self.record.warn("boxa-a", ["files", "firewall-rule"])
+            self.record.finish(True)
+            self.record.begin("stop", [(Path("/p/b"), ("boxa-b", ID, START))])      # another stop
+            again = stopping.Record()                                               # and another start of the Lab
+            again.load(file)
+            entry = again.view()["cleanup"][0]
+            self.assertEqual((entry["name"], entry["kinds"]), ("a", ["files", "firewall-rule"]))
+            self.assertEqual(self.record.view()["cleanup"], [entry])
+            again.choose({"choice": "acknowledge", "cleanup": "0"*16})
+            self.assertEqual(len(again.cleanup()), 1)
+            self.assertNotIn("cleanup", again.choose({"choice": "acknowledge", "cleanup": entry["id"]}))
+            self.assertEqual(json.loads(file.read_text()), {})
+            file.write_text('{"/x": {"id": "1", "kinds": ["secret"]}, "b": 1}')
+            broken = stopping.Record()
+            broken.load(file)
+            self.assertEqual(broken.cleanup(), [])
+
+
 class Progress(unittest.TestCase):
+    def test_two_tabs_decide_once_while_the_action_has_its_lock(self):
+        target = (Path("/p/app"), ("boxa-app", ID, START))
+        self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+        self.enterContext(patch.object(stopping, "shared", return_value=True))
+        engine = Engine([target[1]]).patched(self)
+        engine.script["app", "report-stalls"] = Engine.stalls()
+        with ThreadingHTTPServer(("127.0.0.1", 0), picker.Handler) as server:
+            control = server.control = t3_web.Control(b"test")
+            control.sessions = "session"
+            threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
+
+            def ask(path, body, **headers):
+                fields = {"Origin": picker.ORIGIN, "Content-Type": "application/json", "X-Boxa": "session"}
+                with contextlib.closing(http.client.HTTPConnection(*server.server_address, timeout=8)) as conn:
+                    conn.request("POST", path, body=json.dumps(body), headers={**fields, **headers})
+                    answer = conn.getresponse()
+                    return answer.status, json.loads(answer.read())
+            try:
+                with control.maintenance, control.start, control.start:
+                    results = []
+                    work = threading.Thread(target=lambda: results.append(stopping.stop_many(
+                        "stop", [target], lambda root, expected, gate: stopping.stop(*expected, gate.start, turn=gate)[0],
+                        lambda *_: True, rescue=lambda *_: contextlib.nullcontext())))
+                    work.start()
+                    view = window("app")
+                    # A page that was loaded again reads the same window and the same time.
+                    self.now += 30
+                    operation = ask("/progress", {"seen": -1})[1]["operation"]
+                    self.assertEqual(operation["rows"][0]["recovery"]["window"], view["window"])
+                    self.assertEqual(operation["rows"][0]["recovery"]["left"], 90)
+                    self.assertNotIn("/p/app", json.dumps(operation))
+                    body = {"choice": "now", "operation": operation["id"], "window": view["window"]}
+                    self.assertEqual(ask("/recovery", body, Origin="null")[0], 403)
+                    self.assertEqual(ask("/recovery", body, **{"X-Boxa": "other"})[0], 401)
+                    self.assertEqual(ask("/recovery", body | {"container": ID})[0], 400)
+                    self.assertEqual(ask("/recovery", body | {"operation": "0"*16})[0], 409)
+                    self.assertEqual(engine.sent, [])
+                    codes, meet = [], threading.Barrier(2, timeout=5)
+                    def tab():
+                        meet.wait()
+                        codes.append(ask("/recovery", body)[0])
+                    tabs = [threading.Thread(target=tab) for _ in range(2)]
+                    for one in tabs:
+                        one.start()
+                    for one in tabs:
+                        one.join()
+                    work.join(5)
+                self.assertIn(200, codes)
+                self.assertLessEqual(set(codes), {200, 409})
+                self.assertEqual((engine.sent, list(results[0].values())), ([("force", "app")], [stopping.KEPT]))
+                self.assertEqual(ask("/recovery", body)[0], 409)
+            finally:
+                server.shutdown()
+
     def test_the_picker_answers_during_a_stop_without_docker(self):
         entered, release = threading.Event(), threading.Event()
         def stop(name, cid, started):

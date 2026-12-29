@@ -36,7 +36,7 @@ async function test() {
   let operation = null, record = 0;
   const course = [];
   let preview = "mine";  // each one has its own ID
-  let job = {};
+  let job = {}, fallback = {}, cleanup = [], quitCleanup = {};
   let dest, quitSuccess = false, closes = 0;
   const context = {
     setTimeout, URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
@@ -49,22 +49,23 @@ async function test() {
       if (url === "/progress") {
         progress.push(body);
         if (course.length) operation = course.shift();
-        return {ok:true,status:200,json:async()=>({version:++record,operation})};
+        return {ok:true,status:200,json:async()=>({version:++record,operation,cleanup})};
       }
       calls.push({url,body});
-      if (body.confirm && lost.has(url)) throw new TypeError("network");
+      if ((body.confirm || url === "/recovery") && lost.has(url)) throw new TypeError("network");
       assert.equal(params.credentials,"same-origin");
       if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
       return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
-        url==="/quit"?(body.confirm?{closed:quitSuccess,windowTag:"f".repeat(32)}:{confirm:"quit-once",operation:"my-quit",items:[]}):
+        url==="/recovery"?{version:++record,operation,cleanup}:
+        url==="/quit"?(body.confirm?{closed:quitSuccess,...(quitCleanup.cleanup ? quitCleanup : {windowTag:"f".repeat(32)})}:{confirm:"quit-once",operation:"my-quit",items:[]}):
         url==="/worktrees"?{items:[
           {main:true,branch:"main",state:"clean"},
           {main:false,path:"junk/wt",branch:"feat/<test>",state:"dirty",ignored:true,kib:14336}
         ],more:0}:url==="/projects"?{docker:true,projects:[
           {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
-        ],unmanaged:0,operation}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
-        {confirm:"ticket",operation:preview,items:[{name:"signage",path:"/test/signage",working:true,...job,
+        ],unmanaged:0,operation,cleanup}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
+        {confirm:"ticket",operation:preview,...fallback,items:[{name:"signage",path:"/test/signage",working:true,...job,
           container:"c".repeat(64),started:"2026-12-29T08:00:00.123456789Z"}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
@@ -135,6 +136,18 @@ async function test() {
     elements.get("cancel").onclick();
     await request;
   }
+  // The consent to a stop by force names the uncertainty, a restart above has none.
+  assert.ok(!/nouzově/.test(elements.get("impact").textContent));
+  fallback = {fallback:120};
+  job = {job:null};
+  const asking = button("Zastavit Boxu").onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(elements.get("impact").textContent,/odpočet 120 s.*nouzově.*Job.*Rozepsaná data/);
+  assert.match(tree(elements.get("targets")).map(x=>x.textContent).join(),/Potvrzením souhlasíš.*případný Job skončí/);
+  assert.equal(elements.get("accept").textContent,"Zastavit i bez ověření Jobů");
+  elements.get("cancel").onclick();
+  await asking;
+  fallback = {};
   job = {};
   // A lost answer: follow the record and never send the stop again.
   const trouble = {name:"signage",container:"c".repeat(64),state:"unverified",text:"Neověřeno.",long:"",
@@ -178,7 +191,58 @@ async function test() {
   operation = {...operation,done:true,ok:true,note:""};
   await elements.get("reload").onclick();
   assert.equal(panel.hidden,true);
+  // A stalled stop, as every tab gets it from the record of the server.
+  const waiting = {window:"a".repeat(16),stage:"Příprava zastavení",reason:"Boxa neodpovídá.",next:"Počkej.",
+    risk:"Data se můžou ztratit.",left:90,looking:false,looks:1};
+  const line = values => ({...trouble,state:"working",check:"",seconds:null,warnings:[],recovery:null,sent:false,...values});
+  const stuck = left => ({id:"stuck",action:"stopAll",done:false,ok:false,note:"",cancel:true,rows:[
+    line({recovery:{...waiting,left}}), line({name:"other",sent:true})]});
+  const press = label => tree(panel).find(x=>x.tag==="button" && x.textContent===label);
+  operation = stuck(90);
+  await elements.get("reload").onclick();
+  for (const text of ["Příprava zastavení · Boxa neodpovídá.","Počkej.","Data se můžou ztratit.",
+    "Bez tvé volby se Boxa zastaví nouzově za 90 s.",
+    "Zrušení ještě zabrání zastavení · signage. Už odeslané zastavení nevezme zpět · other."])
+    assert.ok(said().includes(text),text);
+  const same = press("Zastavit nouzově teď");
+  operation = stuck(60);
+  await elements.get("reload").onclick();
+  assert.ok(said().includes("Bez tvé volby se Boxa zastaví nouzově za 60 s."));
+  assert.equal(press("Zastavit nouzově teď"),same,"a new second must not take the button away");
+  for (const [label,body] of [["Znovu ověřit",{operation:"stuck",window:waiting.window,choice:"check"}],
+    ["Zastavit nouzově teď",{operation:"stuck",window:waiting.window,choice:"now"}],
+    ["Zrušit vypnutí",{operation:"stuck",choice:"cancel"}]]) {
+    const before = calls.length;
+    const first = press(label), pressed = first.onclick();
+    assert.equal(first.disabled,true);
+    await first.onclick();   // a double click
+    await pressed;
+    assert.deepEqual(calls.slice(before).filter(c=>c.url==="/recovery"),[{url:"/recovery",body}]);
+  }
+  lost.add("/recovery");
+  const before = calls.length;
+  await press("Zastavit nouzově teď").onclick();
+  assert.equal(calls.slice(before).filter(c=>c.url==="/recovery").length,1,"a lost choice is not sent again");
+  assert.match(elements.get("notice").textContent,/Volba možná platí/);
+  lost.clear();
+  // Nothing safe can be done, so there is no countdown and no button for it.
+  operation = {...stuck(null),id:"blocked"};
+  operation.rows[0].recovery.risk = "";
+  await elements.get("reload").onclick();
+  assert.ok(press("Znovu ověřit") && press("Zrušit vypnutí") && !press("Zastavit nouzově teď"));
+  assert.ok(!said().some(x=>/ nouzově za /.test(x)));
+  // An open access outlives the operation that left it.
   operation = null;
+  cleanup = [{name:"signage",id:"d".repeat(16),kinds:["firewall-rule","files"]}];
+  await elements.get("reload").onclick();
+  assert.equal(panel.hidden,false);
+  assert.ok(said().includes("signage · Po Agent-browseru zůstává pravidlo firewallu, staré soubory a logy."));
+  assert.ok(said().includes("boxa agent-browser stop signage"));
+  const known = press("Beru na vědomí");
+  cleanup = [];
+  await known.onclick();
+  assert.deepEqual(calls.at(-1),{url:"/recovery",body:{choice:"acknowledge",cleanup:"d".repeat(16)}});
+  assert.equal(panel.hidden,true);
   rows.children[1].children[1].onclick();
   assert.ok(!button("Zobrazit") && !button("Obnovit") && !texts().includes("feat/<test>"));
   assert.ok(!button("WezTerm"));
@@ -219,6 +283,16 @@ async function test() {
   lost.clear();
   operation = null;
   quitSuccess=true;
+  // The Lab ended, but an access is still open: the window says so and stays.
+  quitCleanup = {cleanup:[{name:"signage",id:"d".repeat(16),kinds:["display-grant"]}]};
+  await quit("accept");
+  assert.notEqual(message.type,"quit");
+  assert.ok(said().includes("signage · Po Agent-browseru zůstává přístup k obrazovce."));
+  panel.children.at(-1).onclick();
+  assert.equal(message.type,"quit");
+  message = threadMessage;
+  quitCleanup = {};
+  await vm.runInNewContext(read("picker.js"),{...context});
   await quit("accept");
   assert.deepEqual(calls.at(-1),{url:"/quit",body:{confirm:"quit-once"}});
   assert.equal(message.type,"quit");

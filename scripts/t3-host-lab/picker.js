@@ -68,32 +68,135 @@ const operationTitles = {stop:"Zastavení Boxy", restart:"Restart Boxy", stopAll
 let operationId = null;
 let hiddenOperation = null;
 let shownOperation = "";
+let deciding = false;
+let countdowns = [];
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const now = () => globalThis.performance?.now() ?? Date.now();
+const leftovers = {processes:"běžící procesy prohlížeče", "display-grant":"přístup k obrazovce",
+  "firewall-rule":"pravidlo firewallu", unknown:"neznámý stav",
+  files:"staré soubory a logy", "files-unknown":"soubory, které nejde zkontrolovat"};
+const kinds = list => list.map(kind => leftovers[kind] || leftovers.unknown).join(", ");
 
-function showOperation(operation) {
+// The host has the clock and decides. Here the number only runs between two answers.
+function tick() {
+  for (const {line, until} of countdowns)
+    line.textContent = "Bez tvé volby se Boxa zastaví nouzově za " + Math.max(0, Math.ceil((until - now()) / 1000)) + " s.";
+}
+window.setInterval?.(tick, 1000);
+
+// Sent once. A lost answer is not sent again, the record shows what happened.
+async function decide(body) {
+  if (deciding) return;
+  deciding = true;
+  for (const button of tree($("operation"))) if (button.onclick) button.disabled = true;
+  let result;
+  try { result = await post("/recovery", body); }
+  catch (e) {
+    notice(e.lost ? "Spojení se přerušilo. Volba možná platí, sleduj stav níž." : e.message);
+    result = await post("/progress", {seen:-1}).catch(() => null);
+  }
+  deciding = false;
+  shownOperation = "";
+  if (result) showOperation(result.operation, result.cleanup);
+  else for (const button of tree($("operation"))) if (button.onclick) button.disabled = false;
+}
+const tree = root => [root, ...Array.from(root.children || []).flatMap(tree)];
+
+function choice(key, label, body, cls) {
+  const button = el("button", cls, label);
+  button.dataset.key = key;
+  button.disabled = deciding;
+  button.onclick = () => decide(body);
+  return button;
+}
+
+function recoveryPanel(operation, row) {
+  const {window:id, stage, reason, next, risk, left, looking, looks} = row.recovery;
+  const box = el("section", "recovery"), body = {operation:operation.id, window:id};
+  box.append(el("p", "warning", stage + " · " + reason));
+  if (left !== null) {
+    const line = el("p", "countdown");
+    line.setAttribute("role", "timer");
+    line.setAttribute("aria-live", "off");
+    countdowns.push({line, until:now() + left * 1000});
+    box.append(line);
+  }
+  box.append(el("p", "", next));
+  if (risk) box.append(el("p", "", risk));
+  else if (!looking) box.append(el("p", "", "Nouzové zastavení teď není bezpečné, proto neběží žádný odpočet."));
+  if (looking || looks > 1) box.append(el("p", "", looking ? "Ověřuji Boxu…" : "Poslední ověření nic nezměnilo."));
+  const buttons = el("div", "actions");
+  buttons.append(choice("check" + id, "Znovu ověřit", {...body, choice:"check"}));
+  if (left !== null) buttons.append(choice("now" + id, "Zastavit nouzově teď", {...body, choice:"now"}, "danger"));
+  box.append(buttons);
+  return box;
+}
+
+// What a stop left on this computer. It stays here until a person says that they know.
+function cleanupPanel(entry) {
+  const line = el("section", "recovery");
+  line.append(el("p", "warning", entry.name + " · Po Agent-browseru zůstává " + kinds(entry.kinds) + "."),
+    el("span", "", "Boxy se to netýká. Úklid dokončíš ve WSL:"),
+    el("code", "", "boxa agent-browser stop " + entry.name));
+  const buttons = el("div", "actions");
+  buttons.append(choice("ack" + entry.id, "Beru na vědomí", {choice:"acknowledge", cleanup:entry.id}));
+  line.append(buttons);
+  return line;
+}
+
+function showOperation(operation, cleanup = []) {
   const box = $("operation");
   operationId = operation?.id ?? null;
-  const state = JSON.stringify([operation, hiddenOperation]);
-  if (state === shownOperation) return;
+  // The number alone is no reason to draw the buttons again.
+  const still = operation && {...operation, rows:operation.rows.map(row => row.recovery ?
+    {...row, seconds:null, recovery:{...row.recovery, left:row.recovery.left !== null}} : row)};
+  const state = JSON.stringify([still, hiddenOperation, cleanup]);
+  if (state === shownOperation) {
+    const waiting = operation ? operation.rows.filter(row => row.recovery && row.recovery.left !== null) : [];
+    waiting.forEach((row, index) => { if (countdowns[index]) countdowns[index].until = now() + row.recovery.left * 1000; });
+    return tick();
+  }
   shownOperation = state;
+  countdowns = [];
+  const focused = document.activeElement?.dataset?.key;
   box.replaceChildren();
-  box.hidden = !operation || operation.id === hiddenOperation || operation.ok;
-  if (box.hidden) return;
+  const told = !operation || operation.id === hiddenOperation ||
+    (operation.ok && !operation.rows.some(row => row.state === "kept" || row.warnings?.length));
+  box.hidden = told && !cleanup.length;
+  if (!told) operationPanel(box, operation, cleanup);
+  for (const entry of cleanup) box.append(cleanupPanel(entry));
+  tick();
+  if (focused) tree(box).find(item => item.dataset?.key === focused)?.focus();
+}
+
+function operationPanel(box, operation, cleanup) {
   box.append(el("strong", "", operationTitles[operation.action] +
-    (operation.done ? " · Vyžaduje kontrolu" : " · Probíhá")));
+    (operation.ok ? " · Dokončeno" : operation.done ? " · Vyžaduje kontrolu" : " · Probíhá")));
   for (const row of operation.rows) {
     const line = el("p");
-    const trouble = !["queued","working","stopped","gone"].includes(row.state);
+    const trouble = !["queued","working","stopped","gone","kept"].includes(row.state);
     line.append(el("b", "", row.name + " · "), el("span", trouble ? "warning" : "",
-      row.text + (row.seconds === null ? "" : " " + row.seconds + " s")));
+      row.text + (row.seconds === null || row.recovery ? "" : " " + row.seconds + " s")));
     if (row.long && row.state === "working") line.append(el("span", "warning", " " + row.long));
+    if (row.warnings?.length) line.append(el("span", "warning", " Po Agent-browseru zůstává " + kinds(row.warnings) + "."));
     if (row.check) line.append(el("span", "", " Ověření ve WSL:"), el("code", "", row.check));
     box.append(line);
+    if (row.recovery) box.append(recoveryPanel(operation, row));
+  }
+  if (operation.cancel) {
+    const names = sent => operation.rows.filter(row => ["queued","working"].includes(row.state) && !!row.sent === sent)
+      .map(row => row.name).join(", ");
+    const open = names(false), sent = names(true);
+    if (open || sent) box.append(el("p", "", (open ? "Zrušení ještě zabrání zastavení · " + open + ". " : "") +
+      (sent ? "Už odeslané zastavení nevezme zpět · " + sent + "." : "")));
+    const buttons = el("div", "actions");
+    buttons.append(choice("cancel", "Zrušit vypnutí", {choice:"cancel", operation:operation.id}));
+    box.append(buttons);
   }
   if (operation.note) box.append(el("p", "warning", operation.note));
   if (operation.done) {
     const hide = el("button", "", "Skrýt");
-    hide.onclick = () => { hiddenOperation = operation.id; showOperation(operation); };
+    hide.onclick = () => { hiddenOperation = operation.id; showOperation(operation, cleanup); };
     box.append(hide);
   }
 }
@@ -109,8 +212,27 @@ async function follow(run) {
     if (data.version === seen) await pause(1000);
     if (!run.on) return;
     seen = data.version;
-    if (data.operation?.id === run.id) showOperation(data.operation);
+    if (data.operation?.id === run.id) showOperation(data.operation, data.cleanup);
   }
+}
+
+// Another window started the stop, or this page was loaded again. Follow its record
+// without Docker and without the list, so the choices are here too.
+let watching = false;
+async function watch() {
+  if (watching) return;
+  watching = true;
+  let seen = -1;
+  try {
+    while (!busy) {
+      const data = await post("/progress", {seen});
+      if (busy) break;
+      showOperation(data.operation, data.cleanup);
+      if (!data.operation || data.operation.done) break;
+      await pause(data.version === seen ? 1000 : 250);
+      seen = data.version;
+    }
+  } catch {} finally { watching = false; }
 }
 
 // The answer of a stop was lost. Only look at its record, never send it again.
@@ -120,11 +242,11 @@ async function rejoin(run) {
   notice("Spojení se přerušilo. Zjišťuji, jak akce pokračuje…");
   while (failures < 5) {
     try {
-      const {version, operation} = await post("/progress", {seen});
+      const {version, operation, cleanup} = await post("/progress", {seen});
       failures = 0;
       if (!run.id || operation?.id !== run.id)
         return "Spojení se přerušilo a výsledek této akce není jistý. Ověř stav Box v seznamu.";
-      showOperation(operation);
+      showOperation(operation, cleanup);
       if (operation.done) return operation.ok ? "Akce je dokončená. Zkontroluj stav v seznamu." :
         "Akce skončila s problémem.";
       if (version === seen) await pause(1000);
@@ -259,7 +381,10 @@ function ask(action, data) {
     restart:"Restartovat Boxu", stackStop:"Zastavit stack"};
   const dialog = $("confirm");
   $("confirmTitle").textContent = titles[action] + "?";
-  $("accept").textContent = action === "restart" ? "Restartovat" : "Zastavit";
+  // Without the state of Jobs the person agrees to exactly that.
+  const unsure = data.fallback && data.items.some(item => item.job === null);
+  $("accept").textContent = (action === "quit" ? "Ukončit" : action === "restart" ? "Restartovat" : "Zastavit") +
+    (unsure ? " i bez ověření Jobů" : "");
   $("impact").textContent = (action === "stackStop" ?
     "Služby Compose se zastaví. Boxa a agenti poběží dál." :
     (action === "stopAll" ? "Platí i pro Boxy spuštěné mimo T3. " : "") +
@@ -267,12 +392,14 @@ function ask(action, data) {
     "Boxa zachová pojmenované svazky a uklidí nepoužívané anonymní svazky.") +
     (data.unmanaged ? " Počet vynechaných kontejnerů mimo katalog je " + data.unmanaged + "." : "");
   if (action === "quit") {
-    $("accept").textContent = "Ukončit";
     $("impact").textContent = (data.items.length ?
       "Zastaví se uvedené Boxy včetně jejich terminálů a stacků, i ty spuštěné mimo T3. Ověř si práci mimo T3. " :
       "Žádné Boxy neběží. ") +
       "T3 Lab se vypne pro všechna připojená zařízení. Potom se zavře toto okno.";
   }
+  if (data.fallback && data.items.length) $("impact").textContent += " Když řádné zastavení uvázne, panel ukáže důvod " +
+    "a odpočet " + data.fallback + " s. Bez tvé volby se pak Boxa zastaví nouzově, i když nejde ověřit, jestli v ní běží Job. " +
+    "Rozepsaná data se můžou ztratit, kontejner a svazky zůstanou. Vypnutí půjde zrušit.";
   $("targets").replaceChildren();
   for (const item of data.items) {
     const li = el("li", "", item.name);
@@ -283,6 +410,8 @@ function ask(action, data) {
       li.append(el("span","warning",item.working ? "V T3 právě běží úloha." : "Aktivitu T3 nelze ověřit."));
     if (item.job || item.job === null)
       li.append(el("span","warning",item.job ? "V Boxě běží Boxa Job. Zastavením skončí i jeho práce." :
+        data.fallback ? "Stav Boxa Jobs nelze ověřit. Potvrzením souhlasíš, že se Boxa zastaví i tak a případný Job skončí. " +
+          "Když kontrola po potvrzení Job najde, Boxa zůstane běžet." :
         "Stav Boxa Jobs nelze ověřit. Boxa se zastaví, jen když kontrola po potvrzení žádný Job nenajde."));
     $("targets").append(li);
   }
@@ -339,6 +468,8 @@ async function control(action, p, enabled) {
     }
     const data = action === "auto" ? await post("/auto",{id:p.id,enabled}) : await post("/control",body);
     message = action === "stopAll" ? "Zastavené Boxy · " + data.stopped : title + done[action];
+    if (data.kept?.length) message += ". Kontejner zůstal zastavený · " + data.kept.join(", ") +
+      ". Po spuštění zkontroluj služby a data.";
     if (data.providerWarning) message += " Některý agent ještě není připraven.";
   } catch (e) {
     message = e.lost && run.on ? await rejoin(run) : e.message;
@@ -350,6 +481,18 @@ async function control(action, p, enabled) {
   }
 }
 $("stopAll").onclick = () => control("stopAll");
+
+// The Lab is off, but an access on this computer is still open. Do not close over it.
+function keepOpen(cleanup) {
+  const box = $("operation");
+  box.replaceChildren(...cleanup.map(cleanupPanel));
+  for (const item of tree(box)) if (item.onclick) item.remove();
+  const close = el("button", "", "Zavřít okno");
+  close.onclick = () => embedded ? finish({type:"quit"}) : window.close();
+  box.append(el("p", "", "Upozornění zůstane i po příštím spuštění T3 Lab, dokud ho nepotvrdíš."), close);
+  box.hidden = false;
+  notice("Boxy a T3 Lab jsou vypnuté.");
+}
 
 $("quit").onclick = async () => {
   if (busy) return;
@@ -374,6 +517,7 @@ $("quit").onclick = async () => {
     closed = true;
     list.replaceChildren();
     $("running").textContent = "T3 Lab je vypnutý";
+    if (result.cleanup?.length) return keepOpen(result.cleanup);
     notice("Hotovo. Pokud prohlížeč okno nezavře, zavři ho ručně.");
     if (embedded) finish({type:"quit",windowTag:result.windowTag});
     else window.close();
@@ -473,7 +617,8 @@ async function showProjects(quiet = false) {
   try {
     const data = await post("/projects");
     if (request !== version) return;
-    showOperation(data.operation);
+    showOperation(data.operation, data.cleanup);
+    if (data.operation && !data.operation.done) watch();
     if (quiet && docker === data.docker && unmanaged === data.unmanaged &&
         JSON.stringify(projects) === JSON.stringify(data.projects)) return;
     projects = data.projects;
@@ -548,7 +693,10 @@ for (const tab of document.querySelectorAll("[data-filter]")) {
 }
 
 async function boot() {
-  if (!launch || embedded) return showProjects();
+  if (!launch || embedded) {
+    watch();    // the list needs Docker, which can be what does not answer
+    return showProjects();
+  }
   try {
     const data = await post("/launch", {ticket:launch});
     if (!data.url.startsWith(app + "/pair#token=")) throw Error("Neplatný odkaz na T3.");

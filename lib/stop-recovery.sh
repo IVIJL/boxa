@@ -32,6 +32,11 @@
 #   boxa-stop 1 <full ID> emergency <sent|stopped|pending|refused|unknown>
 #   end <PID>            a job has ended
 #
+# T3 Lab has a controller of its own (scripts/t3-host-lab/stopping.py) and runs the
+# same jobs one at a time through _boxa::recover_step at the end of this file. One
+# more line is only for it:
+#   boxa-stop 1 <full ID> blocked <docker|state|owner>
+#
 # The steps of the stop, their texts and the variables of a target (stop_*,
 # force_*, inner_*, stall_*) are in docker-run.sh.
 # =============================================================================
@@ -856,4 +861,63 @@ _boxa::recover_observe() {
     esac
     printf '  %s: one outer stop was already sent, or may have been. It is not taken back. %s\n    Check: %s\n' \
         "$stop_name" "$now" "docker inspect -f '{{.State.Status}}' $stop_id" >&2
+}
+
+# --- One step for T3 Lab -----------------------------------------------------
+
+# T3 Lab has the window, the clock and the consent of its user. Here is only what is
+# done to the Container, and the proof that it is the one of the caller. The last
+# line of the report says how it ended:
+#   check      eligible <directory>, recheck ended, or blocked <why>:
+#              docker  no usable answer of Docker
+#              state   it does not run, for example it is paused
+#              owner   it is not verified as the Container of the Project
+#   look       recheck <state>
+#   resume     result <word>, as every verified stop
+#   emergency  recheck ended, or emergency <word> after `emergency sent`. Without
+#              `sent` no stop was sent.
+# All of them say `result changed` or `result gone` for another run or none.
+# Usage: _boxa::recover_step <project> <full ID> <start time> <step> [values]...
+_boxa::recover_step() {
+    local stop_name="boxa-$1" stop_id="$2" stop_started="$3" step="$4" record
+    local stop_outcome=0 stop_failed=false stop_clean=false stop_timeout='' stop_state='' stop_why=''
+    local force_project force_container force_answer force_reason force_id force_started
+    local force_state force_path force_alias force_look
+    shift 4
+    _boxa::stop_inspect "$stop_name" || stop_outcome=$?
+    if [ "$stop_outcome" -eq 0 ] && ! _boxa::stop_seen_same_run; then
+        stop_outcome="$BOXA_STOP_CHANGED"
+    fi
+    case "$stop_outcome" in
+        0) ;;
+        "$BOXA_STOP_CHANGED"|"$BOXA_STOP_GONE")
+            _boxa::stop_report_result
+            return 1
+            ;;
+        *)
+            _boxa::stop_report "$stop_id" blocked docker
+            return 1
+            ;;
+    esac
+    stop_timeout="$_BOXA_STOP_SEEN_TIMEOUT"
+    record="$(_boxa::stop_target_record)"
+    case "$step" in
+        look) _boxa::recover_recheck "$record" "$1 0 0 $2" "$3" ;;
+        resume) _boxa::recover_resume "$record" "$1" ;;
+        emergency) _boxa::recover_act "$record" "$1" ;;
+        check)
+            if _boxa::stop_seen_ended; then
+                _boxa::stop_report "$stop_id" recheck ended
+            elif [ "$_BOXA_STOP_SEEN_STATUS" != running ]; then
+                _boxa::stop_report "$stop_id" blocked state
+                return 1
+            elif _boxa::recover_identify; then
+                _boxa::stop_report "$stop_id" eligible "${force_look/ //}"
+            else
+                _boxa::stop_report "$stop_id" blocked owner
+                return 1
+            fi
+            ;;
+        *) return 1 ;;
+    esac
 }

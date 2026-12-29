@@ -3085,6 +3085,8 @@ _boxa::stop_phase() {
 #   boxa-stop 1 <full ID> stalled <reason> <number> <rest in s> <nonce>
 #                                              only when asked for, see _boxa::stop_stalled
 #   boxa-stop 1 <full ID> result <word>        the last line, exactly once
+#                                              A step of the recovery for T3 Lab
+#                                              has other lines, see lib/stop-recovery.sh
 #   boxa-stop 1 shared <ok|unclear>            only for `stop --shared-if-idle`
 #
 # Without a report descriptor this does nothing. A caller that is gone must not
@@ -6110,24 +6112,57 @@ fi
 # --- Internal forms of `stop` for T3 Lab (ADR 0035, seventh amendment) -------
 #
 #   stop <project> --expect-id <full ID> --expect-started <start time> [--report-stalls]
+#   stop <project> --expect-id <full ID> --expect-started <start time> <recovery step>
 #   stop --shared-if-idle
 #
 # The first one stops one Container only when it is still the start that the
-# caller has read. It leaves the shared Traefik and DNS alone. The second one
-# stops only these two, when no Container of a Project runs. Neither is in the
+# caller has read. It leaves the shared Traefik and DNS alone. The last one
+# stops only these two, when no Container of a Project runs. None is in the
 # help. Exactly these shapes are taken. Everything else with one of the flags is
 # refused here, before any Docker call, so it can never become a stop by name or
-# a picker. The sweeps below read and change also other Projects, so both forms
+# a picker. The sweeps below read and change also other Projects, so all forms
 # skip them; the OOM events are archived before the removal anyway.
 #
 # --report-stalls only adds the `stalled` line to the report. The stop itself is
 # the same: it never waits for a recovery and never becomes an emergency stop.
+#
+# The recovery steps (eleventh amendment) are for a stop that stalled. T3 Lab has
+# the window, the countdown and the consent of its user, and runs one step at a time:
+#   --recovery-check                       may the emergency stop be offered? only reads
+#   --recovery-look <reason> <number of the file with a late result> <by hand>  only reads
+#   --recovery-resume <ready|ended|done-<status>>       go on with the ordinary stop
+#   --recovery-emergency <directory of the check>       the one emergency stop
+# Nothing here proves that a person agreed, and nothing claims to. A process that can
+# run this can also run `docker stop` itself. What the last step adds are its checks.
 STOP_VERIFIED=false STOP_SHARED_ONLY=false
 STOP_EXPECT_NAME='' STOP_EXPECT_ID='' STOP_EXPECT_STARTED=''
+STOP_RECOVERY=()
+
+# Set STOP_RECOVERY from the last arguments. Returns 1 for any other shape.
+# Usage: _boxa::stop_recovery_args <--recovery-*> [values]...
+_boxa::stop_recovery_args() {
+    local reason='^((probe|helper|cleanup)-(silent|lost)|grace-unreadable|helper-(unusable|missing|failed))$'
+    local state='^(ready|ended|done-(0|[1-9][0-9]{0,2}))$'
+    local directory='^(direct|[0-9]{1,10}:[0-9]{1,10}/[0-9]{1,20})$'
+    # Only the host has the Docker of the Containers.
+    [ "$STOP_ON_HOST" = true ] || return 1
+    case "$#:$1" in
+        1:--recovery-check) ;;
+        4:--recovery-look)
+            [[ "$2" =~ $reason ]] && [[ "$3" =~ ^[0-9]{1,40}$ ]] && [[ "$4" =~ ^(true|false)$ ]] || return 1 ;;
+        2:--recovery-resume) [[ "$2" =~ $state ]] || return 1 ;;
+        2:--recovery-emergency) [[ "$2" =~ $directory ]] || return 1 ;;
+        *) return 1 ;;
+    esac
+    STOP_RECOVERY=("${1#--recovery-}" "${@:2}")
+}
 
 # Usage: _boxa::stop_verified_args <arguments after `stop`>
 _boxa::stop_verified_args() {
     if [ "$#" -eq 6 ] && [ "$6" = --report-stalls ]; then
+        _BOXA_STOP_STALLS=report
+        set -- "${@:1:5}"
+    elif [ "$#" -gt 5 ] && [[ "$6" == --recovery-* ]] && _boxa::stop_recovery_args "${@:6}"; then
         _BOXA_STOP_STALLS=report
         set -- "${@:1:5}"
     fi
@@ -6147,7 +6182,7 @@ _boxa::stop_verified_args() {
 if [ "${1:-}" = stop ]; then
     for _stop_verified_arg in "$@"; do
         case "$_stop_verified_arg" in
-            --expect-id*|--expect-started*|--shared-if-idle*|--report-stalls*)
+            --expect-id*|--expect-started*|--shared-if-idle*|--report-stalls*|--recovery-*)
                 _boxa::stop_verified_args "${@:2}"
                 # Stdout is the report from here on.
                 exec {_BOXA_BOUNDED_REPORT_FD}>&1 1>&2
@@ -8903,6 +8938,9 @@ if [ "$MODE" = "stop" ]; then
     if [ "$STOP_VERIFIED" = true ]; then
         if [ "$STOP_SHARED_ONLY" = true ]; then
             _boxa::run_guarded stop_shared_only
+        elif [ "${#STOP_RECOVERY[@]}" -gt 0 ]; then
+            _boxa::run_guarded _boxa::recover_step "$STOP_EXPECT_NAME" "$STOP_EXPECT_ID" \
+                "$STOP_EXPECT_STARTED" "${STOP_RECOVERY[@]}"
         else
             _boxa::run_guarded stop_expected_container
         fi

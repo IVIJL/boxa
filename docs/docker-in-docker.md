@@ -170,7 +170,8 @@ not stopped.
 
 No step is cut short for a caller that waits less. T3 Lab waits 480 s for
 `boxa stop`. When the stop of one Container can take longer than that, a note
-with both numbers is printed on stderr before the inner cleanup starts. The time
+with both numbers is printed on stderr before the inner cleanup starts. T3 Lab then
+waits for the longer time, only a Restart ends its wait after 480 s. The time
 counts from the start of the command, so it includes the time of a person.
 
 T3 Lab shows that note and the result of every stop in its panel. It passes the
@@ -474,7 +475,7 @@ target and the deletion of data is proven only with a fake `docker`, in
 Ctrl+C, and also TERM, INT or HUP to the main `boxa` process alone, ends the
 running Docker clients at once and starts nothing after them. SIGKILL of the main
 process leaves a running client to its own limit. Nothing is started after it and no
-success is reported. After its 480 s T3 Lab sends TERM to its own `boxa stop` and,
+success is reported. At the end of its wait T3 Lab sends TERM to its own `boxa stop` and,
 two seconds later, SIGKILL to what is left of that run. In all these cases
 work that Docker already got may still finish: the inner cleanup can go on in the
 Container.
@@ -537,7 +538,10 @@ emergency stop, with the same ID, the same start time and the same Project direc
 one does not fit or Docker does not answer, there is no emergency stop and the message
 says why.
 
-There is no window for `--clean`, `--reason`, `boxa remove`, T3 Lab, a command in a script,
+T3 Lab has the same window in its own panel for a stop, a stop of all and a quit, see
+[Ending a Lab session](t3.md#ending-a-lab-session).
+
+There is no window for `--clean`, `--reason`, `boxa remove`, a command in a script,
 in a pipe or in the background, a command in a shell that you started inside another
 shell, `ssh <host> boxa stop`, and on macOS, which has no monotonic clock that `boxa` can
 read. These end as before and name the check and the rerun. Closing the terminal or
@@ -552,8 +556,8 @@ boxa stop <project> --force
 This is the last resort for the running Container of one Project that does not
 answer, when `boxa stop <project>` ends with `UNKNOWN` again and again. It does not
 prevent anything, and it needs a Docker that still answers. Only the
-[recovery window](#recovery-window) of a stop that you typed yourself uses the same
-stop.
+[recovery window](#recovery-window) of a stop that you typed yourself, or confirmed in
+T3 Lab, uses the same stop.
 
 It works only on the host and on a terminal. Where `/etc/boxa/identity.json` exists,
 it is a Boxa Container and not the host. The name must be the exact name of the

@@ -711,6 +711,81 @@ class StopRecoveryTest(BoxaPtyTestCase):
             self.assertNotEqual(code, 0)
             self.assertEqual((report, self.trace()), ([], []))
 
+    def test_the_steps_for_t3_lab(self) -> None:
+        verified = ["stop", "app", "--expect-id", ID, "--expect-started", STARTED]
+        mount = {"source": f"/run/desktop/mnt/host/{SHARED}/Ubuntu/{'0f' * 32}", "proof": "same 8:48 77\n"}
+        down = {f"hook.{name}": "exit 1\n" for name in ("ps", "inspect", "marks")}
+        ended, other, later = (ID, STARTED, "exited"), (ID3, STARTED, "running"), (ID, LATER, "running")
+        done, force = [f"stop {ID}", f"rm {ID}"], ["emergency sent", "emergency stopped"]
+        late = ("--recovery-look", "cleanup-silent", "123")
+        # The step, what is there, and then the status, the end of the report and each change.
+        for args, files, box, code, report, trace in (
+            (["--recovery-check"], {}, None, 0, ["eligible direct"], []),
+            (["--recovery-check"], mount, None, 0, ["eligible 8:48/77"], []),
+            (["--recovery-check"], {}, (ID, STARTED, "paused"), 1, ["blocked state"], []),
+            (["--recovery-check"], {"source": "/other"}, None, 1, ["blocked owner"], []),
+            (["--recovery-check"], down, None, 1, ["blocked docker"], []),
+            (["--recovery-check"], {}, ended, 0, ["recheck ended"], []),
+            (["--recovery-check"], {}, other, 1, ["result changed"], []),
+            (["--recovery-check"], {}, (), 1, ["result gone"], []),
+            ([*late, "false"], {}, None, 0, ["recheck same"], []),
+            ([*late, "false"], {"late": "done-1"}, None, 0, ["recheck done-1"], []),
+            (["--recovery-look", "helper-failed", "1", "false"], {}, None, 0, ["recheck same"], []),
+            (["--recovery-look", "helper-failed", "1", "true"], {}, None, 0, ["recheck ready"], []),
+            (["--recovery-look", "probe-lost", "1", "false"], {}, later, 1, ["result changed"], []),
+            (["--recovery-resume", "ready"], {}, None, 0, ["result stopped"], [CLEANUP, *done]),
+            (["--recovery-resume", "ended"], {}, ended, 0, ["result stopped"], done),
+            (["--recovery-resume", "done-1"], {}, None, 1, ["result stopped-errors"], done),
+            (["--recovery-resume", "ready"], {}, later, 1, ["result changed"], []),
+            (["--recovery-emergency", "direct"], {}, None, 0, force, [FORCE]),
+            (["--recovery-emergency", "8:48/77"], mount, None, 0, force, [FORCE]),
+            (["--recovery-emergency", "direct"], {"hook.stop": SILENT}, None, 1,
+             ["emergency sent", "emergency pending"], [FORCE]),
+            (["--recovery-emergency", "8:48/78"], mount, None, 1, [], []),
+            (["--recovery-emergency", "direct"], {}, later, 1, ["result changed"], []),
+            (["--recovery-emergency", "direct"], down, None, 1, ["blocked docker"], []),
+            (["--recovery-emergency", "direct"], {}, ended, 0, ["recheck ended"], []),
+        ):
+            with self.subTest(args=args, files=list(files), box=box):
+                self.reset()
+                for name, text in files.items():
+                    self.write(name, text)
+                if box:
+                    self.box("boxa-app", *box)
+                elif box == ():
+                    os.unlink(os.path.join(self.state, "box", "boxa-app"))
+                status, lines = self.verified([*verified, *args])
+                lines = [line.removeprefix(f"boxa-stop 1 {ID} ") for line in lines]
+                lines = [line for line in lines if not line.startswith(("step ", "long "))]
+                self.assertEqual((status, lines, self.trace()), (code, report, trace))
+        # One that stalls again says so, as the first run does.
+        self.reset()
+        self.write("hook.probe", LOST)
+        status, lines = self.verified([*verified, "--recovery-resume", "ready"])
+        self.assertEqual((status, lines[-1], self.trace()), (1, f"boxa-stop 1 {ID} result unknown", []))
+        self.assertRegex(lines[-2], rf"^boxa-stop 1 {ID} stalled probe-lost 0 0 \d+$")
+
+    def test_no_other_shape_is_a_step_of_the_recovery(self) -> None:
+        verified = ["stop", "app", "--expect-id", ID, "--expect-started", STARTED]
+        force = [*verified, "--recovery-emergency", "direct"]
+        for args in (
+            ["stop", "app", "--recovery-emergency", "direct"], [*verified[:4], "--recovery-emergency", "direct"],
+            ["stop", "--all", "--recovery-emergency", "direct"], [*verified, "--recovery-emergency"],
+            [*verified, "--recovery-emergency", "/work/app"], [*verified, "--recovery-emergency=direct"],
+            [*force, "--force"], [*verified, "--report-stalls", *force[-2:]], [*verified, "--recovery-resume", "done-1000"],
+            [*verified, "--recovery-look", "other", "1", "true"], [*verified, "--recovery-now"],
+        ):
+            with self.subTest(args):
+                status, lines = self.verified(args)
+                self.assertNotEqual(status, 0)
+                self.assertEqual((lines, self.trace()), ([], []))
+        # Only the host has the Docker of the Containers.
+        self.env["BOXA_PROJECT_NAME"] = "x"
+        for args in (force, [*verified, "--recovery-check"]):
+            status, lines = self.verified(args)
+            self.assertNotEqual(status, 0)
+            self.assertEqual((lines, self.trace()), ([], []))
+
     def verified(self, args: list[str]) -> tuple[int, list[str]]:
         done = subprocess.run(
             ["bash", self.cli, *args], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,

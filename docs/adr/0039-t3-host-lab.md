@@ -218,8 +218,9 @@ Stop only what the person confirmed: a full Container ID and its exact start tim
 (2026-12-29, seventh amendment of ADR 0035). The browser sends the action, the
 catalog ID and the token, and the server reads everything else again. Stop three
 Projects at the same time at most, each with its own limit of 480 s. "Zastavit
-všechny" goes on after a problem. "Ukončit T3 a Boxy" takes no further Project after
-the first one and leaves the Lab and the window open. Clean up Traefik and DNS once,
+všechny" and "Ukončit T3 a Boxy" go on after a problem of one Project. The quit then
+leaves the Lab and the window open. It takes no further Project once T3 or a Job is busy
+again, because that is about the whole quit. Clean up Traefik and DNS once,
 after all of them. A result that is missing or not certain is never a success, and no
 Restart starts after it. Show the course from a record in memory that has only the
 Lab's own texts, numbers, catalog names and verified IDs. Do not query Docker for it.
@@ -228,15 +229,47 @@ A Boxa Job can run without a run in T3. A stop, a restart and "Zastavit všechny
 for one in each target when they build the preview, again with the confirmation, and a
 last time under the lock of the Container before the CLI run. The state is part of the
 signed preview. A Job that the person saw and confirmed ends with the Boxa. A Job that
-the preview did not show, or a state that cannot be verified, leaves this Boxa as it
-is. The quit refuses with any Job. The list never asks, and a stop of the Compose stack
-does not either, because the Boxa goes on.
+the preview did not show leaves this Boxa as it is. The quit refuses with any Job. The
+list never asks, and a stop of the Compose stack does not either, because the Boxa goes
+on. A state that cannot be verified is named in the preview, and the button of the
+confirmation says that the Boxa stops without it. A state that gets lost only after the
+confirmation opens the recovery below, except in a quit that has not begun, which asks
+for a new confirmation. A Restart still leaves a Boxa without a verified state alone.
+
+Finish a stuck shutdown in the same panel (2026-12-29, eleventh amendment of ADR 0035).
+It is for a stop, "Zastavit všechny" and the quit, which the person confirmed with a
+text that names the countdown, the forced end and what can be lost. The Lab has the
+countdown of 120 s and takes the choices "Znovu ověřit", "Zastavit nouzově teď" and
+"Zrušit vypnutí" from every open page with the login of the picker. A page only shows
+the time. A choice names the operation and the window with the random numbers of the
+server, so one from an older page does nothing. The quit still ends the Lab, then
+Keep-awake, then the window, and only when the end of each Boxa is confirmed and the
+checks for work, Containers and the server pass again. No MCP tool, no provider tool and
+no wake or sleep path leads to it. A Restart, the Compose stack, power events, a closed
+tab and a new start never open it.
+
+An access that Agent-browser left open on the host is a notice of its own in the panel. It
+is kept in `browser-cleanup.json` in the state directory of the Lab until a person
+acknowledges it. After a quit with such a notice the window stays open.
+
+This replaces here: that the quit takes no further Project after the first problem, that
+a state of Jobs that cannot be verified refuses a stop and a quit, and that the limit of
+a run is always 480 s. A run that says that it can take longer gets that time, except
+for a Restart.
 
 ## Consequences and review boundaries
 
 - Docker has no stop on a condition. A Container that is started again between the
   last check of the CLI and its stop is stopped. The end of a client does not cancel
   a request that the engine already has.
+- A quit asks for new work in T3 at its start, before each stop, right before a forced
+  stop and before the end of the Lab. It does not watch it during a countdown.
+- The countdown and the running operation are only in memory. A Lab that ends during a
+  countdown sends nothing more, and its next start knows nothing about it. During an
+  operation the picker refuses other actions as busy, as before. A countdown makes that
+  longer.
+- A page that was loaded before an update of the Lab does not know the recovery. It has
+  neither its text nor its buttons until it is loaded again.
 - The Job check is only yes or no. It does not notice that one running Job was replaced
   by another without a gap. A Job that starts between the last check and the start of
   the CLI run is not seen. Job identities are not recorded for this.

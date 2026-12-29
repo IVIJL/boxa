@@ -154,6 +154,9 @@ class Handler(t3_web.Handler):
                 finally:
                     WATCH.release()
                 return self.reply(200, result)
+            if self.path == "/recovery":
+                # A choice for the running operation. It never waits for its lock either.
+                return self.reply(200, stopping.RECORD.choose(body))
             if self.path not in ("/projects", "/open", "/auto", "/control", "/wake", "/sleep", "/worktrees", "/quit"):
                 return self.reply(400, {})
             # Polling has its own budget. Two open tabs cannot starve a send.
@@ -219,6 +222,7 @@ def serve():
         server.control = t3_web.Control(KEY.read_bytes())
         server.control.boxes = controls.Manager(server.control.key)
         server.control.sessions = t3_web.sign(SESSION.read_bytes(), "lab-browser")
+        stopping.RECORD.load(LAB / "browser-cleanup.json")
         server.control.shutdown = exit_lab.Shutdown(pid, server.control.boxes.stacks, guard.close)
         server.timeout = 0.3
         while True:

@@ -93,7 +93,7 @@ even when the list is filtered. Check the preview for work in progress.
 Lab can flag incomplete T3 runs but cannot see unsaved work in other apps.
 The server checks the confirmed IDs, start times, project identities and
 activity again and stops each selected Boxa with the usual steps of the CLI, three
-at the same time at most. It goes on after an error, skips a Project whose activity
+at the same time at most. It goes on after an error, also in a quit, skips a Project whose activity
 changed after the confirmation and names both. It skips containers
 outside the catalog and never passes the volume cleanup flag. The usual
 Boxa inner Docker shutdown applies, including removal of anonymous volumes.
@@ -103,7 +103,20 @@ Boxa inner Docker shutdown applies, including removal of anonymous volumes.
 operation is kept in memory. `/progress` answers with it from the same port and
 with the same login, without a Docker call and without the lock of the running
 action. A browser that lost the connection only reads there and never sends the stop
-again. The Python here is loaded once, so restart the Lab after an update.
+again. The Python here is loaded once, so restart the Lab after an update, and reload
+pages that were open before.
+
+A stop, a stop of all and a quit that get stuck before their outer stop go on in a
+recovery window (eleventh amendment of ADR 0035). `stopping.py` has the clock, the
+countdown and the only decision. Every step on the Container is one run of the CLI, which
+checks the target again. A waiting Project gives its place away, so three of them do not
+hold up a healthy one. `/recovery` takes a choice next to the running action. Its body has
+only the random numbers of the operation and of the window that the server gave, never a
+target. Nothing for an agent leads there: neither `lab_mcp.py` nor a provider tool has it.
+A cancel and a stop are decided under one lock, so a run that was not started before the
+cancel does not start. Nothing is kept for the next start of the Lab but
+`browser-cleanup.json`, the accesses that Agent-browser left open and that nobody has
+acknowledged.
 
 Compose controls appear when a standard Compose file is found in the
 project root or under `docker/`. **Up** runs `docker compose up -d` against

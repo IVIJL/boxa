@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 import controls
 import lab_activity
+from test_stopping import Engine, wait_for, window
 import wake
 import projects
 import stacks
@@ -34,6 +35,7 @@ class Controls(unittest.TestCase):
         self.catalog = {self.id:self.a, "b"*64:self.b}
         self.live = {self.a:("boxa-my-app","1"*64,"t1"), self.b:("boxa-second","2"*64,"t2")}
         self.busy = set()
+        self.answers = lambda: "cid"    # what a Boxa says about its identity
         self.jobs, self.job_errors = set(), {}   # by Container ID
         def has_job(cid):
             if cid in self.job_errors:
@@ -215,7 +217,7 @@ class Controls(unittest.TestCase):
             if name == "boxa-my-app":
                 at_lock()
             yield
-        def stop(name, cid, started, start):
+        def stop(name, cid, started, start, turn=None):
             with start():
                 sent.append((name,cid in self.jobs))
             return stopping.STOPPED,""
@@ -269,22 +271,115 @@ class Controls(unittest.TestCase):
                     self.assertEqual(result,{"opened":True} if action == "restart" else {"stopped":len(sent)})
             self.launch.assert_called_once()
 
-    def test_an_unknown_job_state_after_the_confirmation_prevents_the_stop(self):
+    def test_an_unknown_job_state_after_the_confirmation_prevents_a_restart(self):
         cid,text=self.live[self.a][1],"Stav Boxa Jobs nelze ověřit. Boxa zůstala beze změny."
         for error in (OSError("secret"),ValueError("secret"),RuntimeError("secret"),sp.TimeoutExpired("secret",3)):
             with self.stops(lambda: self.job_errors.update({cid:error})) as sent:
-                for action,fields in self.each_action():
-                    with self.subTest(action):
-                        sent.clear()
-                        self.jobs.add(cid)   # also when a Job was confirmed
-                        preview=self.action(action,**fields)
-                        with self.assertRaisesRegex(controls.ControlError,"nezdařil u my app. "+text) as raised:
-                            self.action(action,confirm=preview["confirm"],**fields)
-                        self.assertNotIn("second",str(raised.exception))
-                        self.assertEqual(sent,[("boxa-second",False)] if action == "stopAll" else [])
-                        self.assertEqual(self.rows()[0],(stopping.UNTOUCHED,text))
-                        self.assertFalse(stopping.RECORD.view()["operation"]["ok"])
-                        self.launch.assert_not_called()
+                # A stop goes on to its recovery instead, see below.
+                self.jobs.add(cid)   # also when a Job was confirmed
+                preview=self.action("restart",id=self.id)
+                self.assertNotIn("fallback",preview)
+                with self.assertRaisesRegex(controls.ControlError,"nezdařil u my app. "+text):
+                    self.action("restart",id=self.id,confirm=preview["confirm"])
+                self.assertEqual(sent,[])
+                self.assertEqual(self.rows()[0],(stopping.UNTOUCHED,text))
+                self.assertFalse(stopping.RECORD.view()["operation"]["ok"])
+                self.assertFalse(stopping.RECORD.view()["operation"]["cancel"])
+                self.launch.assert_not_called()
+                self.job_errors.clear()
+
+    @contextlib.contextmanager
+    def recovery(self, action="stop", stalls="probe-silent"):
+        """A confirmed operation with the real checks and a fake CLI. Gives the engine,
+        and `self.answer` its result or the text of its error."""
+        engine=self.engine=Engine(list(self.live.values())).patched(self)
+        if stalls:
+            engine.script["my-app","report-stalls"]=Engine.stalls(stalls)
+        fields={} if action == "stopAll" else {"id":self.id}
+        with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
+                patch.object(controls,"current",side_effect=lambda *_: self.answers()):
+            token=self.action(action,**fields)["confirm"]
+            self.answer=[]
+            def run():
+                try:
+                    self.answer.append(self.action(action,confirm=token,**fields))
+                except controls.ControlError as exc:
+                    self.answer.append(str(exc))
+            work=threading.Thread(target=run,daemon=True)
+            work.start()
+            yield engine
+            work.join(5)
+            self.assertFalse(work.is_alive())
+
+    def test_a_job_state_that_got_lost_opens_a_window_and_a_job_is_never_stopped(self):
+        cid=self.live[self.a][1]
+        def lost():
+            self.job_errors[cid]=sp.TimeoutExpired("secret",3)
+            return "cid"
+        for job in (False,True):
+            self.jobs.clear()
+            self.job_errors.clear()
+            self.answers=lost
+            with self.subTest(job=job), self.recovery("stopAll",stalls=None) as engine:
+                self.assertIn("Boxa Job",window("my app")["reason"])
+                wait_for(lambda: engine.sent == [("stop","second")])    # the healthy one went on
+                if job:
+                    self.answers=lambda: "cid"
+                    self.job_errors.clear()
+                    self.jobs.add(cid)
+                self.now+=120
+            if job:
+                self.assertRegex(self.answer[0],"po potvrzení začal Boxa Job · my app")
+                self.assertEqual(engine.sent,[("stop","second")])
+            else:   # the preview and the window said so
+                self.assertEqual(self.answer,[{"stopped":2,"kept":["my app"]}])
+                self.assertEqual(engine.sent,[("stop","second"),("force","my-app")])
+
+    def test_the_consent_of_the_preview_covers_a_boxa_that_does_not_answer(self):
+        def silent():
+            raise sp.TimeoutExpired("secret",8)
+        self.answers=silent
+        with self.recovery() as engine:
+            self.assertEqual(window("my app")["reason"],stopping.STALLS["inside"][1])
+            self.now+=120
+        self.assertEqual((engine.sent,self.answer),([("force","my-app")],[{"stopped":1,"kept":["my app"]}]))
+        self.assertEqual([run[1] for run in engine.runs],["check","emergency"])
+
+    def test_new_work_at_the_commit_prevents_the_emergency_stop(self):
+        cid=self.live[self.a][1]
+        def run():
+            self.busy.add(self.a)
+        def job():
+            self.jobs.add(cid)
+        for begin in (run,job,lambda: None):
+            self.busy.clear()
+            self.jobs.clear()
+            with self.recovery() as engine:
+                window("my app")
+                begin()
+                self.now+=120
+            allowed=begin not in (run,job)
+            self.assertEqual(engine.sent,[("force","my-app")]*allowed)
+            self.assertEqual(self.rows()[0][0],stopping.KEPT if allowed else stopping.SKIPPED)
+        # A run that the person saw and confirmed can end with the services inside.
+        self.busy.add(self.a)
+        with self.recovery() as engine:
+            window("my app")
+            self.busy.clear()
+            self.now+=120
+        self.assertEqual(engine.sent,[("force","my-app")])
+
+    def test_the_preview_of_a_stop_expires_and_counts_once(self):
+        preview=self.action("stop",id=self.id)
+        self.assertEqual(preview["fallback"],120)
+        with patch.object(controls,"stop_box",return_value=stopping.STOPPED) as stop:
+            end=controls.time.monotonic()+controls.PREVIEW
+            with patch.object(controls.time,"monotonic",return_value=end), \
+                    self.assertRaisesRegex(controls.ControlError,"vypršelo"):
+                self.action("stop",id=self.id,confirm=preview["confirm"])
+            with self.assertRaisesRegex(controls.ControlError,"vypršelo"):
+                self.action("stop",id=self.id,confirm=preview["confirm"])
+            stop.assert_not_called()
 
     def test_an_unknown_job_state_in_the_preview_needs_a_clear_check_later(self):
         cid=self.live[self.a][1]

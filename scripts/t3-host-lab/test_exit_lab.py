@@ -1,5 +1,5 @@
 """Offline checks for a confirmed, ordered Lab shutdown. No live processes."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 import sqlite3
 import sys
@@ -16,6 +16,7 @@ import routing
 import stacks
 import stopping
 import t3
+from test_stopping import Engine, wait_for, window
 
 
 class Shutdown(unittest.TestCase):
@@ -87,13 +88,16 @@ class Shutdown(unittest.TestCase):
         self.job.return_value = True
         with self.assertRaises(controls.ControlError):
             self.shutdown.request(token)
-        self.job.side_effect = RuntimeError()
-        with self.assertRaises(controls.ControlError):
-            self.plan()
-        self.assertEqual(self.log, [])
-        self.job.side_effect = None
+        # An unknown state is said in the preview, and only that preview allows it.
         self.job.return_value = False
-        self.shutdown.request(self.plan())
+        token = self.plan()
+        self.job.side_effect = RuntimeError()
+        with self.assertRaisesRegex(controls.ControlError, "Jobs"):
+            self.shutdown.request(token)
+        preview = self.shutdown.request({})
+        self.assertEqual(([item["job"] for item in preview["items"]], preview["fallback"]), ([None, None], 120))
+        self.assertEqual(self.log, [])
+        self.shutdown.request({"confirm": preview["confirm"]})
         self.assertCountEqual(self.log[:2],[self.a,self.b])
         self.assertEqual(self.log[2:], ["lab","guard"])
 
@@ -213,7 +217,7 @@ class Shutdown(unittest.TestCase):
                 self.assertEqual(self.operation()["rows"][0]["state"], stopping.UNTOUCHED)
         self.assert_lab_runs()
 
-    def test_a_worker_at_its_lock_does_not_stop_after_the_failure_of_another(self):
+    def test_the_failure_of_one_leaves_a_worker_at_its_lock_alone(self):
         self.stop.side_effect = self.real_stop_box
         token, waiting = self.plan(), threading.Event()
         failed, stopped = self.when_settled("boxa-a"), []
@@ -223,17 +227,19 @@ class Shutdown(unittest.TestCase):
                 waiting.set()
                 self.assertTrue(failed.wait(5))
             yield
-        def stop(name, *_):
+        def stop(name, *_, **__):
             stopped.append(name)
+            if name == "boxa-b":
+                return stopping.STOPPED, ""
             self.assertTrue(waiting.wait(5))
             raise stopping.Problem(stopping.UNVERIFIED)
         with patch.object(t3, "lock", lock), patch.object(stopping, "stop", side_effect=stop), \
-                self.assertRaisesRegex(controls.ControlError, "nezdařil u a.*Nedotčené Boxy · b"):
+                self.assertRaisesRegex(controls.ControlError, "nezdařil u a. [^·]*$"):
             self.shutdown.request(token)
-        self.assertEqual(stopped, ["boxa-a"])
+        self.assertEqual(stopped, ["boxa-a", "boxa-b"])
         self.assert_lab_runs()
 
-    def test_a_failure_during_a_slow_check_prevents_the_next_stop(self):
+    def test_a_failure_during_a_slow_check_leaves_the_next_stop_alone(self):
         token, armed, checking = self.plan(), threading.Event(), threading.Event()
         failed, during = self.when_settled("boxa-a"), []
         self.current.side_effect = lambda *_: armed.set()     # the last step before the first stop
@@ -246,13 +252,101 @@ class Shutdown(unittest.TestCase):
         self.job.side_effect = job
         def stop(root, expected, gate, *, strict):
             self.log.append(root)
+            if root == self.b:
+                return stopping.STOPPED
             self.assertTrue(checking.wait(5))
             raise stopping.Problem(stopping.UNVERIFIED)
         self.stop.side_effect = stop
-        with self.assertRaisesRegex(controls.ControlError, "nezdařil u a.*Nedotčené Boxy · b"):
+        with self.assertRaisesRegex(controls.ControlError, "nezdařil u a. [^·]*$"):
             self.shutdown.request(token)
-        self.assertEqual((self.log, during), ([self.a], [stopping.UNVERIFIED]))
+        self.assertEqual((self.log, during), ([self.a, self.b], [stopping.UNVERIFIED]))
         self.assert_lab_runs()
+
+    # --- The recovery of a stalled stop -------------------------------------------
+
+    def recovery(self, **stalls):
+        """Real stops with a fake CLI in which these Boxas stall."""
+        self.stop.side_effect = self.real_stop_box
+        self.live = {root: (name, str(n)*64, start) for n, (root, (name, _, start)) in enumerate(self.live.items(), 1)}
+        engine = Engine(list(self.live.values())).patched(self)
+        for name, reason in stalls.items():
+            engine.script[name, "report-stalls"] = Engine.stalls(reason)
+        self.enterContext(patch.object(t3, "lock", side_effect=lambda _: nullcontext()))
+        self.enterContext(patch.object(controls, "inventory", side_effect=lambda: (
+            {}, list(engine.boxes.values()).count("running"))))
+        self.shutdown.stop_guard = lambda: self.log.append("guard")
+        self.answer = []
+        token = self.plan()
+        def run():
+            try:
+                self.answer.append(self.shutdown.request(token))
+            except controls.ControlError as exc:
+                self.answer.append(str(exc))
+        threading.Thread(target=run, daemon=True).start()
+        return engine
+
+    def test_a_quit_ends_by_itself_in_order_after_the_countdown(self):
+        self.shared.side_effect = lambda: self.log.append("shared") or True
+        self.app.side_effect = lambda: self.log.append("window") or "b"*32
+        engine = self.recovery(a="cleanup-silent")
+        window("a")
+        wait_for(lambda: engine.sent == [("stop", "b")])
+        self.assertEqual(self.log, [])
+        self.now += 120
+        result = wait_for(lambda: self.answer)[0]
+        self.assertEqual(result, {"closed": True, "stopped": 2, "windowTag": "b"*32})
+        self.assertEqual(engine.sent, [("stop", "b"), ("force", "a")])
+        self.assertEqual(self.log, ["shared", "lab", "guard", "window"])
+        self.assertTrue(self.shutdown.closed)
+
+    def test_a_quit_with_a_busy_lab_a_new_job_or_a_cancel_leaves_the_lab(self):
+        def run():
+            self.db.execute("INSERT INTO orchestration_v2_projection_runs VALUES(NULL)")
+        def job():
+            self.job.side_effect = lambda _: True
+        def cancel():
+            stopping.RECORD.choose({"choice": "cancel", "operation": self.operation()["id"]})
+        for what, text in ((run, "T3 ještě pracuje"), (job, "ještě běží Job"), (cancel, "zrušené.*T3 Lab běží dál")):
+            with self.subTest(text):
+                self.live = {self.a: ("boxa-a", "123", "t1"), self.b: ("boxa-b", "456", "t2")}
+                self.db.execute("DELETE FROM orchestration_v2_projection_runs")
+                self.job.side_effect = None
+                engine = self.recovery(a="probe-lost", b="probe-lost")
+                window("a"), window("b")
+                what()
+                if what is not cancel:
+                    self.now += 120
+                answer = wait_for(lambda: self.answer)[0]
+                self.assertRegex(" ".join([answer] + [row["text"] for row in self.operation()["rows"]]), text)
+                self.assertEqual({row["state"] for row in self.operation()["rows"]}, {stopping.CANCELLED})
+                self.assertEqual(engine.sent, [])
+                self.assertEqual(self.log, [])
+        self.shared.assert_not_called()
+        self.assert_lab_runs()
+
+    def test_a_quit_with_an_uncertain_emergency_stop_leaves_the_lab(self):
+        engine = self.recovery(a="probe-silent")
+        engine.script["a", "emergency"] = Engine.says(None, "emergency sent")
+        window("a")
+        self.now += 120
+        self.assertRegex(wait_for(lambda: self.answer)[0], "nezdařil u a. Nouzové zastavení bylo odeslané")
+        self.assertEqual([run[1] for run in engine.runs].count("emergency"), 1)
+        self.assertEqual(self.log, [])
+        self.assert_lab_runs()
+
+    def test_an_open_access_keeps_the_window_after_a_quit(self):
+        self.app.return_value = "b"*32
+        def warns(root, expected, gate, *, strict):
+            stopping.RECORD.warn(expected[0], ["display-grant"])
+            self.live.pop(root)
+            return stopping.STOPPED
+        self.stop.side_effect = warns
+        del self.live[self.b]
+        result = self.shutdown.request(self.plan())
+        self.assertEqual((result["closed"], result["cleanup"][0]["name"], result["cleanup"][0]["kinds"]),
+                         (True, "a", ["display-grant"]))
+        self.assertNotIn("windowTag", result)
+        self.app.assert_not_called()
 
     def test_any_operation_since_the_preview_voids_the_confirmation(self):
         self.shutdown.stop_guard = Mock()

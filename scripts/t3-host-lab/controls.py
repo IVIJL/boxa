@@ -1,5 +1,6 @@
 """Boxa controls for the authenticated Lab picker. Targets come from the host."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 import hmac
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import subprocess as sp
+import time
 
 import lab_activity
 import projects
@@ -18,6 +20,9 @@ import t3
 import t3_web
 import wsl_terminal
 import wake
+
+
+PREVIEW = 120   # s for which a confirmation that allows an emergency stop is valid
 
 
 def targets():
@@ -77,13 +82,18 @@ def job_state(cid):
         return None
 
 
-def check_job(cid, confirmed):
+def check_job(cid, confirmed, fallback=False):
     """Refuse a stop that would end a Job which the person did not confirm.
-    `confirmed` is the state in the preview.
+    `confirmed` is the state in the preview. With `fallback` an unknown state stalls
+    the stop, unless a Job or the unknown state was confirmed.
 
     Yes or no does not show that one running Job was replaced by another without
     a gap. A Job that begins between this check and `Popen` is not seen."""
     job = job_state(cid)
+    if job is None and fallback:
+        if confirmed is not False:
+            return
+        raise stopping.Stall("job")
     if job is None:
         raise stopping.Problem(stopping.UNTOUCHED, "Stav Boxa Jobs nelze ověřit. Boxa zůstala beze změny.")
     if job and confirmed is not True:
@@ -124,20 +134,43 @@ def worktree_overview(root):
         raise ControlError("Přehled worktrees se nepodařilo načíst. Ověř Git v Boxě.") from None
 
 
+def ready_box(root, expected, gate, last=None):
+    """The checks right before the CLI run. For a stop with a recovery a Boxa that does
+    not answer is a stall. An answer that does not fit stays a refusal."""
+    try:
+        current(root, expected)
+    except (OSError, sp.SubprocessError):
+        if not gate.fallback:
+            raise
+        raise stopping.Stall("inside") from None
+    # Work can have begun while this waited for the lock.
+    gate.check(root, expected)
+    if last:
+        last()
+
+
+@contextmanager
+def rescue_box(expected, verify):
+    """The lock and the last look at the work for a step after a recovery window.
+    `verify` refuses new work. What it cannot find out in a Boxa that does not answer
+    was confirmed with the preview, which says so, and shown in the window."""
+    with t3.lock(expected[0]):
+        with suppress(stopping.Stall):
+            verify()
+        yield
+
+
 def stop_box(root, expected, gate, *, strict=False, last=None):
     """Stop exactly the confirmed start of a Boxa. Returns how it ended, and
     raises when it did not end or that is not certain. With `strict` a cleanup
     error raises too. `last` is a slow check that belongs only here, under the
     lock, and not in the serial loop of `stop_many`. It raises to refuse."""
     with t3.lock(expected[0]):
-        current(root, expected)
-        # Work can have begun while this waited for the lock.
-        gate.check(root, expected)
-        if last:
-            last()
+        ready_box(root, expected, gate, last)
         # The CLI checks the ID and the start again and keeps its inner shutdown
         # and volume handling. It never falls back to a name or a picker.
-        state, text = stopping.stop(*expected, gate.start)
+        turn = {"turn": gate} if gate.fallback else {}
+        state, text = stopping.stop(*expected, gate.start, **turn)
     if state not in stopping.ENDED or (strict and state not in stopping.SUCCESS):
         raise stopping.Problem(state, text)
     return state
@@ -188,6 +221,7 @@ def thread_terminal(body, auto):
 class Manager:
     def __init__(self, secret):
         self.secret = secret
+        self.previews = {}  # when the ones that allow an emergency stop expire
         self.stacks = stacks.Stacks()
 
     def open_started(self, root, cid):
@@ -223,7 +257,7 @@ class Manager:
         with ThreadPoolExecutor(max_workers=4) as pool:
             rows = list(pool.map(row, catalog.items()))
         return {"docker": docker, "projects": rows, "unmanaged": total - sum(p["running"] for p in rows),
-                "operation": stopping.RECORD.view()["operation"]}
+                "operation": None, "cleanup": [], **stopping.RECORD.view()}
 
     def perform(self, path, body):
         if path == "/worktrees" and set(body) == {"id"}:
@@ -268,26 +302,54 @@ class Manager:
         if action != "stackStop":  # the Boxa and its Jobs go on there
             for item, job in zip(items, stopping.each(job_state, [live[root][1] for root in roots])):
                 item["job"] = job
-        snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots]]
+        # A stalled stop can end by force, see stopping.py. The confirmation says so and
+        # is about it too. A restart and a stop of the stack never get that far.
+        fallback = action in ("stop", "stopAll")
+        snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots], fallback]
         def confirmation(operation):
             return operation + "." + t3_web.sign(self.secret, "controls:" + json.dumps([operation, *snapshot]))
 
         if "confirm" not in body:
             operation = secrets.token_hex(8)
-            return {"confirm": confirmation(operation), "operation": operation, "items": items,
-                    "unmanaged": total-len(items) if action=="stopAll" else 0}
+            preview_of = {"confirm": confirmation(operation), "operation": operation, "items": items,
+                          "unmanaged": total-len(items) if action=="stopAll" else 0}
+            if fallback:
+                now = time.monotonic()
+                self.previews = {key: end for key, end in self.previews.items() if end > now}
+                self.previews[operation] = now + PREVIEW
+                preview_of["fallback"] = stopping.WINDOW
+            return preview_of
         token = body["confirm"]
         operation = token.partition(".")[0] if isinstance(token, str) else ""
         if (not re.fullmatch("[0-9a-f]{16}", operation)
                 or not hmac.compare_digest(token.encode(), confirmation(operation).encode())):
             raise ControlError("Změnil se seznam Box nebo aktivita agentů. Zkontroluj ho a potvrď znovu.")
+        if fallback and self.previews.pop(operation, 0) <= time.monotonic():
+            raise ControlError("Potvrzení vypršelo. Zkontroluj Boxy a potvrď znovu.")
         if action == "stackStop":
             self.stacks.stop(current(chosen, live[chosen]), chosen)
             return {}
 
         seen = dict(zip(roots, items))
+        def job(root, expected):
+            check_job(expected[1], seen[root]["job"], fallback)
+
         def stop(root, expected, gate):
-            return stop_box(root, expected, gate, last=lambda: check_job(expected[1], seen[root]["job"]))
+            return stop_box(root, expected, gate, last=lambda: job(root, expected))
+
+        def no_new_work(root, expected):
+            # What ran in the preview may have ended with the services inside.
+            if activity(root) not in (False, seen[root]["working"]):
+                raise stopping.Problem(stopping.SKIPPED)
+            job(root, expected)
+
+        def stopped(states):
+            kept = [root.name for root in roots if states[root] == stopping.KEPT]
+            return {"stopped": len(roots)} | ({"kept": kept} if kept else {})
+
+        recovery = {"rescue": lambda root, expected, _: rescue_box(expected, lambda: no_new_work(root, expected)),
+                    "look": lambda root, expected, gate: ready_box(root, expected, gate, lambda: job(root, expected)),
+                    } if fallback else {}
 
         def start(states):
             if states[chosen] != stopping.STOPPED:
@@ -300,4 +362,4 @@ class Manager:
         return stopping.stop_many(action, [(root, live[root]) for root in roots], stop,
                                   lambda root, _: activity(root) == seen[root]["working"], operation=operation,
                                   failure=unstarted,
-                                  then=start if action == "restart" else lambda _: {"stopped": len(roots)})
+                                  then=start if action == "restart" else stopped, **recovery)

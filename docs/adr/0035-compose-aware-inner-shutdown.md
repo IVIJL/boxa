@@ -699,3 +699,87 @@ Proven only with a fake `docker` and a clock from a file, in
 `tests/test_stop_recovery_pty.py` and `tests/stop-recovery.sh`. Not verified: a real
 engine, a terminal of WSL or of a desktop on a host, and a suspend. If the shell of such a
 terminal does not lead its session, there is no window and the stop ends as before.
+
+## Eleventh amendment (2026-12-29): the recovery of a stop from T3 Lab
+
+A stop that was confirmed in T3 Lab and got stuck ended as unknown, and its owner had to
+go on in a terminal. A stop, a stop of all and a quit now get the recovery window of the
+tenth amendment in the panel of the Lab, with the same 120 s, the same new look every
+15 s and the same single emergency stop at the end. A Restart, the Compose stack, power
+events, a closed tab and new starts do not.
+
+**Who does what.** The Lab is the controller: it has the consent, the clock
+(`CLOCK_MONOTONIC`, 5 s at most for a gap), the window of each Project and the only
+decision. Each action on a Container is one run of the CLI, which reads and proves the
+target again from the ID and the start time of the confirmation. The internal form of the
+seventh amendment has one of these at its end instead of `--report-stalls`:
+
+| Step | Does | Last line of the report |
+| --- | --- | --- |
+| `--recovery-check` | the whole proof from outside, without a word from inside | `eligible <directory>`, `recheck ended` or `blocked <why>` |
+| `--recovery-look <reason> <number> <by hand>` | one new look, only reads | `recheck <state>` |
+| `--recovery-resume <ready, ended or done-<status>>` | the rest of the ordinary stop | `result <word>`, also after a new `stalled` |
+| `--recovery-emergency <directory>` | the proof again, the same directory, then the confirmed half of `--force` | `recheck ended`, or `emergency <word>` after `emergency sent` |
+
+`blocked docker`, `blocked state` and `blocked owner` are new lines: no usable answer of
+Docker, a Container that does not run, for example a paused one, and one that is not
+verified as that of the Project. Another run or none gives `result changed` or `result
+gone`. The steps are not in the help. Any other shape is refused before a Docker call,
+and in a Box all of them are.
+
+**What opens a window.** The reasons of the tenth amendment, and three that only the Lab
+can see: the look at the identity inside the Boxa got no answer, the state of Jobs got
+lost after the confirmation, and a run of the CLI was over its limit before its outer
+stop. A wrong answer about the identity still refuses. If the Boxa turns out to have
+ended before its identity was seen inside, it is left as it is and not removed.
+
+**One decision.** The end of the preparation, a cancel, the choice and the end of the
+countdown are taken in this order, by one thread for each Project. The start of a CLI run
+and a cancel exclude each other, so one of them is first. A cancel ends a run that has not
+reported its outer stop. After `step outer` or `emergency sent` it only watches. The Lab
+counts a stop as sent also when the report of that run is not usable, and sends no second
+one. What it says at the end comes from a new look at the ID and the start time.
+
+- **Without the proof from outside** there is no countdown. The panel says why and looks
+  again for 120 s. Then this Project ends as not verified, without a stop.
+- **Right before the emergency stop** the lock of the Container is taken and the Lab asks
+  for new work and Jobs once more. New work prevents it. A state of Jobs that a silent
+  Boxa cannot give does not, because the confirmation or the window has named it.
+- **The limit of a run.** 480 s, or the longest time that the run says for itself plus
+  30 s. A run over its limit gets a window only when its report is valid and has no outer
+  stop. So the budget neither hides a decision nor leads to a second stop.
+- **Places.** Three runs at the same time stay the most. A Project in a window has none.
+  The rest of a recovery goes before the Projects that have not begun.
+
+**What a process of the same user could do before, and can do now.** Before: anyone who
+can run `boxa` on the host as its user can also run `docker stop` and `docker kill`, or
+drive a terminal and type the name for `--force`. `boxa` itself had no form that sent an
+emergency stop without a terminal. Now: `--recovery-emergency` is such a form. It cannot
+check that a person agreed, and it says so in the code. It gives such a process nothing that
+`docker stop -t 10 <ID>` did not, and it does less: only a running Container that is
+proven to be that of the named Project, with the expected ID, start time and directory,
+once, without a removal. It is not for a user or a script, and there is no batch form.
+From inside a Box nothing changes: there is no Docker of the host, `boxa` refuses the form,
+and no tool of the Lab for agents leads to it. The Lab itself is a trusted host
+application (ADR 0039). Its login, origin check and confirmation protect its own path only.
+
+**What this replaces**, only for these three actions of T3 Lab:
+
+- Seventh amendment: "Exactly these shapes" has the four steps above. "T3 Lab runs three
+  of these at the same time at most, each with its own 480 s" has the longer limit above.
+  "Rejected: ... a longer wait of the Lab" is taken back for a stop that announces it.
+- Tenth amendment: "`--expect-id`" and "The two flags of the seventh amendment never open
+  a window" stay true for the CLI. The Lab has the window. "There is no flag and no
+  variable that opens the window or skips a check" stays true too: no step skips one.
+- Fifth amendment, as in the tenth: the typed name is not the only consent. In the Lab it
+  is the confirmation of the preview.
+
+**Limits.** The lock for the actions of the picker stays held during a window, so a
+start or a stop of another Project from the picker is refused as busy until its end. A Lab that ends loses its windows and
+sends nothing more. The race of the tenth amendment stays. New work in T3 is seen at the
+last check and not during the countdown.
+
+Proven only with a fake CLI, a fake `docker` and a simulated clock, in
+`scripts/t3-host-lab/test_stopping.py`, `test_controls.py`, `test_exit_lab.py`,
+`test_picker.cjs` and `tests/test_stop_recovery_pty.py`. Not verified: a real engine, a
+real browser, a running Lab and a suspend.

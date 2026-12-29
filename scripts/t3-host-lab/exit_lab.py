@@ -1,4 +1,5 @@
 """Confirmed shutdown for the authenticated Lab picker, under its mutation lock."""
+from contextlib import suppress
 import errno
 import fcntl
 import hmac
@@ -11,7 +12,7 @@ import subprocess as sp
 import time
 
 import controls
-from controls import ControlError
+from controls import ControlError, PREVIEW
 import launch
 import lab_activity
 import projects
@@ -43,12 +44,11 @@ def require_idle():
 
 
 def require_no_job(cid):
-    try:
-        busy = lab_activity.has_job(cid)
-    except (OSError, ValueError, RuntimeError, sp.SubprocessError):
-        raise ControlError("Stav Boxa Jobs nelze ověřit. Zkus to později.") from None
-    if busy:
+    """Refuse with a known Job. False, or None when that cannot be verified."""
+    job = controls.job_state(cid)
+    if job:
         raise ControlError("V Boxě ještě běží Job. Nech ho doběhnout a zkus to znovu.")
+    return job
 
 
 def verify_server(pid):
@@ -120,27 +120,33 @@ class Shutdown:
         if total != len(targets):
             raise ControlError("Některé Boxy jsou mimo katalog. Zkontroluj je přes boxa ls.")
         snapshot = [(root, live[root]) for root in targets]
-        stopping.each(lambda target: require_no_job(target[1][1]), snapshot)
+        jobs = stopping.each(lambda target: require_no_job(target[1][1]), snapshot)
         if not body:
             token = secrets.token_hex(32)
             operation = secrets.token_hex(8)
-            self.pending = (token, snapshot, time.monotonic() + 120, stopping.RECORD.id, operation)
-            return {"confirm": token, "operation": operation, "items": [
-                controls.preview(root, live[root], False) | {"job": False} for root in targets]}
+            self.pending = (token, snapshot, time.monotonic() + PREVIEW, stopping.RECORD.id, operation, jobs)
+            return {"confirm": token, "operation": operation, "fallback": stopping.WINDOW, "items": [
+                controls.preview(root, live[root], False) | {"job": job} for root, job in zip(targets, jobs)]}
         if (not previous or not hmac.compare_digest(previous[0].encode(), body["confirm"].encode())
                 or previous[1] != snapshot or time.monotonic() > previous[2]
                 # Any other operation since the preview voids it, whatever its result.
                 or previous[3] != stopping.RECORD.id):
             raise ControlError("Potvrzení vypršelo nebo se Boxy změnily. Zkontroluj je znovu.")
+        if any(job is None and before is False for job, before in zip(jobs, previous[5])):
+            raise ControlError("U některé Boxy už nejde ověřit stav Boxa Jobs. Zkontroluj ji a potvrď znovu.")
+        unknown = {root for root, job in zip(targets, previous[5]) if job is None}
         # Verify the full set before stopping the first Boxa. stop_box repeats
         # the identity check under each individual Container's lock.
         def verify(target):
             projects.check_root(target[0])
-            controls.current(*target)
+            # One that does not answer has its recovery later. A wrong answer refuses.
+            with suppress(OSError, sp.SubprocessError):
+                controls.current(*target)
 
-        def admit(_, expected):
+        def admit(root, expected):
             require_idle()
-            require_no_job(expected[1])
+            if require_no_job(expected[1]) is None and root not in unknown:
+                raise stopping.Stall("job")
 
         def end_lab(_):
             with stopping.step("Kontrola před ukončením T3 Lab neprošla, proto se neukončil."):
@@ -154,12 +160,20 @@ class Shutdown:
                     self.stop_guard()
 
         stopping.each(verify, snapshot)
-        # The first problem leaves the rest of the Boxas and the Lab as they are.
+        # A problem of one Boxa leaves the others alone, but the Lab goes on. New work
+        # in T3, a Job or a cancel begins no further stop.
         stopping.stop_many("quit", snapshot,
                            lambda root, expected, gate: controls.stop_box(root, expected, gate, strict=True),
-                           admit, halt=True, operation=previous[4], then=end_lab)
+                           admit, halt=True, operation=previous[4], then=end_lab,
+                           rescue=lambda root, expected, gate: controls.rescue_box(
+                               expected, lambda: gate.check(root, expected)),
+                           look=controls.ready_box)
         self.closed = True
         result = {"closed": True, "stopped": len(snapshot)}
+        left = stopping.RECORD.cleanup()
+        if left:
+            # An access that is still open on the host. The window shows it and stays.
+            return result | {"cleanup": left}
         tag = app_close_tag()
         if tag:
             result["windowTag"] = tag
