@@ -149,6 +149,11 @@ never asks for a password.
 | `docker rm`, `docker volume rm` | 10 s each |
 | Stop of idle Traefik and DNS | 25 s each |
 | Closeout notification of `--all --reason` | 10 s |
+| [Recovery window](#recovery-window), only when a step inside could not finish | 120 s for a person, a new look every 15 s |
+
+The limits are not added up to one fixed wait. The recovery window starts only after a
+step inside could not finish, and the 120 s in it do not depend on the 120 s of the inner
+cleanup, on the time a Quit preview of T3 Lab stays valid, or on the 480 s below.
 
 The configured grace is the largest sum of stop grace periods in one group. A
 group is one Compose project, or all unmanaged Inner containers together. A
@@ -197,14 +202,16 @@ for these states. If it still runs, the result is `UNKNOWN`: the step may still
 run inside, so nothing more is done to the Container, no data is deleted and the
 cleanup is not run a second time. The client statuses 123 and 124 are reserved for
 "no answer in time", so with them the result is `UNKNOWN` also after a complete
-message.
+message. When you typed the stop yourself, the [recovery window](#recovery-window)
+comes instead of that end.
 
 The helper of the Boxa checkout is used only for a Container that has none, as
 with an image from before the helper. Only a proven absence counts: nothing is at
 the path, and its directory can be searched. If the helper is there but cannot be
 used, for example because it is empty or not executable, or if there is none at
 all, no cleanup ran. That is not a failed cleanup: the Container is not stopped
-or removed and no data is deleted. The message has a command to check it.
+or removed and no data is deleted. The message has a command to check it. A stop that
+you typed yourself opens the recovery window here too.
 
 ### Checks of the target
 
@@ -413,6 +420,8 @@ Limits:
 
 ### Outcomes
 
+This is the end without a [recovery window](#recovery-window).
+
 | Situation | What happens | Exit |
 | --- | --- | --- |
 | Ended and removed | `Stopped:` | 0 |
@@ -440,7 +449,8 @@ Limits:
 `UNKNOWN` does not mean that Docker cancelled anything. Check the Container with
 the command that `boxa stop` prints, for example
 `docker inspect -f '{{.State.Status}}' <full ID>`, and run `boxa stop <project>`
-again. Nothing is forced and nothing is tried again by itself. An Allow-for or
+again. Outside of the recovery window nothing is forced and nothing is tried again by
+itself. An Allow-for or
 Agent-browser closeout without an answer is named and does not change the
 outcome. With `--all` every Container has its own worker, so a silent one costs
 its own limits. A Container that failed does not go on to its next step, and the
@@ -493,6 +503,46 @@ used only when the Project has logs there. Logs that could not be deleted, and a
 directory that could not be read, get a warning. To delete them, run
 `sudo -v && boxa remove <project>`.
 
+## Recovery window
+
+When you type `boxa stop <project>`, `boxa stop` or `boxa stop --all` at the prompt of a
+terminal on the host, a shutdown that cannot finish inside a Container does not end
+with an unknown result. It says why, and the last line counts down 120 s:
+
+```
+Emergency stop in: boxa-app 118 s  [r] check again  [s] stop now  [c] cancel
+```
+
+It opens when the check of the inner Docker, the check for the helper or the cleanup got
+no answer in its limit or lost its result, when the stop grace of the Inner containers
+cannot be read, and when no helper can run. A healthy stop, also a slow one within its
+limit, never shows it. A cleanup that says that it failed goes on as described above.
+
+- **r** looks again now. Boxa also does that every 15 s. When the Container answers, has
+  ended, or the cleanup has left its result, the ordinary stop goes on at once. No cleanup
+  is run a second time.
+- **s** sends the emergency stop now. With several Projects press the number of one.
+- **c**, `q` or Ctrl+C cancels the whole command, also for the Projects that were still
+  going on. It says for each one what was already sent. Nothing is started again.
+- **No answer** in 120 s sends the [emergency stop](#emergency-stop) to that Container:
+  one `docker stop` with a grace of 10 s, never a second one. The Container and all volumes
+  are kept. The exit status is 0 only when the end is confirmed.
+
+If only the connection to a running cleanup was lost, its services keep the rest of their
+time limit first, and the 120 s come after it. With several Projects the healthy ones go on
+meanwhile, and each waiting one has its own countdown.
+
+Before the window and again right before the stop the Container must pass all checks of the
+emergency stop, with the same ID, the same start time and the same Project directory. If
+one does not fit or Docker does not answer, there is no emergency stop and the message
+says why.
+
+There is no window for `--clean`, `--reason`, `boxa remove`, T3 Lab, a command in a script,
+in a pipe or in the background, a command in a shell that you started inside another
+shell, `ssh <host> boxa stop`, and on macOS, which has no monotonic clock that `boxa` can
+read. These end as before and name the check and the rerun. Closing the terminal or
+killing `boxa` never sends an emergency stop.
+
 ## Emergency stop
 
 ```
@@ -501,8 +551,9 @@ boxa stop <project> --force
 
 This is the last resort for the running Container of one Project that does not
 answer, when `boxa stop <project>` ends with `UNKNOWN` again and again. It does not
-prevent anything, and it needs a Docker that still answers. Nothing in Boxa calls
-it by itself.
+prevent anything, and it needs a Docker that still answers. Only the
+[recovery window](#recovery-window) of a stop that you typed yourself uses the same
+stop.
 
 It works only on the host and on a terminal. Where `/etc/boxa/identity.json` exists,
 it is a Boxa Container and not the host. The name must be the exact name of the

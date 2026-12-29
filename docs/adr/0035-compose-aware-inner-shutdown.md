@@ -571,3 +571,131 @@ and in the third one "for a batch only names of Projects".
 
 Proven only with a fake `docker`, in `tests/stop-bounds.sh` and
 `tests/test_stop_name_pty.py`. Not verified: a real Container with such a name.
+
+## Tenth amendment (2026-12-29): the recovery window of an interactive stop
+
+An ordinary stop that lost sight of the shutdown inside a Container ended as unknown.
+Its owner then had to know `--force` and to type it. Now the stop that an owner typed on
+the host goes on to a **recovery window**: it says why it waits, counts down 120 s and
+offers a new look, the emergency stop at once, and a cancel. When the 120 s end without
+an answer, that Container gets the emergency stop of the fifth amendment. The code is in
+[`lib/stop-recovery.sh`](../../lib/stop-recovery.sh).
+
+**What opens it.** Only a step inside whose end is not known, or that could not start:
+
+| Reason in the report | Situation |
+| --- | --- |
+| `probe-silent`, `probe-lost` | the check of the inner Docker gave no answer in time, or its result got lost |
+| `grace-unreadable` | the configured stop grace cannot be read in full |
+| `helper-silent`, `helper-lost` | the same as the first row for the check for the helper |
+| `helper-unusable`, `helper-missing`, `helper-failed` | no helper can be used, there is none, or it did not start (126, 127) |
+| `cleanup-silent`, `cleanup-lost` | the cleanup gave no answer in time, or its result got lost |
+
+No step inside is made shorter for it, so a healthy stop has no prompt, no sleep and no
+new wait. A cleanup that acknowledged its failure keeps the outer stop, the removal and
+the error. An unlimited stop timeout is refused as before. An unknown result of the
+outer stop or of a later step never opens a window.
+
+**Who gets it.** A terminal does not prove a person, because a program can open one. The
+rule is the way an interactive shell starts a command that was typed at its prompt:
+
+- on the host, with a terminal for the answer and for stdout
+- the process leads its own process group, that group is in the foreground of the
+  terminal, and its parent is the leader of the session
+- one Project, the picker or `--all`, without `--clean`, `--reason`, `--expect-id` and
+  `--force`. The two flags of the seventh amendment never open a window.
+
+So a script, also one with `set -m`, a pipe, a background job, a tool that opens a
+terminal for `boxa` alone, `boxa remove`, a restart and the cleanup of MCP keep the end
+they had. So do three uses by real people: a shell inside another shell,
+`ssh -t <host> boxa stop` and macOS, which has no `/proc/uptime`. This is the safe side.
+The limit: a program that drives an interactive shell on a terminal looks like a person.
+It could type the name for `--force` just as well, so it gets no new power. There is no
+flag and no variable that opens the window or skips a check.
+
+**One decider.** The main shell alone reads the terminal, has the clock and decides, one
+event after another. The work runs in jobs without terminal input. Healthy Projects go
+on, and each stalled one has its own window. The end of the preparation, a cancel, the
+choice and the end of the countdown are taken in this order when they come together, and
+only one place starts the emergency stop. So there is one winner and at most one outer
+stop for each Container.
+
+- **Proof.** Before the window the target must pass the whole identity of the fifth
+  amendment, with the ID and the start time of the first listing. At the end the same is
+  asked again, and both looks at a translated path must find the directory of the look
+  before the window. Then the confirmed half of `--force` runs unchanged, with its second
+  query and its second look. If anything does not fit, no window opens or no stop is sent.
+- **Trustworthy end.** A new look comes every 15 s or by hand. It only reads. A probe or a
+  helper that answers lets the ordinary stop go on, whose cleanup had not started. After
+  a cleanup that started, an answering Container says nothing about it, and it is never
+  run again. Its wrapper therefore leaves its status in `/tmp/.boxa-stop-<number>` in the
+  Container before it acknowledges, and the look reads that. The helper that is streamed
+  from the checkout does not do this, because a stream that was cut could end with a
+  status that means nothing.
+- **Grace.** After `cleanup-lost` the services keep the rest of the limit of the cleanup,
+  which has the configured grace in it. The 120 s come after it.
+- **Clock.** Only `/proc/uptime` counts. Of a gap between two samples, as after a
+  suspend or Ctrl+Z, only 5 s count. A clock that cannot be read or goes back ends the
+  windows without an emergency stop.
+- **Keys.** What was typed before the window, a paste and an arrow key are no choice. A
+  cancel among several keys counts.
+- **Cancel** by `c`, `q` or Ctrl+C ends all work of the command and says for each
+  Container what had begun and whether an outer stop was sent. It starts nothing again. An
+  emergency stop that was sent is only watched to its end.
+- **Lost terminal or process.** A hang-up, TERM, SIGKILL, the end of the input or a move
+  out of the foreground is no consent. Nothing is started after it.
+- **After an uncertain result** there is no second stop, no `docker kill`, no removal and
+  no deletion. After an emergency stop the Container stays, and Traefik and DNS too.
+
+**Separate limits.** The limits of the steps before the outer stop, the 120 s of this
+window, the 120 s for which a Quit preview of T3 Lab is valid and the 480 s that T3 Lab
+waits for the CLI do not depend on each other and are not one after another.
+
+**Report.** `boxa stop <project> --expect-id <ID> --expect-started <StartedAt>
+--report-stalls` prints one more line before its `result`, and changes nothing else:
+
+| Rest of the line | Meaning |
+| --- | --- |
+| `stalled <reason> <n> <s> <number>` | a reason of the table above, its limit or status, the rest of the limit of the cleanup in s, and the number of the file with a late result |
+
+Without the flag the report is the one of the seventh amendment, because its reader
+refuses a line that it does not know. The jobs of the window use these lines too:
+
+| Rest of the line | Meaning |
+| --- | --- |
+| `eligible <direct or major:minor/inode>` | the evidence is complete, with the directory of a translated path |
+| `recheck <same, ready, ended or done-<status>>` | what a new look found |
+| `emergency sent` | right before the one outer stop, so from now on it may have reached Docker |
+| `emergency <stopped, pending, refused or unknown>` | its end |
+
+The reader takes only exactly these forms for a target that it knows. Anything else, or a
+`stalled` after the outer stop, ends all windows without an emergency stop.
+
+**What this replaces**, only for a stop that gets the window:
+
+- First amendment: "After an unknown result `boxa stop` does nothing more to that
+  Container. When the inner cleanup or the checks before it stay unknown, there is no
+  outer stop", and "Nothing is forced and nothing is tried again". No removal and no
+  deletion of data stays true.
+- Second amendment: "If the configured stop grace of the Inner containers cannot be read
+  in full, their cleanup does not start and the Container is not stopped", and "Like an
+  unknown result it ends the work on that target" for the unknown result only. An
+  unverified target still ends the work.
+- Third amendment: "In every other state the result is **unknown**: exit status 1, no
+  outer stop". No second cleanup stays true.
+- Fourth amendment: "It ends the work on that target with exit status 1: no outer stop",
+  for a cleanup that never ran.
+- Fifth amendment: "The exception exists only after a person typed the name of that one
+  Project on a terminal. Nothing in Boxa calls it by itself, no ordinary stop falls back
+  to it, and it has no batch form". `--force` itself and its typed name do not change.
+- Seventh amendment, for its own form: "Exactly these shapes" has the optional last flag
+  `--report-stalls`.
+
+**The race that stays.** Docker has no stop that depends on the start time. A Container
+that is started again between the last query and the stop is stopped, as with `--force`.
+A mount that changes after the last look is not seen.
+
+Proven only with a fake `docker` and a clock from a file, in
+`tests/test_stop_recovery_pty.py` and `tests/stop-recovery.sh`. Not verified: a real
+engine, a terminal of WSL or of a desktop on a host, and a suspend. If the shell of such a
+terminal does not lead its session, there is no window and the stop ends as before.

@@ -449,6 +449,11 @@ and only of a Project named in full. `boxa stop --clean` without a project asks
 you to type the name after you pick the Container. A project that has no
 Container is an error; `boxa remove` deletes the data of such a Project.
 --reason tags that run and raises a Closeout notification when it completes.
+When you type the command at the prompt of a terminal and the shutdown inside a
+Container cannot finish, `boxa stop` says why and counts down 120 s: press r to
+check again, s for the emergency stop now, c or Ctrl-C to cancel. Without an answer
+that Container gets the emergency stop below. A script, a pipe, a background job,
+--clean and --reason never do that.
 --force is an emergency stop, the last resort for the running Container of one
 Project that does not answer. It works only on the host and on a terminal, with
 the exact name of the Project and no other flag, and you type that name again to
@@ -456,7 +461,7 @@ confirm. Docker gets one `docker stop` with a grace of 10 s. Agents and terminal
 end, Inner containers get no Compose shutdown, and writes in progress can be lost.
 The inner cleanup, the closeout of Allow-for and Agent-browser and the archive of
 OOM events are skipped. The Container and all volumes are kept. It exits with 0
-only when the end is confirmed. An ordinary stop never does this by itself.
+only when the end is confirmed.
 After it, read the state and the logs with the two printed `docker` commands. To
 start the Container again, check that the printed Project path is still the folder
 of this Project, open that folder and only there run plain `boxa`, with no
@@ -533,6 +538,8 @@ BOXA_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # see lib/deadline.sh. Other commands start no deadline.
 # shellcheck source=lib/deadline.sh
 source "$BOXA_DIR/lib/deadline.sh"
+# shellcheck source=lib/stop-recovery.sh
+source "$BOXA_DIR/lib/stop-recovery.sh"
 if [ "${1:-}" = ls ]; then
     _boxa::deadline_start "$BOXA_LIST_TOTAL_MS"
     _boxa::bound_docker_calls
@@ -2991,6 +2998,7 @@ connection_record_local_port_conflicts() {
 # and also:
 #   stop_clean    true when the data of the Project is deleted too
 #   stop_failed   true when the command must end with 1
+#   stop_stalled  true when a target waits for its recovery
 #
 # A step has its own limits from lib/deadline.sh, asks for the identity again
 # before it changes something, and addresses the full ID. It returns 0 or one
@@ -3007,6 +3015,7 @@ BOXA_STOP_NO_GRACE=77    # no known limit for the inner cleanup
 BOXA_STOP_DATA_LEFT=78   # removed, but not all of its data was deleted
 BOXA_STOP_NO_HELPER=80   # no helper could run, so nothing was cleaned up inside
 BOXA_STOP_LEFT_ALONE=81  # a name of no Project and no proof that Boxa made it
+BOXA_STOP_STALLED=82     # the preparation cannot finish, the recovery goes on with it
 # Between run_inner_shutdown and prepare_container_for_stop only: the client of a
 # step ended without the acknowledgement from inside the Container.
 BOXA_STOP_NO_RESULT=79
@@ -3033,6 +3042,8 @@ _boxa::stop_settle() {
     case "$1" in
         0) ;;
         "$BOXA_STOP_FAILED") stop_failed=true ;;
+        # Neither an end nor a failure yet, lib/stop-recovery.sh decides.
+        "$BOXA_STOP_STALLED") stop_outcome="$1" stop_stalled=true ;;
         "$BOXA_STOP_GONE")
             # One that somebody else removed is stopped too, but its data stays.
             stop_outcome="$1"
@@ -3071,6 +3082,8 @@ _boxa::stop_phase() {
 #   boxa-stop 1 <full ID> long <longest time in s> <grace of the Inner containers in s>
 #   boxa-stop 1 <full ID> browser <processes|display-grant|firewall-rule|files|files-unknown|unknown>
 #                                              left of its Agent-browser session, one line for each
+#   boxa-stop 1 <full ID> stalled <reason> <number> <rest in s> <nonce>
+#                                              only when asked for, see _boxa::stop_stalled
 #   boxa-stop 1 <full ID> result <word>        the last line, exactly once
 #   boxa-stop 1 shared <ok|unclear>            only for `stop --shared-if-idle`
 #
@@ -3533,34 +3546,119 @@ _boxa::stop_show_inner_errors() {
     inner_errors=''
 }
 
-# Run the Compose-aware helper inside one Container. Containers created before
-# ADR 0035 do not have the installed helper yet; rebuilding the image does not
-# replace their existing root filesystem. Stream the helper from the current
-# host checkout in that mixed-version case so the explicit shutdown contract
-# also applies during upgrades. Only a proven absence allows that. A helper that
-# is there and cannot be used, or none at all, ends the work on the target: a
-# cleanup that never ran has not failed.
+# What happens when the preparation inside cannot finish and nothing confirms a
+# failure (ADR 0035, tenth amendment). Set only here and by the callers below:
+#   empty    say why and end the work on the target
+#   report   the same, and tell the caller of a verified stop with a `stalled` line
+#   window   only the line: the owner is at the terminal and the recovery goes on
+#   quiet    neither, for a look that changes nothing
+_BOXA_STOP_STALLS=''
+
+# Usage: _boxa::stop_stalled <reason> <number> <outcome>
+# The number is the time limit in seconds, the status of a helper that did not
+# start, or 0. $inner_rest is what is left of the time limit of a cleanup whose
+# client got lost. No outer stop was sent for the target before this.
+_boxa::stop_stalled() {
+    local stall_label stall_text stall_undone stall_check stall_next
+    [ "$_BOXA_STOP_STALLS" != quiet ] || return "$3"
+    _boxa::stop_show_inner_errors
+    [ -z "$_BOXA_STOP_STALLS" ] \
+        || _boxa::stop_report "$stop_id" stalled "$1" "$2" "$inner_rest" "$inner_nonce"
+    [ "$_BOXA_STOP_STALLS" != window ] || return "$BOXA_STOP_STALLED"
+    _boxa::stop_stall_text "$1" "$2"
+    _boxa::stop_note "$stall_label" "$stall_text" "$stall_undone" "$stall_check"
+    return "$3"
+}
+
+# The text for a reason. Sets stall_label, stall_text, stall_undone, stall_check
+# (empty: the state of the Container) and stall_next, what a person can do.
+# Usage: _boxa::stop_stall_text <reason> <number>
+_boxa::stop_stall_text() {
+    local helper=/usr/local/bin/boxa-shutdown-inner step='' list="docker exec -u node $stop_id docker ps -a"
+    stall_label=UNKNOWN stall_check=''
+    stall_undone="The inner cleanup was not started. The Container was not stopped or removed."
+    stall_next="boxa ls in another terminal shows its memory. End what blocks it there, then check again."
+    case "$1" in
+        probe-*) step="check of the inner Docker" ;;
+        helper-*) step="check for the shutdown helper" ;;
+        cleanup-*)
+            step="inner cleanup"
+            stall_undone="The Container was not stopped or removed."
+            stall_next="The cleanup can still finish by itself. In another terminal this shows what is left: $list"
+            ;;
+    esac
+    case "$1" in
+        probe-silent) stall_text="$stop_name did not answer within $2 s about its inner Docker." ;;
+        helper-silent) stall_text="$stop_name did not answer within $2 s about its shutdown helper." ;;
+        cleanup-silent)
+            stall_text="The inner cleanup of $stop_name did not finish within $2 s. It may still run inside the Container."
+            ;;
+        *-lost)
+            stall_text="The result of the $step of $stop_name was lost. It may still run inside the Container."
+            ;;
+        grace-unreadable)
+            stall_text="The configured stop grace of the Inner containers of $stop_name could not be read in full, so a safe time limit for their cleanup is not known."
+            stall_check="$list"
+            stall_next="Look at the Inner containers in another terminal: $list"
+            ;;
+        helper-unusable)
+            stall_label=ERROR
+            stall_text="The shutdown helper of $stop_name cannot be used, so its Inner containers were not shut down. It is there but empty or not an executable file, or its directory cannot be searched."
+            ;;
+        helper-missing)
+            stall_label=ERROR
+            stall_text="$stop_name has no shutdown helper of its own and this Boxa checkout has no readable one, so its Inner containers were not shut down."
+            printf -v stall_check 'ls -l %q' "$BOXA_DIR/scripts/shutdown-inner-containers.sh"
+            ;;
+        helper-failed)
+            # What bash gives for a command that it could not start, for example
+            # without its interpreter. The helper itself ends with 0 or 1.
+            stall_label=ERROR
+            stall_text="The shutdown helper of $stop_name could not be started (status $2), so it is not confirmed that its Inner containers were shut down."
+            stall_undone="The Container was not stopped or removed."
+            ;;
+    esac
+    case "$1" in
+        helper-unusable|helper-failed)
+            stall_check="docker exec -u node $stop_id ls -ld ${helper%/*} $helper" ;;
+    esac
+    case "$1" in
+        helper-unusable|helper-failed|helper-missing)
+            stall_next="Repair the helper, then check again. In another terminal: $stall_check" ;;
+    esac
+}
+
+# Read what the inner cleanup needs: the configured stop grace into inner_grace,
+# and which helper to run into inner_helper and inner_stdin. This only looks and
+# can be repeated.
+#
+# Containers created before ADR 0035 do not have the installed helper yet;
+# rebuilding the image does not replace their existing root filesystem. The helper
+# from the current host checkout is streamed in that mixed-version case so the
+# explicit shutdown contract also applies during upgrades. Only a proven absence
+# allows that. A helper that is there and cannot be used, or none at all, ends the
+# work on the target: a cleanup that never ran has not failed.
 #
 # The caller declares:
 #   inner_errors   errors that are held back. They are shown here, except before
 #                  BOXA_STOP_FAILED and BOXA_STOP_NO_RESULT, which the caller judges
-#   inner_step     the name of the last step, for a message
-#   inner_undone   what was not done when that step has no result
-run_inner_shutdown() {
+#   inner_step     the last step: probe, helper or cleanup
+#   inner_nonce    the number of the acknowledgements, new for every use
+#   inner_rest     what is left of the limit of a lost cleanup in s, otherwise 0
+#   inner_grace, inner_helper, inner_stdin
+_boxa::stop_inner_ready() {
     local installed_helper="/usr/local/bin/boxa-shutdown-inner"
     local checkout_helper="$BOXA_DIR/scripts/shutdown-inner-containers.sh"
-    local rc=0 grace limit_ms stdin_file=/dev/null
-    local inner_nonce="$BASHPID$RANDOM$RANDOM$RANDOM"
-    local untouched="The inner cleanup was not started. The Container was not stopped or removed."
-    local helper_check="docker exec -u node $stop_id ls -ld ${installed_helper%/*} $installed_helper"
-    local -a helper=("$installed_helper")
+    local rc=0
+    inner_nonce="$BASHPID$RANDOM$RANDOM$RANDOM"
+    inner_helper=("$installed_helper") inner_stdin=/dev/null inner_rest=0
 
     # The configured stop grace is read here and not by the installed helper, so
     # that it works with an image of any age. It is the largest sum in one group:
     # a Compose project, or all unmanaged Inner containers. Every listed one must
     # have its line, otherwise the limit of the cleanup could be too short. The
     # second read is for one that ended between the two calls.
-    inner_step="check of the inner Docker" inner_undone="$untouched"
+    inner_step=probe
     # shellcheck disable=SC2016 # Expanded by the bash in the Container.
     _boxa::stop_inner_step probe 'no-socket|no-daemon|grace-(0|[1-9][0-9]{0,8}|unreadable|unlimited)' \
         "$BOXA_STOP_READY_LIMIT_MS" /dev/null '
@@ -3609,35 +3707,32 @@ run_inner_shutdown() {
             ack "grace-$largest"
         fi' > /dev/null || rc=$?
     if [ "$rc" -eq "$BOXA_STOP_UNKNOWN" ]; then
-        _boxa::stop_show_inner_errors
-        _boxa::stop_note UNKNOWN \
-            "$stop_name did not answer within $((BOXA_STOP_READY_LIMIT_MS / 1000)) s about its inner Docker." "$untouched"
+        _boxa::stop_stalled probe-silent "$((BOXA_STOP_READY_LIMIT_MS / 1000))" "$rc" || return "$?"
     fi
     [ "$rc" -eq 0 ] || return "$rc"
     case "$_BOXA_STOP_ACK" in
         no-*) return "$BOXA_STOP_FAILED" ;;
         grace-unreadable)
-            _boxa::stop_show_inner_errors
-            _boxa::stop_note UNKNOWN \
-                "The configured stop grace of the Inner containers of $stop_name could not be read in full, so a safe time limit for their cleanup is not known." \
-                "$untouched" "docker exec -u node $stop_id docker ps -a"
-            return "$BOXA_STOP_NO_GRACE"
+            _boxa::stop_stalled grace-unreadable 0 "$BOXA_STOP_NO_GRACE" || return "$?"
             ;;
         grace-unlimited)
+            # A known grace without an end is never cut, so there is no recovery.
+            [ "$_BOXA_STOP_STALLS" != quiet ] || return "$BOXA_STOP_NO_GRACE"
             _boxa::stop_show_inner_errors
             _boxa::stop_note ERROR \
                 "An Inner container of $stop_name has an unlimited stop timeout, so no finite time limit is known for the cleanup. Stop and remove that Inner container yourself first." \
-                "$untouched" "docker exec -u node $stop_id docker ps -a"
+                "The inner cleanup was not started. The Container was not stopped or removed." \
+                "docker exec -u node $stop_id docker ps -a"
             return "$BOXA_STOP_NO_GRACE"
             ;;
     esac
-    grace="${_BOXA_STOP_ACK#grace-}"
+    inner_grace="${_BOXA_STOP_ACK#grace-}"
 
     # `test` is false for "no such file" and for "cannot look" alike, so an
     # absence also needs a directory that can be searched, and no entry there,
     # which a dangling link is. A script must be readable to run, and an empty
     # one would succeed without any cleanup.
-    inner_step="check for the shutdown helper"
+    inner_step=helper
     # shellcheck disable=SC2016 # Expanded by the bash in the Container.
     _boxa::stop_inner_step helper 'present|absent|unusable' "$BOXA_DOCKER_PROBE_LIMIT_MS" /dev/null '
         dir="${1%/*}"
@@ -3649,34 +3744,36 @@ run_inner_shutdown() {
             ack absent
         fi' "$installed_helper" > /dev/null || rc=$?
     if [ "$rc" -eq "$BOXA_STOP_UNKNOWN" ]; then
-        _boxa::stop_show_inner_errors
-        _boxa::stop_note UNKNOWN \
-            "$stop_name did not answer within $((BOXA_DOCKER_PROBE_LIMIT_MS / 1000)) s about its shutdown helper." "$untouched"
+        _boxa::stop_stalled helper-silent "$((BOXA_DOCKER_PROBE_LIMIT_MS / 1000))" "$rc" || return "$?"
     fi
     [ "$rc" -eq 0 ] || return "$rc"
     case "$_BOXA_STOP_ACK" in
-        unusable)
-            _boxa::stop_show_inner_errors
-            _boxa::stop_note ERROR \
-                "The shutdown helper of $stop_name cannot be used, so its Inner containers were not shut down. It is there but empty or not an executable file, or its directory cannot be searched." \
-                "$untouched" "$helper_check"
-            return "$BOXA_STOP_NO_HELPER"
-            ;;
+        unusable) _boxa::stop_stalled helper-unusable 0 "$BOXA_STOP_NO_HELPER" || return "$?" ;;
         absent)
             # An empty file would be a cleanup that does nothing and succeeds.
             if [ ! -f "$checkout_helper" ] || [ ! -r "$checkout_helper" ] || [ ! -s "$checkout_helper" ]; then
-                _boxa::stop_show_inner_errors
-                printf -v helper_check 'ls -l %q' "$checkout_helper"
-                _boxa::stop_note ERROR \
-                    "$stop_name has no shutdown helper of its own and this Boxa checkout has no readable one, so its Inner containers were not shut down." \
-                    "$untouched" "$helper_check"
-                return "$BOXA_STOP_NO_HELPER"
+                _boxa::stop_stalled helper-missing 0 "$BOXA_STOP_NO_HELPER" || return "$?"
             fi
-            helper=(bash -s)
-            stdin_file="$checkout_helper"
+            inner_helper=(bash -s)
+            inner_stdin="$checkout_helper"
             ;;
     esac
+}
 
+# The file in the Container where a cleanup leaves its result too, when somebody
+# asked for stalls, so that it can be read after the client was lost or gave up.
+# The number is known only to that cleanup. It goes away with the Container.
+# Usage: _boxa::stop_late_file <nonce>
+_boxa::stop_late_file() { printf '/tmp/.boxa-stop-%s' "$1"; }
+
+# Run the Compose-aware helper inside one Container. The caller declares what
+# _boxa::stop_inner_ready needs.
+run_inner_shutdown() {
+    local rc=0 limit_ms recover_now=0 before
+    local untouched="The inner cleanup was not started. The Container was not stopped or removed."
+    local -a command=()
+
+    _boxa::stop_inner_ready || return "$?"
     _boxa::stop_recheck "$untouched" || rc=$?
     if [ "$rc" -ne 0 ]; then
         _boxa::stop_show_inner_errors
@@ -3684,37 +3781,43 @@ run_inner_shutdown() {
     fi
 
     _boxa::stop_report "$stop_id" step inner
-    limit_ms=$((grace * 1000 + BOXA_STOP_CLEANUP_MARGIN_MS))
+    limit_ms=$((inner_grace * 1000 + BOXA_STOP_CLEANUP_MARGIN_MS))
     [ "$limit_ms" -ge "$BOXA_STOP_CLEANUP_MIN_MS" ] || limit_ms="$BOXA_STOP_CLEANUP_MIN_MS"
-    _boxa::stop_note_long_grace "$limit_ms" "$grace"
+    _boxa::stop_note_long_grace "$limit_ms" "$inner_grace"
 
-    if [ "$stdin_file" != /dev/null ]; then
+    if [ "$inner_stdin" != /dev/null ]; then
         printf 'Using current shutdown helper for older Container: %s\n' "$stop_name"
     fi
-    inner_step="inner cleanup" inner_undone="The Container was not stopped or removed."
+    inner_step=cleanup
     # The wrapper itself ends with 0, so no status of the helper can look like a
-    # missing answer.
+    # missing answer. A streamed helper leaves no file: with its client the rest of
+    # the script can be lost too, and then its status means nothing.
     # shellcheck disable=SC2016 # Expanded by the bash in the Container.
-    _boxa::stop_inner_step cleanup '0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5]' "$limit_ms" "$stdin_file" \
-        '"$@"; ack "$?"' "${helper[@]}" || rc=$?
+    command=('"$@"; ack "$?"' "${inner_helper[@]}")
+    if [ -n "$_BOXA_STOP_STALLS" ] && [ "$inner_stdin" = /dev/null ]; then
+        # shellcheck disable=SC2016 # Expanded by the bash in the Container.
+        command=('late="$1"; shift; "$@"; rc=$?
+            ( umask 077; set -C; printf "done %s\n" "$rc" > "$late" ) 2>/dev/null
+            ack "$rc"' "$(_boxa::stop_late_file "$inner_nonce")" "${inner_helper[@]}")
+    fi
+    _boxa::recover_clock || recover_now=0
+    before="$recover_now"
+    _boxa::stop_inner_step cleanup '0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5]' "$limit_ms" "$inner_stdin" \
+        "${command[@]}" || rc=$?
     if [ "$rc" -eq "$BOXA_STOP_UNKNOWN" ]; then
-        _boxa::stop_show_inner_errors
-        _boxa::stop_note UNKNOWN \
-            "The inner cleanup of $stop_name did not finish within $((limit_ms / 1000)) s. It may still run inside the Container." \
-            "$inner_undone"
+        _boxa::stop_stalled cleanup-silent "$((limit_ms / 1000))" "$rc" || return "$?"
+    elif [ "$rc" -eq "$BOXA_STOP_NO_RESULT" ]; then
+        # The services inside still have the rest of their time.
+        inner_rest=$(((limit_ms + 999) / 1000))
+        if [ "$before" -gt 0 ] && _boxa::recover_clock && [ "$recover_now" -ge "$before" ]; then
+            inner_rest=$(((limit_ms - recover_now + before + 999) / 1000))
+            [ "$inner_rest" -ge 0 ] || inner_rest=0
+        fi
     fi
     [ "$rc" -eq 0 ] || return "$rc"
     case "$_BOXA_STOP_ACK" in
         0) ;;
-        126|127)
-            # What bash gives for a command that it could not start, for example
-            # without its interpreter. The helper itself ends with 0 or 1.
-            _boxa::stop_show_inner_errors
-            _boxa::stop_note ERROR \
-                "The shutdown helper of $stop_name could not be started (status $_BOXA_STOP_ACK), so it is not confirmed that its Inner containers were shut down." \
-                "$inner_undone" "$helper_check"
-            return "$BOXA_STOP_NO_HELPER"
-            ;;
+        126|127) _boxa::stop_stalled helper-failed "$_BOXA_STOP_ACK" "$BOXA_STOP_NO_HELPER" || return "$?" ;;
         *) return "$BOXA_STOP_FAILED" ;;
     esac
     _boxa::stop_show_inner_errors
@@ -3764,7 +3867,7 @@ _boxa::stop_note_browser_left() {
 # state first, then stop Inner containers while the outer Container is
 # still reachable. The caller owns the outer `docker stop` invocation.
 prepare_container_for_stop() {
-    local inner_errors='' inner_step='' inner_undone='' inner_rc=0 rc=0
+    local rc=0
     local untouched="The inner cleanup was not started. The Container was not stopped or removed."
 
     # The first check also covers the time that a person took at the picker or the
@@ -3814,6 +3917,15 @@ prepare_container_for_stop() {
             "$BOXA_DIR/scripts/closeout-agent-browser-on-stop.sh" "$stop_name" || rc=$?
         _boxa::stop_note_browser "$rc"
     fi
+    _boxa::stop_prepare_inner
+}
+
+# The part of the preparation inside. A recovery repeats only this, and only when
+# no cleanup was started before.
+_boxa::stop_prepare_inner() {
+    local inner_errors='' inner_step='' inner_nonce='' inner_rest=0 inner_grace='' inner_stdin=''
+    local inner_rc=0 rc=0
+    local -a inner_helper=()
 
     # An ended Container has no inner Docker to clean up. Its state is read only
     # after a failure, so one that ends during the cleanup counts too. Until
@@ -3840,16 +3952,17 @@ prepare_container_for_stop() {
         restarting) ;;
         *)
             if [ "$inner_rc" -eq "$BOXA_STOP_NO_RESULT" ]; then
-                _boxa::stop_note UNKNOWN \
-                    "The result of the $inner_step of $stop_name was lost. It may still run inside the Container." \
-                    "$inner_undone"
-                return "$BOXA_STOP_UNKNOWN"
+                _boxa::stop_stalled "$inner_step-lost" 0 "$BOXA_STOP_UNKNOWN" || return "$?"
             fi
             ;;
     esac
+    _boxa::stop_note_failed_cleanup
+    return "$BOXA_STOP_FAILED"
+}
+
+_boxa::stop_note_failed_cleanup() {
     printf 'ERROR: inner Docker cleanup failed for %s; continuing with outer Container shutdown.\n' \
         "$stop_name" >&2
-    return "$BOXA_STOP_FAILED"
 }
 
 # Stop the outer Container with its own configured stop timeout. The single
@@ -5702,7 +5815,9 @@ _boxa::stop_force_identify() {
 }
 
 # After the confirmation: check the target again, send the one stop and look
-# once at what became of it. Returns 0 only for a confirmed end.
+# once at what became of it. Returns 0 only for a confirmed end. The recovery of
+# an ordinary stop ends here too, see _boxa::recover_act. The report lines are for
+# that one only.
 #
 # Docker has no "stop this ID only if it is still this run". A Container that is
 # started again between the check and the stop is stopped.
@@ -5755,6 +5870,8 @@ _boxa::stop_force_confirmed() {
         return 1
     fi
 
+    # From here on the stop may have reached Docker, whatever happens to its client.
+    _boxa::stop_report "$force_id" emergency sent
     # Said before the stop, because nothing can be said after an interrupt.
     printf 'Sending one docker stop with a grace of %s s to %s. An interrupt does not take it back.\n  Check after an interrupt: %s\n' \
         "$BOXA_STOP_FORCE_GRACE_S" "$force_container" "$(_boxa::stop_force_check "$force_id")" >&2
@@ -5770,6 +5887,7 @@ _boxa::stop_force_confirmed() {
     rc=0 answer=''
     answer="$(_boxa::stop_force_query "$force_id")" || rc=$?
     if _boxa::bounded_gap "$rc"; then
+        _boxa::stop_report "$force_id" emergency unknown
         case "$stopped" in
             silent)
                 _boxa::stop_force_note UNKNOWN \
@@ -5786,31 +5904,37 @@ _boxa::stop_force_confirmed() {
         esac
         return 1
     elif [ "$rc" -ne 0 ] || ! _boxa::stop_force_same_run "$answer"; then
+        _boxa::stop_report "$force_id" emergency unknown
         _boxa::stop_force_note UNVERIFIED \
             "The end of $force_container is not verified. After the stop Docker does not show the same run of it any more: it is gone, started again or changed, or the answer is unusable." "$undone"
         return 1
     fi
     case "$force_state:$stopped" in
         exited:error|dead:error)
+            _boxa::stop_report "$force_id" emergency unknown
             _boxa::stop_force_note ERROR \
                 "$force_container has ended, but Docker answered its stop with an error. So it is not confirmed that this stop ended it." "$undone"
             ;;
         exited:*|dead:*)
             if _boxa::main_runs; then
+                _boxa::stop_report "$force_id" emergency stopped
                 _boxa::stop_force_report "$stopped"
                 return 0
             fi
             _boxa::stop_force_note UNKNOWN "The boxa process was ended meanwhile." "$undone"
             ;;
         *:silent)
+            _boxa::stop_report "$force_id" emergency pending
             _boxa::stop_force_note UNKNOWN \
                 "Docker did not confirm in time that $force_container stopped. Its state is still $force_state. It may still stop later." "$undone"
             ;;
         *:error)
+            _boxa::stop_report "$force_id" emergency refused
             _boxa::stop_force_note ERROR \
                 "Docker refused the stop of $force_container. Its message is above. The state is still $force_state." "$undone"
             ;;
         *)
+            _boxa::stop_report "$force_id" emergency unknown
             _boxa::stop_force_note UNVERIFIED \
                 "Docker answered the stop of $force_container without an error, but its state is still $force_state." "$undone"
             ;;
@@ -5822,6 +5946,7 @@ _boxa::stop_force_confirmed() {
 # again, see restart_exited_container. The advice never has the name of the
 # Project as the first argument of `boxa`, because a Project can have the name of
 # a command, like `uninstall`. It has no command with the Project path either.
+# The caller gives in force_skipped what was not done.
 # Usage: _boxa::stop_force_report <answered|silent>
 _boxa::stop_force_report() {
     local folder="check that the Project path shown above is still the folder
@@ -5831,8 +5956,7 @@ _boxa::stop_force_report() {
     [ "$1" != silent ] \
         || echo "  Docker did not confirm the stop in time, but the Container has ended."
     cat <<EOF
-  Skipped: the inner cleanup, the closeout of Allow-for and Agent-browser, the
-  archive of OOM events, and the cleanup of routes and of idle Traefik and DNS.
+$force_skipped
   Look at it first:
     docker inspect --type container -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' $force_id
     docker logs --tail 200 $force_id
@@ -5859,12 +5983,40 @@ EOF
 EOF
 }
 
+# True in a Boxa Container. The variables can be gone there, the identity file
+# (ADR 0011) stays. boxa itself uses these variables later, so ask this first.
+_boxa::stop_in_box() {
+    [ -n "${BOXA_PROJECT_HOST_PATH+set}${BOXA_PROJECT_NAME+set}" ] \
+        || [ -e /etc/boxa/identity.json ] || [ -L /etc/boxa/identity.json ]
+}
+
+# Read what _boxa::stop_force_identify printed into force_answer, force_look and
+# the values of the answer. Returns 1 with force_reason.
+# Usage: _boxa::stop_force_take <its output>
+_boxa::stop_force_take() {
+    # The first line is the look, the rest is the answer of Docker as it was. A
+    # translated path must come with a directory and a direct one without.
+    force_look="${1%%$'\n'*}"
+    force_answer="${1#*$'\n'}"
+    _boxa::stop_force_read "$force_answer" || return 1
+    if [ -z "$force_alias" ] && [ "$force_look" = "look direct" ]; then
+        force_look=direct
+    elif [ -n "$force_alias" ] && [[ "$force_look" =~ ^look\ ($_BOXA_STOP_FORCE_DIRECTORY)$ ]]; then
+        force_look="${BASH_REMATCH[1]}"
+    else
+        force_reason="the result of the first look at its Project path is missing or has an unexpected form"
+        return 1
+    fi
+}
+
 # The whole command. Always ends the process.
 # Usage: _boxa::stop_force <arguments after `stop`>
 _boxa::stop_force() {
     local arg flags=0 spent_ms shown header
     local force_project force_container force_answer force_reason
     local force_id force_started force_state force_path force_alias force_look
+    local force_skipped="  Skipped: the inner cleanup, the closeout of Allow-for and Agent-browser, the
+  archive of OOM events, and the cleanup of routes and of idle Traefik and DNS."
     local -a typed=()
 
     for arg in "$@"; do
@@ -5889,9 +6041,7 @@ _boxa::stop_force() {
         printf -v shown '%q' "$force_project"
         _boxa::stop_force_refuse "$shown is not the exact name of a Project."
     fi
-    # The variables can be gone in a Container, the identity file (ADR 0011) stays.
-    if [ -n "${BOXA_PROJECT_HOST_PATH+set}${BOXA_PROJECT_NAME+set}" ] \
-        || [ -e /etc/boxa/identity.json ] || [ -L /etc/boxa/identity.json ]; then
+    if _boxa::stop_in_box; then
         _boxa::stop_force_refuse "The emergency stop works only on the host, not in a Boxa Container."
     fi
     if [ ! -t 1 ] || ! picker::has_terminal; then
@@ -5902,20 +6052,7 @@ _boxa::stop_force() {
     _boxa::deadline_start "$BOXA_STOP_FORCE_TOTAL_MS"
     _boxa::capture_guarded _boxa::stop_force_identify
     [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
-    # The first line is the look, the rest is the answer of Docker as it was. A
-    # translated path must come with a directory and a direct one without.
-    force_look="${_BOXA_GUARDED_OUT%%$'\n'*}"
-    force_answer="${_BOXA_GUARDED_OUT#*$'\n'}"
-    if _boxa::stop_force_read "$force_answer"; then
-        if [ -z "$force_alias" ] && [ "$force_look" = "look direct" ]; then
-            force_look=direct
-        elif [ -n "$force_alias" ] && [[ "$force_look" =~ ^look\ ($_BOXA_STOP_FORCE_DIRECTORY)$ ]]; then
-            force_look="${BASH_REMATCH[1]}"
-        else
-            force_reason="the result of the first look at its Project path is missing or has an unexpected form"
-        fi
-    fi
-    if [ -n "$force_reason" ]; then
+    if ! _boxa::stop_force_take "$_BOXA_GUARDED_OUT"; then
         _boxa::stop_force_note UNVERIFIED \
             "$force_container is not verified as the Container of the Project $force_project: $force_reason." \
             "No stop was sent." "$force_container"
@@ -5966,11 +6103,13 @@ if [ "${1:-}" = stop ]; then
         fi
     done
     unset _stop_force_arg
+    STOP_ON_HOST=true
+    ! _boxa::stop_in_box || STOP_ON_HOST=false
 fi
 
 # --- Internal forms of `stop` for T3 Lab (ADR 0035, seventh amendment) -------
 #
-#   stop <project> --expect-id <full ID> --expect-started <start time>
+#   stop <project> --expect-id <full ID> --expect-started <start time> [--report-stalls]
 #   stop --shared-if-idle
 #
 # The first one stops one Container only when it is still the start that the
@@ -5980,11 +6119,18 @@ fi
 # refused here, before any Docker call, so it can never become a stop by name or
 # a picker. The sweeps below read and change also other Projects, so both forms
 # skip them; the OOM events are archived before the removal anyway.
+#
+# --report-stalls only adds the `stalled` line to the report. The stop itself is
+# the same: it never waits for a recovery and never becomes an emergency stop.
 STOP_VERIFIED=false STOP_SHARED_ONLY=false
 STOP_EXPECT_NAME='' STOP_EXPECT_ID='' STOP_EXPECT_STARTED=''
 
 # Usage: _boxa::stop_verified_args <arguments after `stop`>
 _boxa::stop_verified_args() {
+    if [ "$#" -eq 6 ] && [ "$6" = --report-stalls ]; then
+        _BOXA_STOP_STALLS=report
+        set -- "${@:1:5}"
+    fi
     if [ "$#" -eq 1 ] && [ "$1" = --shared-if-idle ]; then
         STOP_SHARED_ONLY=true
     elif [ "$#" -eq 5 ] && [ "$2" = --expect-id ] && [ "$4" = --expect-started ] \
@@ -6001,7 +6147,7 @@ _boxa::stop_verified_args() {
 if [ "${1:-}" = stop ]; then
     for _stop_verified_arg in "$@"; do
         case "$_stop_verified_arg" in
-            --expect-id*|--expect-started*|--shared-if-idle*)
+            --expect-id*|--expect-started*|--shared-if-idle*|--report-stalls*)
                 _boxa::stop_verified_args "${@:2}"
                 # Stdout is the report from here on.
                 exec {_BOXA_BOUNDED_REPORT_FD}>&1 1>&2
@@ -8560,6 +8706,7 @@ if [ "$MODE" = "stop" ]; then
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     stop_single_container() {
         local message_gap="$2" stop_clean="$CLEAN_VOLUMES" stop_failed=false shared_failed=false
+        local stop_stalled=false
         local stop_outcome stop_name stop_id stop_started stop_timeout stop_state stop_why
         _boxa::stop_load_target "$1"
 
@@ -8580,6 +8727,8 @@ if [ "$MODE" = "stop" ]; then
             return 1
         fi
         _boxa::stop_phase prepare_container_for_stop
+        # Nothing is over yet. The recovery goes on with the target and does the rest.
+        [ "$stop_outcome" -ne "$BOXA_STOP_STALLED" ] || return "$BOXA_STOP_STALLED"
         _boxa::stop_phase stop_outer_container single
         _boxa::stop_phase remove_outer_container
         if [ "$stop_clean" = true ]; then
@@ -8666,7 +8815,7 @@ if [ "$MODE" = "stop" ]; then
     stop_every_container() {
         local index rc going_on=false shared_failed=false stop_clean=false stop_failed=false
         local stop_outcome stop_name stop_id stop_started stop_timeout stop_state stop_why
-        local stopped_list="" left_list="" notification_body=""
+        local stopped_list="" left_list="" notification_body="" stop_stalled=false
         local -a stop_targets=("$@")
 
         for index in "${!stop_targets[@]}"; do
@@ -8697,11 +8846,13 @@ if [ "$MODE" = "stop" ]; then
             _boxa::stop_owner_runs "${stopped_list:-the Containers}" || return 1
             [ "$stop_outcome" -eq 0 ] || continue
             echo "Stopped:$stop_name"
+            _boxa::stop_report "$stop_id" result stopped
             _boxa::stop_note_browser_left "$stop_name"
         done
 
         _boxa::stop_owner_runs "${stopped_list:-the Containers}" || return 1
-        stop_idle_shared_containers || shared_failed=true
+        # With a stalled target the recovery does this at its end.
+        [ "$stop_stalled" = true ] || stop_idle_shared_containers || shared_failed=true
 
         if [ -n "$STOP_REASON" ] && [ -n "$stopped_list$left_list" ] \
             && [ -x "$BOXA_DIR/scripts/deliver-allow-for-notification.sh" ]; then
@@ -8728,7 +8879,24 @@ if [ "$MODE" = "stop" ]; then
         if [ -n "$left_list" ]; then
             echo "INCOMPLETE: left alone and not stopped, see above: $left_list" >&2
         fi
-        [ "$stop_failed" = false ] && [ "$shared_failed" = false ] && [ -z "$left_list" ]
+        if [ "$stop_failed" = true ] || [ "$shared_failed" = true ] || [ -n "$left_list" ]; then
+            return 1
+        fi
+        [ "$stop_stalled" = false ] || return "$BOXA_STOP_STALLED"
+    }
+
+    # Run the work apart from this shell. Only when the owner typed this command at
+    # the prompt of a terminal can a target that stalls get a recovery window, see
+    # lib/stop-recovery.sh. A deletion of data, a run with a reason, which is a
+    # closeout without a person, and a verified stop never do.
+    # Usage: run_stop <function> [args...]
+    run_stop() {
+        if [ "$STOP_ON_HOST" = true ] && [ "$CLEAN_VOLUMES" = false ] \
+            && [ -z "$STOP_REASON" ] && _boxa::recover_allowed; then
+            _boxa::recover_run "$@"
+        else
+            _boxa::run_guarded "$@"
+        fi
     }
 
     # No picker, no listing and no name of its own choice behind this point.
@@ -8747,7 +8915,7 @@ if [ "$MODE" = "stop" ]; then
     stop_left_shown=false # did the picker already name the ones that are no target
     if [ "$STOP_ALL" = true ]; then
         pin_targets
-        _boxa::run_guarded stop_every_container ${stop_records[@]+"${stop_records[@]}"}
+        run_stop stop_every_container ${stop_records[@]+"${stop_records[@]}"}
         exit "$_BOXA_GUARDED_RC"
     fi
 
@@ -8757,7 +8925,7 @@ if [ "$MODE" = "stop" ]; then
         name="$BOXA_CONTAINER_NAME"
         pin_targets "$name"
         if [ "${#stop_records[@]}" -gt 0 ]; then
-            _boxa::run_guarded stop_single_container "${stop_records[0]}" ""
+            run_stop stop_single_container "${stop_records[0]}" ""
             exit "$_BOXA_GUARDED_RC"
         fi
         # Data is deleted only for a Project named in full, so no picker here.
@@ -8823,7 +8991,7 @@ if [ "$MODE" = "stop" ]; then
         "$stop_choices") || exit 1
     if [ "$selected" = "* Stop all" ]; then
         trap - INT
-        _boxa::run_guarded stop_every_container "${stop_records[@]}"
+        run_stop stop_every_container "${stop_records[@]}"
     else
         proj="${selected#boxa-}"
         if [ "$CLEAN_VOLUMES" = true ]; then
@@ -8841,7 +9009,7 @@ if [ "$MODE" = "stop" ]; then
             IFS='|' read -r _ name _ <<< "$record"
             [ "$name" != "$selected" ] || chosen="$record"
         done
-        _boxa::run_guarded stop_single_container "$chosen" " "
+        run_stop stop_single_container "$chosen" " "
     fi
     exit "$_BOXA_GUARDED_RC"
 fi

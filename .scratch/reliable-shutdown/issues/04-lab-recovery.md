@@ -1,6 +1,6 @@
 # 04 — Finish a confirmed shutdown from T3 without a terminal
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 

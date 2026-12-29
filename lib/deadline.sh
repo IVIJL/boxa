@@ -96,6 +96,13 @@ BOXA_LIST_SWEEP_SHARE_MS=7000
     BOXA_STOP_FORCE_LIMIT_MS=$((BOXA_STOP_FORCE_GRACE_S * 1000 + BOXA_STOP_OUTER_MARGIN_MS))  # the stop call
     BOXA_STOP_FORCE_PROOF_LIMIT_MS=400  # one look, lib/stop-force-proof.sh
     BOXA_STOP_FORCE_TOTAL_MS=36000      # all Docker calls and looks together
+    # The recovery of an interactive stop, lib/stop-recovery.sh. The window comes
+    # on top of the limits above and starts only after one of them has passed or an
+    # inner step has no result. It is not part of any of the other waits.
+    BOXA_STOP_RECOVERY_MS=120000        # the visible countdown
+    BOXA_STOP_RECOVERY_RECHECK_MS=15000 # until the next look at the Container
+    BOXA_STOP_RECOVERY_GAP_MS=5000      # the most that counts between two samples
+    BOXA_STOP_RECOVERY_TICK_MS=200      # wait for a key
 }
 
 # Exit statuses of a bounded call on top of the command's own.
