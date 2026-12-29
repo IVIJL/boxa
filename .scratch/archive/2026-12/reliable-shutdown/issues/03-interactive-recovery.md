@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[Batch and decision table](../PLAN.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [Original H4a](../../archive/2026-12/memory-pressure-livelock/host-checks-result.md) · [Original H5](../../archive/2026-12/memory-pressure-livelock/host-checks-8843f5f.md)
+[Batch and decision table](../PLAN.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [Original H4a](../../memory-pressure-livelock/host-checks-result.md) · [Original H5](../../memory-pressure-livelock/host-checks-8843f5f.md)
 
 ## What to build
 

@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[Batch](../PLAN.md) · [Agent-browser](../../../docs/adr/0010-agent-browser-host-broker-and-proxy.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md)
+[Batch](../PLAN.md) · [Agent-browser](../../../../../docs/adr/0010-agent-browser-host-broker-and-proxy.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md)
 
 ## What to build
 

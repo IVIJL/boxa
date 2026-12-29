@@ -6,7 +6,7 @@ Type: AFK
 
 ## Parent
 
-[Batch](../PLAN.md) · [Project names](../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [finding in 07](07-ambiguous-named-stop.md) · `tests/remove.sh`
+[Batch](../PLAN.md) · [Project names](../../../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [finding in 07](07-ambiguous-named-stop.md) · `tests/remove.sh`
 
 ## Problem
 

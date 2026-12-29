@@ -6,7 +6,7 @@ Type: AFK
 
 ## Parent
 
-[Batch and decision table](../PLAN.md) · [Lab](../../../docs/adr/0039-t3-host-lab.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [04](04-lab-recovery.md) · [finding in 05](05-host-release-check.md)
+[Batch and decision table](../PLAN.md) · [Lab](../../../../../docs/adr/0039-t3-host-lab.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [04](04-lab-recovery.md) · [finding in 05](05-host-release-check.md)
 
 ## Problem
 

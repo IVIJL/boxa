@@ -2,6 +2,8 @@
 
 2026-12-29 · [Issue 05](issues/05-host-release-check.md) · [Host plan](HOST.md) · [Offline result](RESULT.md)
 
+**Archive note (2026-12-29).** Issues 01 through 08 are complete within their recorded scope. The original findings below were followed by the [H recheck](#h-recheck-on-d1c2a25--2026-12-29), [H7](#h7-recheck-on-6f9af38), [K1 and K2](#k1-and-k2-on-6869d7e) and [K3](#k3-on-ca3b886). The last code checked was `ca3b886` on WSL2. The limitations of I and J still apply.
+
 **A through G passed within the scope below. H exposed a false emergency countdown after cancellation. I and J have partial evidence. Hold release for H1.** The owner decides separately.
 
 ## Scope and isolation

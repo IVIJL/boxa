@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[Batch](../PLAN.md) · [Earlier host proof](../../archive/2026-12/memory-pressure-livelock/host-checks.md)
+[Batch](../PLAN.md) · [Earlier host proof](../../memory-pressure-livelock/host-checks.md)
 
 ## What to build
 

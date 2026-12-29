@@ -1,6 +1,6 @@
 # Completing a requested shutdown
 
-Pre-release follow-up to the [archived host checks](../archive/2026-12/memory-pressure-livelock/release-check-2a43d4a.md).
+Pre-release follow-up to the [archived host checks](../memory-pressure-livelock/release-check-2a43d4a.md).
 Base for the full review is `954c71aef7ce46a4f387e604e29b86474cccd9d2`.
 The installed comparison is `3c4e46d`. Leave the archive as historical evidence.
 
@@ -24,9 +24,9 @@ A password prompt for optional browser work must not hold shutdown open.
 
 The old version continued after many errors but could hang on an unanswered
 call. The candidate protects data but can leave a verified running target
-behind. In [H4a](../archive/2026-12/memory-pressure-livelock/host-checks-result.md)
+behind. In [H4a](../memory-pressure-livelock/host-checks-result.md)
 an artificial 135 s delay outlasted the inner cleanup budget. The helper
-eventually returned. [H5](../archive/2026-12/memory-pressure-livelock/host-checks-8843f5f.md)
+eventually returned. [H5](../memory-pressure-livelock/host-checks-8843f5f.md)
 verified the manual emergency path on one disposable WSL Project only.
 
 ## Decision table for 03 and 04

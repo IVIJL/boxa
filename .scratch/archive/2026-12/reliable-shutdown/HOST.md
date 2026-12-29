@@ -11,7 +11,7 @@ session. A pass here is no permission to push, update, install or restart anythi
   `.scratch/`. Check with `git diff --stat aeddf9c HEAD -- . ':!.scratch'`, it must be empty.
 - The installed clone stays on `3c4e46d`. Do not replace it, the image, the CLI or the live
   Lab. Run the candidate from a temporary `git archive` of the SHA, as in
-  [H5 on 8843f5f](../archive/2026-12/memory-pressure-livelock/host-checks-8843f5f.md):
+  [H5 on 8843f5f](../memory-pressure-livelock/host-checks-8843f5f.md):
   temporary HOME and configuration, a Docker wrapper that lets through only the fixtures,
   private substitutes for the shared volumes, a separate network.
 
@@ -65,7 +65,7 @@ before.
 
 ## Record
 
-Write the outcome to `.scratch/reliable-shutdown/host-check-<short SHA>.md`: SHA,
+Write the outcome to `.scratch/archive/2026-12/reliable-shutdown/host-check-<short SHA>.md`: SHA,
 environment, each check with pass, fail or not run, what stayed on doubles, the cleanup,
 residual risks, the platform scope. The release decision is separate and belongs to the
 owner.

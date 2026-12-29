@@ -6,7 +6,7 @@ Type: AFK
 
 ## Parent
 
-[Batch](../PLAN.md) · [Project names](../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [02](02-safe-bulk-selection.md) · [finding in 05](05-host-release-check.md)
+[Batch](../PLAN.md) · [Project names](../../../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [02](02-safe-bulk-selection.md) · [finding in 05](05-host-release-check.md)
 
 ## Problem
 

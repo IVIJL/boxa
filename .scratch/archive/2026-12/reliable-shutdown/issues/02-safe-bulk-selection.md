@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[Batch](../PLAN.md) · [Project names](../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md)
+[Batch](../PLAN.md) · [Project names](../../../../../docs/adr/0005-project-naming-from-sanitized-basename.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md)
 
 ## What to build
 

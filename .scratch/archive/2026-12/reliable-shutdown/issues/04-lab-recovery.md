@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[Batch and decision table](../PLAN.md) · [Shutdown](../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [Lab](../../../docs/adr/0039-t3-host-lab.md)
+[Batch and decision table](../PLAN.md) · [Shutdown](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md) · [Lab](../../../../../docs/adr/0039-t3-host-lab.md)
 
 ## What to build
 
