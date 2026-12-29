@@ -1,6 +1,6 @@
 # 10 — Carry the stop warning and the verified identity across the Lab boundary
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 
@@ -85,23 +85,30 @@ These answer the questions above and bind the implementation.
 
 ## Acceptance criteria
 
-- [ ] After a stop from Lab that is not a plain success, Lab's user sees the outcome of the CLI and its check command. A fake CLI that prints a known note and exits 1 proves it.
-- [ ] The warning about a stop grace beyond Lab's wait reaches Lab's user before the wait ends.
-- [ ] `boxa stop` takes an expected full ID and start time. With another ID or start time under the same name it does nothing and exits non-zero, proven with a fake `docker`.
-- [ ] Lab passes the ID and the start time of its own reading. A Container replaced between Lab's reading and the call is not stopped.
-- [ ] Lab's timeout still ends the CLI and its Docker clients, and Lab reports that the result is not known.
+- [x] After a stop from Lab that is not a plain success, Lab's user sees the outcome of the CLI and its check command. A fake CLI that prints a known note and exits 1 proves it.
+- [x] The warning about a stop grace beyond Lab's wait reaches Lab's user before the wait ends.
+- [x] `boxa stop` takes an expected full ID and start time. With another ID or start time under the same name it does nothing and exits non-zero, proven with a fake `docker`.
+- [x] Lab passes the ID and the start time of its own reading. A Container replaced between Lab's reading and the call is not stopped.
+- [x] Lab's timeout still ends the CLI and its Docker clients, and Lab reports that the result is not known.
+  The real path ran with a limit of 1.5 s against a fake CLI with children. Lab sends TERM to its own run and after 2 s SIGKILL to the processes of the session it created.
 - [ ] `boxa stop` without the new arguments keeps its output and exit status. No live Lab, no real Project stop in the proof.
-- [ ] The preview before the confirmation carries the full ID and the exact `StartedAt` with its fraction next to the name, the path and the activity, for stop, restart, "Zastavit všechny" and the snapshot of quit. The server is the authority: another ID, or another start of the same ID, before the confirmation needs a new preview. No ID, argv or option from the web is trusted.
-- [ ] The CLI verifies the full ID and `StartedAt` against what it pinned before the first change of that target, also before the earlier sweeps. On an error, a missing value, a bad shape or a mismatch there is no stop by name, no picker, no `--all`, `--clean` or `--force`, and no fallback with a mixed version.
-- [ ] `stop_box(strict=False)` loses no error. Lab tells apart a confirmed end with a cleanup error, still running, another identity, an unverified result and a success. A missing or malformed result is not a green success.
-- [ ] The outcome crosses the boundary as allowed states and numbers, bounded in size and time, apart from the free output of Docker and the helpers. No raw stream, no command from a log, no secret, no ANSI. The check command is text from a fixed template with the verified ID and is never run.
+  Left open: `tests/stop-all.sh` and the sections of `tests/stop-bounds.sh` that ran pass unchanged, apart from the one line that reads the constant. Lines 1019 to 1594 and 1885 to 2129 of `stop-bounds.sh` did not run: acknowledgements, a missing helper, the deletion of data, routes, the shapes of the identity, a silent engine, the picker on a terminal.
+- [x] The preview before the confirmation carries the full ID and the exact `StartedAt` with its fraction next to the name, the path and the activity, for stop, restart, "Zastavit všechny" and the snapshot of quit. The server is the authority: another ID, or another start of the same ID, before the confirmation needs a new preview. No ID, argv or option from the web is trusted.
+- [x] The CLI verifies the full ID and `StartedAt` against what it pinned before the first change of that target, also before the earlier sweeps. On an error, a missing value, a bad shape or a mismatch there is no stop by name, no picker, no `--all`, `--clean` or `--force`, and no fallback with a mixed version.
+- [x] `stop_box(strict=False)` loses no error. Lab tells apart a confirmed end with a cleanup error, still running, another identity, an unverified result and a success. A missing or malformed result is not a green success.
+- [x] The outcome crosses the boundary as allowed states and numbers, bounded in size and time, apart from the free output of Docker and the helpers. No raw stream, no command from a log, no secret, no ANSI. The check command is text from a fixed template with the verified ID and is never run.
 - [ ] The Czech message is visible during the wait and survives a refresh of the list after an error. A second tab, a retry or a lost connection starts no second stop and repeats no restart. A proof holds the fake CLI open and reads the message before it is released.
+  Left open: proven on the server and on a DOM fixture of the panel. A real browser did not run, and a second tab has no new case, it relies on the existing lock and on the token that an operation voids.
 - [ ] The limit of 480 s is proven with simulated time. On its expiry Lab's own CLI clients end, nothing in a foreign process group is touched, and the user is told how to check the state.
-- [ ] Both bulk buttons stop at most three Containers at once. Barriers show that two stop processes for different targets are inside their work before the first is released, the upper bound, more targets than workers and a completion out of order.
-- [ ] After a failure with another target still waiting, "Zastavit všechny" goes on and "Ukončit T3 a Boxy" takes no further target. Started work ends its ordinary way, no request is sent twice, a new or replaced Container is not touched, an empty list sends nothing, and the shared services get one cleanup.
-- [ ] The strict checks of quit stay: working agents, Jobs, unknown Projects, PID, keep-awake, the window closed only after success. `test_exit_lab.py` changes only its assumption of a serial order of Projects.
-- [ ] One small comparison against `ce03330` with the same fakes gives the ratio of times for one and for several confirmed Projects. It is not a measurement of a real Docker.
+  Left open: the constant is compared with `lib/deadline.sh`, and the expiry ran on the real path with a short limit, not with a simulated clock of 480 s.
+- [x] Both bulk buttons stop at most three Containers at once. Barriers show that two stop processes for different targets are inside their work before the first is released, the upper bound, more targets than workers and a completion out of order.
+  With threads in `test_stopping.py` and with three real CLI processes in `test_three_cli_processes_are_inside_their_work_at_once`.
+- [x] After a failure with another target still waiting, "Zastavit všechny" goes on and "Ukončit T3 a Boxy" takes no further target. Started work ends its ordinary way, no request is sent twice, a new or replaced Container is not touched, an empty list sends nothing, and the shared services get one cleanup.
+- [x] The strict checks of quit stay: working agents, Jobs, unknown Projects, PID, keep-awake, the window closed only after success. `test_exit_lab.py` changes only its assumption of a serial order of Projects.
+  The fixture of `test_exit_lab.py` also got start times and patches for `targets()`, the record and the shared cleanup, approved by the orchestrator. Every other assertion stays.
+- [x] One small comparison against `ce03330` with the same fakes gives the ratio of times for one and for several confirmed Projects. It is not a measurement of a real Docker.
 - [ ] The new files reach an installation and an update, proven by reading the rules and by a test with fakes. `host-checks.md` has the later measurement from the confirmation to the result.
+  Left open: the installation is a git clone and an update a `git pull`, read only. A test imports the picker from a copied tree. Lab must be restarted after an update, no test of a real update ran.
 
 ## Blocked by
 
@@ -121,3 +128,75 @@ were added from them. The owner asked for the parallel shutdown of both bulk
 buttons in this issue. Status `ready-for-agent`, second of the batch 11 then
 10. It starts only after the targeted tests of 11 pass with no open risk of a
 data loss.
+
+2026-12-29 — Implemented, in the commit of this issue on top of `9fcb4d1`. Coding
+by native Opus 5.6 at high effort, read from its transcript: a map with a design,
+the implementation after the orchestrator's corrections, one fix and one more
+proof after the review of the diff.
+
+What it is.
+
+- CLI: two internal forms that the help does not show, `boxa stop <project>
+  --expect-id <64 hex> --expect-started <StartedAt>` and `boxa stop
+  --shared-if-idle`. Exactly these shapes, everything else with one of the flags
+  is refused before any Docker call. The first Docker call reads the target, its
+  ID and start time must equal the expected ones, and the record of the stop
+  holds the expected values for all later checks. The sweeps that read or change
+  other Projects are left out on this path, the OOM events of the target are
+  still archived before its removal. Traefik and DNS are left to the caller.
+- Report: stdout of the verified stop has only lines `boxa-stop 1 <ID> step`,
+  `long` and one last `result <word>`, everything a person reads goes to stderr.
+  Lab drops stderr, accepts at most 4 kB in this grammar, and takes an exit 0
+  without a valid last line for no result.
+- Lab: a new `stopping.py`. After the CLI returns, one look at the name decides
+  between stopped, removed by somebody else, ended with a cleanup error, still
+  running, another identity and unverified. The check command is fixed text with
+  the verified ID and is never run. `stop_box(strict=False)` raises instead of
+  writing to a log.
+- Progress: one bounded record in memory, read through `/progress` on the
+  existing port with the same authentication, a long poll without a lock and
+  without Docker. `/projects` returns it too, so a reload and a second tab see
+  it. A problem stays for ten minutes.
+- Confirmation: the preview of stop, restart, "Zastavit všechny" and quit shows
+  the full ID and the exact start. The signed snapshot holds them and the ID of
+  the last operation, so a token from before an operation is void.
+- Both bulk buttons: the same single path, three at once, each run with its own
+  480 s, one `--shared-if-idle` after the last one and only when something
+  ended. "Zastavit všechny" goes on after a problem and skips a Project whose
+  activity changed after the confirmation. "Ukončit T3 a Boxy" verifies the whole
+  list first, takes no further target after the first problem and leaves Lab and
+  the window open.
+- Restart starts the Container again only after a plain stop.
+
+Behaviour that changed for a user of Lab: cleanup errors and an unclear state of
+Traefik or DNS are errors now, they were silent before. A user of the terminal
+sees no change.
+
+Proof, fakes only, offline `golang:1.22` containers without a `docker` binary,
+160 s of the batch budget for this issue (153 s by the coding agent, 7 s by the
+orchestrator), 354 s of 720 s for the batch: `tests/test_stop_expected.py` 11,
+`test_stopping.py`, `test_controls.py` and `test_exit_lab.py` 35 together, the
+panel test with `node`, `tests/stop-all.sh`, sections of `tests/stop-bounds.sh`.
+The first failures were wrong expectations of new tests. Static checks are clean.
+The orchestrator repeated the Lab suites and the suite of the verified stop on
+the final tree.
+
+Comparison with `ce03330`, "Zastavit všechny" from the confirmation to the
+result, the same fake `docker` with fixed delays, one run each: one Project
+6.51 s against 6.36 s, six Projects 25.99 s against 9.72 s, a ratio of 0.37.
+This says nothing about a real Docker.
+
+Limits that stay:
+
+- Docker has no conditional stop. A new start of the same Container between the
+  last check and the stop is stopped. Another ID is not.
+- The end of Lab's client does not cancel a request the engine already has, so
+  the result after 480 s is unknown.
+- Lab must be restarted after an update to load the new Python.
+- `current()` still compares the name and the ID. The start is compared by the
+  fresh snapshot and by the CLI.
+- Not run: the named sections of `tests/stop-bounds.sh`, the e2e of the T3
+  client with its two changed fakes, a real browser, a real engine, the running
+  Lab, H4c in `host-checks.md`.
+
+The status stays `in-progress` until the independent check by Codex.

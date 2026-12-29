@@ -168,11 +168,10 @@ No step is cut short for a caller that waits less. T3 Lab waits 480 s for
 with both numbers is printed on stderr before the inner cleanup starts. The time
 counts from the start of the command, so it includes the time of a person.
 
-T3 Lab does not pass this on. It discards stdout and stderr of `boxa stop`, so
-its user sees neither the note nor an unknown or unverified result, only one
-general line. It also passes only the name of the Project. Lab checks the
-Container ID before and after the call, and `boxa stop` chooses and checks its
-own target. These are separate readings.
+T3 Lab shows that note and the result of every stop in its panel. It passes the
+full ID and the start time that its user confirmed, and `boxa stop` leaves a
+Container with another ID or start time alone. The details are in the seventh
+amendment of [ADR 0035](adr/0035-compose-aware-inner-shutdown.md).
 
 An outer Container with an unlimited stop timeout is not stopped either. Boxa
 creates its Containers with 45 s, so such a one was not made by `boxa`. A direct
@@ -396,8 +395,9 @@ target and the deletion of data is proven only with a fake `docker`, in
 
 Ctrl+C, and also TERM, INT or HUP to the main `boxa` process alone, ends the
 running Docker clients at once and starts nothing after them. SIGKILL of the main
-process, which is what the timeout of T3 Lab does, leaves a running client to its
-own limit. Nothing is started after it and no success is reported. In all these cases
+process leaves a running client to its own limit. Nothing is started after it and no
+success is reported. After its 480 s T3 Lab sends TERM to its own `boxa stop` and,
+two seconds later, SIGKILL to what is left of that run. In all these cases
 work that Docker already got may still finish: the inner cleanup can go on in the
 Container.
 

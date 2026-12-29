@@ -13,6 +13,7 @@ import controls
 import wake
 import projects
 import stacks
+import stopping
 import t3
 
 
@@ -28,13 +29,17 @@ class Controls(unittest.TestCase):
         (self.b / "docker/compose.yml").touch()
         self.id = "a"*64
         self.catalog = {self.id:self.a, "b"*64:self.b}
-        self.live = {self.a:("boxa-my-app","first"), self.b:("boxa-second","second")}
+        self.live = {self.a:("boxa-my-app","first","t1"), self.b:("boxa-second","second","t2")}
         self.busy = set()
         self.m = controls.Manager(b"control")
         self.addCleanup(self.m.stacks.pool.shutdown)
         self.enterContext(patch.object(stacks, "CONFIG", home / "compose-auto.json"))
         self.enterContext(patch.object(projects, "paths", return_value=self.catalog))
         self.enterContext(patch.object(controls, "inventory", side_effect=lambda:(self.live,len(self.live))))
+        self.real_targets = controls.targets
+        self.enterContext(patch.object(controls, "targets", side_effect=lambda:(self.live,len(self.live))))
+        self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+        self.shared = self.enterContext(patch.object(stopping, "shared", return_value=True))
         self.enterContext(patch.object(controls, "active_projects", side_effect=lambda:self.busy))
         self.run = self.enterContext(patch.object(sp, "run"))
         self.run.return_value.stdout = ""
@@ -131,15 +136,20 @@ class Controls(unittest.TestCase):
         self.assertEqual(stacks.observe("second",self.b,"docker/compose.yml"),"partial")
 
     def test_bulk_requires_same_set_and_activity(self):
-        self.live[self.a.parent]=("boxa-unknown","x")
-        with patch.object(controls,"stop_box") as stop:
+        self.live[self.a.parent]=("boxa-unknown","x","t3")
+        with patch.object(controls,"stop_box",return_value=stopping.STOPPED) as stop:
             preview=self.action("stopAll")
             self.assertEqual(preview["unmanaged"],1)
             self.assertEqual(len(preview["items"]),2)
+            self.assertEqual(preview["items"][0],{"name":"my app","path":str(self.a),"container":"first",
+                             "started":"t1","working":False})
             stop.assert_not_called()
-            self.live[self.a]=("boxa-my-app","replacement")
-            with self.assertRaises(controls.ControlError):
-                self.action("stopAll",confirm=preview["confirm"])
+            # Another Container, and a new start of the same one.
+            for changed in [("boxa-my-app","replacement","t1"),("boxa-my-app","first","t9")]:
+                self.live[self.a]=changed
+                with self.assertRaises(controls.ControlError):
+                    self.action("stopAll",confirm=preview["confirm"])
+                preview=self.action("stopAll")
             preview=self.action("stopAll")
             self.busy.add(self.b)
             with self.assertRaises(controls.ControlError):
@@ -148,10 +158,26 @@ class Controls(unittest.TestCase):
             preview=self.action("stopAll")
             self.assertTrue(any(x["working"] for x in preview["items"]))
             self.assertEqual(self.action("stopAll",confirm=preview["confirm"]),{"stopped":2})
-            self.assertEqual(stop.call_args_list,[call(p,self.live[p]) for p in (self.a,self.b)])
+            # They run at the same time, so the order is open.
+            self.assertCountEqual(stop.call_args_list,[call(p,self.live[p]) for p in (self.a,self.b)])
+            self.shared.assert_called_once_with()
+            with self.assertRaises(controls.ControlError):
+                self.action("stopAll",confirm=preview["confirm"])
+
+    def test_stop_all_leaves_a_project_whose_activity_changed_after_the_confirmation(self):
+        preview=self.action("stopAll")
+        def stop(root, expected):
+            return stopping.STOPPED
+        states=iter([set(),set(),set(),{self.b}])   # two for the snapshot, one for each admission
+        with patch.object(controls,"stop_box",side_effect=stop) as stopped, \
+                patch.object(controls,"active_projects",side_effect=lambda:next(states)):
+            with self.assertRaisesRegex(controls.ControlError,"Vynecháno.*second"):
+                self.action("stopAll",confirm=preview["confirm"])
+        stopped.assert_called_once_with(self.a,self.live[self.a])
 
     def test_restart_stays_on_thread_and_partial_failure_reported(self):
-        with patch.object(controls,"stop_box") as stop, patch.object(projects,"open_project") as launch:
+        with patch.object(controls,"stop_box",return_value=stopping.STOPPED) as stop, \
+                patch.object(projects,"open_project") as launch:
             preview=self.action("restart",id=self.id)
             self.action("restart",id=self.id,confirm=preview["confirm"])
             stop.assert_called_once_with(self.a,self.live[self.a])
@@ -160,6 +186,41 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(controls.ControlError,"my app"):
                 self.action("stopAll",confirm=self.action("stopAll")["confirm"])
             self.assertEqual(stop.call_count,3)
+
+    def test_restart_starts_only_after_a_plain_success(self):
+        with patch.object(projects,"open_project") as launch:
+            for result in (stopping.ERRORS,stopping.GONE,stopping.Problem(stopping.UNVERIFIED),
+                           stopping.Problem(stopping.CHANGED)):
+                with self.subTest(result), patch.object(controls,"stop_box",side_effect=[result]):
+                    with self.assertRaisesRegex(controls.ControlError,"znovu nespustila"):
+                        self.action("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
+            self.shared.return_value=False
+            with patch.object(controls,"stop_box",return_value=stopping.STOPPED), \
+                    self.assertRaisesRegex(controls.ControlError,"Traefik.*znovu nespustila"):
+                self.action("restart",id=self.id,confirm=self.action("restart",id=self.id)["confirm"])
+            launch.assert_not_called()
+
+    def test_stop_box_never_hides_an_error(self):
+        S=stopping
+        with patch.object(t3,"lock",return_value=contextlib.nullcontext()), patch.object(controls,"current"), \
+                patch.object(stopping,"stop") as stop:
+            for state,relaxed,strict in [(S.STOPPED,True,True),(S.GONE,True,True),(S.ERRORS,True,False),
+                                         (S.RUNNING,False,False),(S.CHANGED,False,False),(S.UNVERIFIED,False,False)]:
+                stop.return_value=(state,"text")
+                for flag,good in ((False,relaxed),(True,strict)):
+                    with self.subTest(state=state,strict=flag):
+                        if good:
+                            self.assertEqual(controls.stop_box(self.a,self.live[self.a],strict=flag),state)
+                        else:
+                            with self.assertRaises(stopping.Problem) as error:
+                                controls.stop_box(self.a,self.live[self.a],strict=flag)
+                            self.assertEqual(error.exception.state,state)
+
+    def test_targets_have_the_id_and_the_exact_start(self):
+        with patch.object(t3,"output",side_effect=["x\ny",
+                'x /boxa-my-app 2026-12-29T08:00:00.123456789Z "BOXA_PROJECT_HOST_PATH=/p/my app"\ny /boxa-old T ']):
+            live,total=self.real_targets()
+        self.assertEqual((live,total),({Path("/p/my app"):("boxa-my-app","x","2026-12-29T08:00:00.123456789Z")},2))
 
     def test_stop_cli_and_mismatched_target(self):
         with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
@@ -170,9 +231,11 @@ class Controls(unittest.TestCase):
             self.run.assert_not_called()
         with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
                 patch.object(controls,"current",return_value="first"), \
-                patch.object(t3,"inspect_container",return_value=None):
-            controls.stop_box(self.a,self.live[self.a])
-            self.assertEqual(self.run.call_args.args[0],[t3.ROOT/"docker-run.sh","stop","my-app"])
+                patch.object(stopping,"_run",return_value=0) as run:
+            # An exit status of 0 alone is no success.
+            with self.assertRaises(stopping.Problem):
+                controls.stop_box(self.a,self.live[self.a])
+            self.assertEqual(run.call_args.args[0],["my-app","--expect-id","first","--expect-started","t1"])
 
     def test_reject_paths_and_commands(self):
         for endpoint,payload in [("/auto",{"id":self.id,"enabled":1}),

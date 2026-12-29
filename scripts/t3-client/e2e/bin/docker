@@ -16,8 +16,10 @@ if a[0]=="ps":
     if any(x.startswith("volume=") for x in a): sys.exit(0)
     pat=next(x[5:] for x in a if x.startswith("name="))
     alls=any(re.fullmatch("-[a-z]*a[a-z]*",x) for x in a)
+    # The look at the name after a stop. A stopped entry counts as removed there.
+    after="{{.ID}} {{.State}}" in a
     for n,b in boxes.items():
-        if re.search(pat,"/"+n) and (alls or b["running"]): print(b["id"])
+        if re.search(pat,"/"+n) and (b["running"] or alls and not after): print(b["id"]+(" running" if after else ""))
 elif a[0]=="inspect":
     fmt=a[2]
     for cid in a[3:]:
@@ -27,7 +29,7 @@ elif a[0]=="inspect":
                {"Type":"volume","Name":n+"-t3","Destination":"/home/node/.t3","RW":True},
                {"Type":"bind","Source":"/x","Destination":"/opt/t3","RW":False}]
             print(b["id"],str(b["running"]).lower(),json.dumps(m))
-        elif "{{.Id}} {{.Name}}" in fmt: print(b["id"],"/"+n,envv)
+        elif "{{.Id}} {{.Name}}" in fmt: print(b["id"],"/"+n,b.get("started","2026-01-01T00:00:00Z"),envv)
         else: print("/"+n,envv)
 elif a[0]=="volume": print("{}")
 elif a[0]=="exec":

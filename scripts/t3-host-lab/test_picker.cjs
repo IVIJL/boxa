@@ -32,16 +32,23 @@ async function test() {
   const tabs = Array.from(html.matchAll(/data-filter="(\w+)"/g),
     ([,filter]) => ({dataset:{filter},setAttribute(){}}));
   const storage = new Map();
-  const calls = [];
+  const calls = [], progress = [], lost = new Set();
+  let operation = null, record = 0;
   let dest, quitSuccess = false, closes = 0;
   const context = {
-    URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
+    setTimeout, URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
     localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     document:{getElementById:id=>elements.get(id),createElement,
       createElementNS:(_,tag)=>createElement(tag),querySelectorAll:()=>tabs},
     fetch:async (url,params) => {
       const body = JSON.parse(params.body);
+      // Apart from the other calls, because it runs next to them.
+      if (url === "/progress") {
+        progress.push(body);
+        return {ok:true,status:200,json:async()=>({version:++record,operation})};
+      }
       calls.push({url,body});
+      if (body.confirm && lost.has(url)) throw new TypeError("network");
       assert.equal(params.credentials,"same-origin");
       if (url !== "/launch") assert.equal(params.headers["X-Boxa"],storage.get("boxa.lab.session") || "t3-browser");
       return {ok:true,status:200,json:async()=>url==="/launch"?{session:"session",url:app+"/pair#token=sample"}:
@@ -52,8 +59,9 @@ async function test() {
         ],more:0}:url==="/projects"?{docker:true,projects:[
           {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
-        ],unmanaged:0}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
-        {confirm:"ticket",items:[{name:"signage",path:"/test/signage",working:true}]}:
+        ],unmanaged:0,operation}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
+        {confirm:"ticket",items:[{name:"signage",path:"/test/signage",working:true,
+          container:"c".repeat(64),started:"2026-12-29T08:00:00.123456789Z"}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
   };
@@ -110,6 +118,36 @@ async function test() {
   assert.deepEqual(calls.at(-2).body,{action:"stop",id:"a"});
   await confirm(elements.get("stopAll"),"accept");
   assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket"});
+  const shown = tree(elements.get("targets")).map(x=>x.textContent);
+  assert.ok(shown.includes("Kontejner "+"c".repeat(64)) && shown.includes("Spuštěno 2026-12-29T08:00:00.123456789Z"));
+  // A lost answer: follow the record and never send the stop again.
+  const trouble = {name:"signage",container:"c".repeat(64),state:"unverified",text:"Neověřeno.",long:"",
+    check:"docker inspect c",seconds:481};
+  operation = {id:"second",action:"stop",done:true,ok:false,note:"Traefik možná běží.",rows:[trouble]};
+  lost.add("/control");
+  const asked = progress.length, sent = calls.length;
+  await confirm(button("Zastavit Boxu"),"accept");
+  assert.deepEqual(calls.slice(sent).map(c=>[c.url,!!c.body.confirm]),
+    [["/control",false],["/control",true],["/projects",false]]);
+  assert.ok(progress.length > asked);
+  assert.match(elements.get("notice").textContent,/skončilo s problémem/);
+  lost.clear();
+  // The result has its own place. A refresh of the list keeps it.
+  await elements.get("reload").onclick();
+  const panel = elements.get("operation"), said = ()=>tree(panel).map(x=>x.textContent);
+  assert.equal(panel.hidden,false);
+  assert.ok(said().includes("docker inspect c") && said().includes("Traefik možná běží.") && said().includes("Neověřeno. 481 s"));
+  panel.children.at(-1).onclick();
+  assert.equal(panel.hidden,true);
+  await elements.get("reload").onclick();
+  assert.equal(panel.hidden,true);
+  operation = {...operation,id:"third",done:false,rows:[{...trouble,state:"working",check:"",long:"Může trvat až 700 s."}]};
+  await elements.get("reload").onclick();
+  assert.ok(said().includes(" Může trvat až 700 s."));
+  operation = {...operation,done:true,ok:true,note:""};
+  await elements.get("reload").onclick();
+  assert.equal(panel.hidden,true);
+  operation = null;
   rows.children[1].children[1].onclick();
   assert.ok(!button("Zobrazit") && !button("Obnovit") && !texts().includes("feat/<test>"));
   assert.ok(!button("WezTerm"));

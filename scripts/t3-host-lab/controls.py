@@ -11,27 +11,46 @@ import projects
 import routing as r
 import stacks
 from stacks import ControlError
+import stopping
 import t3
 import t3_web
 import wsl_terminal
 import wake
 
 
-def inventory():
+def targets():
+    """Running Boxas by Project root: name, full ID and exact start time."""
     ids = t3.output("docker", "ps", "-q", "--no-trunc", "--filter", "name=^/boxa-", timeout=6)
     if not ids:
         return {}, 0
-    fields = ('{{.Id}} {{.Name}} {{range .Config.Env}}{{if eq (index (split . "=") 0) '
+    fields = ('{{.Id}} {{.Name}} {{.State.StartedAt}} {{range .Config.Env}}{{if eq (index (split . "=") 0) '
               '"BOXA_PROJECT_HOST_PATH"}}{{json .}}{{end}}{{end}}')
     result = t3.output("docker", "inspect", "-f", fields, *ids.splitlines(), timeout=8)
     live = {}
     for line in result.splitlines():
         cid, _, rest = line.partition(" ")
-        name, _, raw = rest.partition(" ")
+        name, _, rest = rest.partition(" ")
+        started, _, raw = rest.partition(" ")
         if raw and re.fullmatch(r"/boxa-[a-zA-Z0-9][a-zA-Z0-9-]*", name):
             root = Path(json.loads(raw).partition("=")[2])
-            live[root] = (name[1:], cid)
+            live[root] = (name[1:], cid, started)
     return live, len(ids.splitlines())
+
+
+def inventory():
+    live, total = targets()
+    return {root: entry[:2] for root, entry in live.items()}, total
+
+
+def preview(root, entry, working):
+    """What a person confirms. The start time tells two starts of one ID apart."""
+    return {"name": root.name, "path": str(root), "container": entry[1], "started": entry[2],
+            "working": working}
+
+
+def activity(root):
+    active = active_projects()
+    return root in active if active is not None else None
 
 
 def active_projects():
@@ -50,7 +69,7 @@ def active_projects():
 
 def current(root, expected):
     """Match the human-confirmed container ID, project mount and Boxa identity."""
-    name, cid = expected
+    name, cid = expected[:2]
     if t3.project_names(str(root))[0] != name:
         raise ControlError("Název Boxy nesouhlasí s projektem.")
     info = t3.inspect_container(name)
@@ -82,23 +101,17 @@ def worktree_overview(root):
 
 
 def stop_box(root, expected, *, strict=False):
-    name, _ = expected
-    with t3.lock(name):
+    """Stop exactly the confirmed start of a Boxa. Returns how it ended, and
+    raises when it did not end or that is not certain. With `strict` a cleanup
+    error raises too."""
+    with t3.lock(expected[0]):
         current(root, expected)
-        # Keep the CLI's inner shutdown, proxy, DNS and volume handling.
-        # Never pass --all or allow an interactive fallback to change the selection.
-        try:
-            result = sp.run([t3.ROOT / "docker-run.sh", "stop", name.removeprefix("boxa-")],
-                            stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=480)
-        except sp.TimeoutExpired:
-            result = None
-        after = t3.inspect_container(name)
-        if after and (after[0] != expected[1] or after[1]):
-            raise ControlError("Po zastavení je kontejner stále aktivní nebo se změnil.")
-        if result is None or result.returncode:
-            if strict:
-                raise ControlError("Úklid po zastavení Boxy se nezdařil. Zkontroluj stav ve WSL.")
-            print("Boxa stopped with a cleanup warning", name, flush=True)
+        # The CLI checks the ID and the start again and keeps its inner shutdown
+        # and volume handling. It never falls back to a name or a picker.
+        state, text = stopping.stop(*expected)
+    if state not in stopping.ENDED or (strict and state not in stopping.SUCCESS):
+        raise stopping.Problem(state, text)
+    return state
 
 
 def thread_terminal(body, auto):
@@ -180,7 +193,8 @@ class Manager:
                     "stack": state}
         with ThreadPoolExecutor(max_workers=4) as pool:
             rows = list(pool.map(row, catalog.items()))
-        return {"docker": docker, "projects": rows, "unmanaged": total - sum(p["running"] for p in rows)}
+        return {"docker": docker, "projects": rows, "unmanaged": total - sum(p["running"] for p in rows),
+                "operation": stopping.RECORD.view()["operation"]}
 
     def perform(self, path, body):
         if path == "/worktrees" and set(body) == {"id"}:
@@ -206,26 +220,22 @@ class Manager:
             raise ValueError()
         if action == "start":
             return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
-        live, total = inventory()
-        if action == "stopAll":
-            targets = sorted(set(projects.paths().values()).intersection(live))
-        else:
-            targets = [projects.resolve(body["id"])]
-            if action in ("restart", "up"):
-                projects.check_root(targets[0])
-        if not targets or any(root not in live for root in targets):
+        chosen = None if action == "stopAll" else projects.resolve(body["id"])
+        if action in ("restart", "up"):
+            projects.check_root(chosen)
+        live, total = targets()
+        roots = [chosen] if chosen else sorted(set(projects.paths().values()).intersection(live))
+        if not roots or any(root not in live for root in roots):
             raise ControlError("Boxa už neběží. Obnov seznam.")
-        self.stacks.idle(targets)
+        self.stacks.idle(roots)
         if action == "up":
-            root = targets[0]
-            self.stacks.up(current(root, live[root]), root, stacks.detect(root))
+            self.stacks.up(current(chosen, live[chosen]), chosen, stacks.detect(chosen))
             return {}
 
-        # Scope the confirmation to the exact containers and activity the user saw.
-        active = active_projects()
-        items = [{"name": root.name, "path": str(root), "working": root in active if active is not None else None}
-                 for root in targets]
-        snapshot = [action, items, [live[root] for root in targets]]
+        # Scope the confirmation to the exact starts of the Containers and the
+        # activity that the user saw. A later operation voids it.
+        items = [preview(root, live[root], activity(root)) for root in roots]
+        snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots]]
         confirm = t3_web.sign(self.secret, "controls:" + json.dumps(snapshot))
         if "confirm" not in body:
             return {"confirm": confirm, "items": items, "unmanaged": total-len(items) if action=="stopAll" else 0}
@@ -233,18 +243,19 @@ class Manager:
         if not isinstance(token, str) or not hmac.compare_digest(token.encode(), confirm.encode()):
             raise ControlError("Změnil se seznam Box nebo aktivita agentů. Zkontroluj ho a potvrď znovu.")
         if action == "stackStop":
-            root = targets[0]
-            self.stacks.stop(current(root, live[root]), root)
+            self.stacks.stop(current(chosen, live[chosen]), chosen)
             return {}
 
-        failed = []
-        for root in targets:
-            try:
-                stop_box(root, live[root])
-            except (OSError, RuntimeError, ValueError, sp.SubprocessError):
-                failed.append(root.name)
-        if failed:
-            raise ControlError("Zastavení nebo úklid se nezdařil u " + ", ".join(failed) + ". Ověř stav.")
+        seen = {root: item["working"] for root, item in zip(roots, items)}
+        try:
+            states = stopping.stop_many(action, [(root, live[root]) for root in roots], stop_box,
+                                        lambda root, _: activity(root) == seen[root])
+            if action == "restart" and states[chosen] != stopping.STOPPED:
+                raise ControlError(stopping.TEXTS[states[chosen]])
+        except ControlError as exc:
+            if action == "restart":
+                raise ControlError(f"{exc} Boxa se znovu nespustila.") from None
+            raise
         if action == "restart":
             return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
-        return {"stopped": len(targets)}
+        return {"stopped": len(roots)}

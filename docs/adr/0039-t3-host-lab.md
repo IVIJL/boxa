@@ -214,8 +214,21 @@ filesystem walks off the host. Never treat a path returned by Git as a host
 target. The picker exposes no worktree removal or Compose action for a
 linked checkout. Session instructions cover cleanup of owned worktrees.
 
+Stop only what the person confirmed: a full Container ID and its exact start time
+(2026-12-29, seventh amendment of ADR 0035). The browser sends the action, the
+catalog ID and the token, and the server reads everything else again. Stop three
+Projects at the same time at most, each with its own limit of 480 s. "Zastavit
+všechny" goes on after a problem. "Ukončit T3 a Boxy" takes no further Project after
+the first one and leaves the Lab and the window open. Clean up Traefik and DNS once,
+after all of them. A result that is missing or not certain is never a success, and no
+Restart starts after it. Show the course from a record in memory that has only the
+Lab's own texts, numbers, catalog names and verified IDs. Do not query Docker for it.
+
 ## Consequences and review boundaries
 
+- Docker has no stop on a condition. A Container that is started again between the
+  last check of the CLI and its stop is stopped. The end of a client does not cancel
+  a request that the engine already has.
 - This is a trusted host application. T3, Git, host-side project scripts,
   shared agent profiles and optional host providers have host capabilities.
   Keep the launcher and its state outside agent-writable workspaces. The

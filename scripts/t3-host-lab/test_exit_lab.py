@@ -12,6 +12,7 @@ import controls
 import projects
 import routing
 import stacks
+import stopping
 
 
 class Shutdown(unittest.TestCase):
@@ -33,10 +34,13 @@ class Shutdown(unittest.TestCase):
         self.app = self.enterContext(patch.object(exit_lab, "app_close_tag", return_value=None))
         self.check = self.enterContext(patch.object(exit_lab, "verify_server"))
         self.a, self.b = home/"a", home/"b"
-        self.live = {self.a:("boxa-a","123"),self.b:("boxa-b","456")}
+        self.live = {self.a:("boxa-a","123","t1"),self.b:("boxa-b","456","t2")}
         self.job = self.enterContext(patch.object(exit_lab.lab_activity,"has_job",return_value=False))
         self.log = []
         self.enterContext(patch.object(controls, "inventory", side_effect=lambda:(self.live,len(self.live))))
+        self.enterContext(patch.object(controls, "targets", side_effect=lambda:(self.live,len(self.live))))
+        self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+        self.shared = self.enterContext(patch.object(stopping, "shared", return_value=True))
         self.enterContext(patch.object(projects, "paths", return_value={"a":self.a,"b":self.b}))
         self.enterContext(patch.object(projects, "check_root"))
         self.current = self.enterContext(patch.object(controls, "current"))
@@ -44,6 +48,7 @@ class Shutdown(unittest.TestCase):
             self.assertTrue(strict)
             self.assertEqual(self.live.pop(root), expected)
             self.log.append(root)
+            return stopping.STOPPED
         self.stop = self.enterContext(patch.object(controls, "stop_box", side_effect=stop))
         self.lab = self.enterContext(patch.object(exit_lab, "stop_server", side_effect=lambda:self.log.append("lab")))
         self.worker = stacks.Stacks()
@@ -58,8 +63,10 @@ class Shutdown(unittest.TestCase):
         self.assertEqual(self.log,[])
         result = self.shutdown.request(token)
         self.assertEqual(result, {"stopped":2,"closed":True})
-        self.assertEqual(self.log,[self.a,self.b,"lab"])
+        self.assertCountEqual(self.log[:2],[self.a,self.b])     # at the same time
+        self.assertEqual(self.log[2:],["lab"])
         self.assertTrue(self.shutdown.closed)
+        self.shared.assert_called_once_with()
 
     def test_detached_agent_or_job_blocks_quit_and_keeps_daemon(self):
         self.shutdown.stop_guard = Mock(side_effect=lambda: self.log.append("guard"))
@@ -81,17 +88,19 @@ class Shutdown(unittest.TestCase):
         self.job.side_effect = None
         self.job.return_value = False
         self.shutdown.request(self.plan())
-        self.assertEqual(self.log, [self.a,self.b,"lab","guard"])
+        self.assertCountEqual(self.log[:2],[self.a,self.b])
+        self.assertEqual(self.log[2:], ["lab","guard"])
 
     def test_lab_only(self):
         self.live.clear()
         self.app.return_value = "b"*32
         self.assertEqual(self.shutdown.request(self.plan())["windowTag"], "b"*32)
         self.assertEqual(self.log,["lab"])
+        self.shared.assert_not_called()
 
     def test_changed_targets_expiry_and_unmanaged(self):
         token = self.plan()
-        self.live[self.a] = ("boxa-a","changed")
+        self.live[self.a] = ("boxa-a","changed","t1")
         with self.assertRaises(controls.ControlError):
             self.shutdown.request(token)
         with self.assertRaises(controls.ControlError):
@@ -101,7 +110,12 @@ class Shutdown(unittest.TestCase):
             self.shutdown.request(token)
         with self.assertRaises(ValueError):
             self.shutdown.request({"confirm":"x","pid":123})
-        self.live[self.a.parent] = ("boxa-other","outside")
+        self.live[self.a] = ("boxa-a","123","t1")
+        token = self.plan()
+        self.live[self.a] = ("boxa-a","123","t9")       # the same Container, started again
+        with self.assertRaises(controls.ControlError):
+            self.shutdown.request(token)
+        self.live[self.a.parent] = ("boxa-other","outside","t3")
         with self.assertRaises(controls.ControlError):
             self.plan()
         self.assertEqual(self.log,[])
@@ -125,6 +139,33 @@ class Shutdown(unittest.TestCase):
         with self.assertRaises(controls.ControlError):
             self.plan()
         self.assertEqual(self.log,[])
+
+    def test_any_problem_keeps_the_lab_and_the_window(self):
+        def broken(state):
+            def stop(root, expected, *, strict):
+                raise stopping.Problem(state)
+            return stop
+        for state in (stopping.ERRORS, stopping.RUNNING, stopping.CHANGED, stopping.UNVERIFIED):
+            with self.subTest(state), patch.object(controls, "stop_box", side_effect=broken(state)):
+                with self.assertRaisesRegex(controls.ControlError, "nezdařil"):
+                    self.shutdown.request(self.plan())
+        self.shared.assert_called_once_with()   # only the cleanup error had an end
+        # Another Boxa that appeared during the operation, then unclear services.
+        def stop(root, expected, *, strict):
+            self.live.pop(root)
+            self.live[self.a.parent] = ("boxa-other","outside","t3")
+            return stopping.STOPPED
+        with patch.object(controls, "stop_box", side_effect=stop), \
+                self.assertRaisesRegex(controls.ControlError, "stále|ještě"):
+            self.shutdown.request(self.plan())
+        self.assertEqual(self.live, {self.a.parent:("boxa-other","outside","t3")})
+        self.live = {self.a:("boxa-a","123","t1")}
+        self.shared.return_value = False
+        with self.assertRaisesRegex(controls.ControlError, "Traefik"):
+            self.shutdown.request(self.plan())
+        self.lab.assert_not_called()
+        self.app.assert_not_called()
+        self.assertFalse(self.shutdown.closed)
 
     def test_stop_failure_or_late_work_preserves_lab(self):
         self.current.side_effect = [None, controls.ControlError("mismatch")]

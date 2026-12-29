@@ -44,6 +44,12 @@ footer strong { display:block; font-size:13px; color:var(--fg); font-weight:600 
 #accept { color:var(--red); background:var(--redBg) }
 #confirm .actions { justify-content:flex-end }
 #notice { max-height:18dvh; overflow:auto }
+#operation { max-height:30dvh; overflow:auto; padding:10px 16px; border-bottom:1px solid var(--hair); font-size:13px }
+#operation[hidden] { display:none }
+#operation p { margin:4px 0 }
+#operation span { color:var(--sub); overflow-wrap:anywhere }
+#operation .warning { color:var(--warn) }
+#operation code { display:block; font-size:12px; overflow-wrap:anywhere; user-select:all }
 #quit { flex:none }
 #quit svg { width:15px; height:15px }
 @media(max-width:490px){ #quit span { display:none } }

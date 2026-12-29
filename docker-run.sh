@@ -3039,6 +3039,38 @@ _boxa::stop_phase() {
     _boxa::stop_settle "$rc"
 }
 
+# --- The report for T3 Lab ---
+# A verified stop (ADR 0035, seventh amendment) tells its caller the course and
+# the result apart from all other output. Only fixed words, numbers and the ID
+# that the caller itself gave go there:
+#
+#   boxa-stop 1 <full ID> step <check|prepare|inner|outer|remove>
+#   boxa-stop 1 <full ID> long <longest time in s> <grace of the Inner containers in s>
+#   boxa-stop 1 <full ID> result <word>        the last line, exactly once
+#   boxa-stop 1 shared <ok|unclear>            only for `stop --shared-if-idle`
+#
+# Without a report descriptor this does nothing. A caller that is gone must not
+# end the stop, so a broken pipe is ignored.
+_boxa::stop_report() {
+    [ -n "$_BOXA_BOUNDED_REPORT_FD" ] || return 0
+    ( trap '' PIPE; printf 'boxa-stop 1 %s\n' "$*" >&"$_BOXA_BOUNDED_REPORT_FD" ) 2>/dev/null || true
+}
+
+# The caller declares stop_outcome and stop_failed.
+_boxa::stop_report_result() {
+    local word=unknown
+    case "$stop_outcome" in
+        0) if [ "$stop_failed" = true ]; then word="stopped-errors"; else word=stopped; fi ;;
+        "$BOXA_STOP_CHANGED") word=changed ;;
+        "$BOXA_STOP_GONE") word=gone ;;
+        "$BOXA_STOP_UNVERIFIED") word=unverified ;;
+        "$BOXA_STOP_REFUSED") word=refused ;;
+        "$BOXA_STOP_NO_GRACE") word=no-grace ;;
+        "$BOXA_STOP_NO_HELPER") word=no-helper ;;
+    esac
+    _boxa::stop_report "$stop_id" result "$word"
+}
+
 # Ask this after a wait and before a success is reported or something new is
 # started that is no bounded call. It cannot take back an action that already
 # started: that one may have finished, but nobody waits for its report any more.
@@ -3285,7 +3317,9 @@ _boxa::stop_hold_errors() {
 # counts with its full limit, for this target alone.
 # Usage: _boxa::stop_note_long_grace <limit of the inner cleanup in ms> <grace in s>
 _boxa::stop_note_long_grace() {
-    local cleanup_ms="$1" grace="$2" worst_ms outer_ms=0 steps=8 queries=12
+    local cleanup_ms="$1" grace="$2" worst_ms outer_ms=0 steps=8 queries=12 shared=2
+    # A verified stop leaves Traefik and DNS to its caller.
+    if [ "$STOP_VERIFIED" = true ]; then steps=4 queries=6 shared=0; fi
     # One without a finite timeout goes on only when it has ended, and then
     # there is no outer stop.
     [ "$stop_timeout" = unlimited ] \
@@ -3296,7 +3330,7 @@ _boxa::stop_note_long_grace() {
     # that have a limit of their own.
     worst_ms=$((_BOXA_DEADLINE_ELAPSED_MS + cleanup_ms \
         + outer_ms + BOXA_STOP_OOM_LIMIT_MS \
-        + 3 * BOXA_DOCKER_REMOVE_LIMIT_MS + 2 * BOXA_STOP_INFRA_LIMIT_MS))
+        + (1 + shared) * BOXA_DOCKER_REMOVE_LIMIT_MS + shared * BOXA_STOP_INFRA_LIMIT_MS))
     if [ "$stop_clean" = true ]; then
         # Two lists for the proof of the removal, one of the volumes, and the
         # name before every volume and before the files.
@@ -3310,6 +3344,7 @@ _boxa::stop_note_long_grace() {
     printf 'NOTE: stopping %s can take up to %s s. The configured stop grace of its Inner containers alone is %s s. T3 Lab waits %s s for boxa stop. Nothing is cut short.\n' \
         "$stop_name" "$(((worst_ms + 999) / 1000))" "$grace" \
         "$((BOXA_STOP_CALLER_WAIT_MS / 1000))" >&2
+    _boxa::stop_report "$stop_id" long "$(((worst_ms + 999) / 1000))" "$grace"
 }
 
 # --- Steps that run inside the Container -------------------------------------
@@ -3538,6 +3573,7 @@ run_inner_shutdown() {
         return "$rc"
     fi
 
+    _boxa::stop_report "$stop_id" step inner
     limit_ms=$((grace * 1000 + BOXA_STOP_CLEANUP_MARGIN_MS))
     [ "$limit_ms" -ge "$BOXA_STOP_CLEANUP_MIN_MS" ] || limit_ms="$BOXA_STOP_CLEANUP_MIN_MS"
     _boxa::stop_note_long_grace "$limit_ms" "$grace"
@@ -3614,6 +3650,7 @@ prepare_container_for_stop() {
     # The first check also covers the time that a person took at the picker, the
     # typed confirmation or the sudo password.
     _boxa::stop_recheck "$untouched" || return "$?"
+    _boxa::stop_report "$stop_id" step prepare
 
     # Close any live allow-for window BEFORE docker stop. Three reasons this
     # has to run here and not in the restart closeout:
@@ -3704,6 +3741,7 @@ prepare_container_for_stop() {
 stop_outer_container() {
     local rc=0 answered=true limit_ms still=''
     _boxa::stop_recheck "The Container was not stopped or removed." || return "$?"
+    _boxa::stop_report "$stop_id" step outer
     if [ "$stop_timeout" = unlimited ]; then
         ! _boxa::stop_seen_ended || return 0
         _boxa::stop_note ERROR \
@@ -3762,6 +3800,7 @@ stop_outer_container() {
 # _boxa::remove_container_after_oom_sweep, which other commands use.
 remove_outer_container() {
     local rc=0 undone="The Container was not removed."
+    _boxa::stop_report "$stop_id" step remove
     if [ -x "$BOXA_DIR/scripts/sweep-oom-events.sh" ]; then
         _boxa::bounded_call "$BOXA_STOP_OOM_LIMIT_MS" \
             "$BOXA_DIR/scripts/sweep-oom-events.sh" || rc=$?
@@ -3965,6 +4004,8 @@ stop_shared_if_idle() {
         if [ "$rc" -eq 0 ]; then
             grep -qx "$container" <<< "$running" || return 0
         elif ! _boxa::bounded_gap "$rc"; then
+            # T3 Lab must hear that the state is not known.
+            [ "$STOP_VERIFIED" = false ] || return 1
             return 0
         fi
     fi
@@ -5684,6 +5725,51 @@ if [ "${1:-}" = stop ]; then
     unset _stop_force_arg
 fi
 
+# --- Internal forms of `stop` for T3 Lab (ADR 0035, seventh amendment) -------
+#
+#   stop <project> --expect-id <full ID> --expect-started <start time>
+#   stop --shared-if-idle
+#
+# The first one stops one Container only when it is still the start that the
+# caller has read. It leaves the shared Traefik and DNS alone. The second one
+# stops only these two, when no Container of a Project runs. Neither is in the
+# help. Exactly these shapes are taken. Everything else with one of the flags is
+# refused here, before any Docker call, so it can never become a stop by name or
+# a picker. The sweeps below read and change also other Projects, so both forms
+# skip them; the OOM events are archived before the removal anyway.
+STOP_VERIFIED=false STOP_SHARED_ONLY=false
+STOP_EXPECT_NAME='' STOP_EXPECT_ID='' STOP_EXPECT_STARTED=''
+
+# Usage: _boxa::stop_verified_args <arguments after `stop`>
+_boxa::stop_verified_args() {
+    if [ "$#" -eq 1 ] && [ "$1" = --shared-if-idle ]; then
+        STOP_SHARED_ONLY=true
+    elif [ "$#" -eq 5 ] && [ "$2" = --expect-id ] && [ "$4" = --expect-started ] \
+        && boxa::is_project_name "$1" && [[ "$3" =~ ^[0-9a-f]{64}$ ]] \
+        && [[ "$5" != 0001-* ]] && _boxa::stop_valid_time "$5"; then
+        STOP_EXPECT_NAME="$1" STOP_EXPECT_ID="$3" STOP_EXPECT_STARTED="$5"
+    else
+        echo "ERROR: a verified stop takes exactly one Project, its full Container ID and its start time. Nothing was stopped." >&2
+        exit 2
+    fi
+    STOP_VERIFIED=true
+}
+
+if [ "${1:-}" = stop ]; then
+    for _stop_verified_arg in "$@"; do
+        case "$_stop_verified_arg" in
+            --expect-id*|--expect-started*|--shared-if-idle*)
+                _boxa::stop_verified_args "${@:2}"
+                # Stdout is the report from here on.
+                exec {_BOXA_BOUNDED_REPORT_FD}>&1 1>&2
+                set -- stop
+                break
+                ;;
+        esac
+    done
+    unset _stop_verified_arg
+fi
+
 # --- Allow-for notification sweep (ADR 0009, Phase 3) ------------------------
 # Every `boxa` invocation kicks a background sweep of pending notification
 # files left by the in-container teardown daemon. Fire-and-forget: detached
@@ -5697,7 +5783,7 @@ fi
 # empty directory, single-digit ms. Worth paying for the "user reboots
 # host, then runs any boxa command" case where pending files from a
 # pre-reboot window finally get a chance to render.
-if [ -d /var/log/boxa/allow-for/pending ] \
+if [ "$STOP_VERIFIED" = false ] && [ -d /var/log/boxa/allow-for/pending ] \
     && [ -x "$BOXA_DIR/scripts/deliver-allow-for-notification.sh" ]; then
     detach_bg "$BOXA_DIR/scripts/deliver-allow-for-notification.sh" --sweep
 fi
@@ -5708,7 +5794,7 @@ fi
 # correlation, dedup, and notification work; this path stays one cheap guard
 # plus one fire-and-forget fork. If the VM dies before a sweep, its memory-only
 # dmesg evidence is irretrievably lost.
-if [ -x "$BOXA_DIR/scripts/sweep-oom-events.sh" ]; then
+if [ "$STOP_VERIFIED" = false ] && [ -x "$BOXA_DIR/scripts/sweep-oom-events.sh" ]; then
     detach_bg "$BOXA_DIR/scripts/sweep-oom-events.sh"
 fi
 
@@ -5729,7 +5815,9 @@ if [ "${1:-}" = review ]; then
     shift
     exec "$BOXA_DIR/scripts/review.sh" "$@"
 fi
-if [ "${1:-}" = ls ]; then
+if [ "$STOP_VERIFIED" = true ]; then
+    :
+elif [ "${1:-}" = ls ]; then
     _boxa::sweep_limits_before_list "$@"
 elif [ "${1:-}" = stop ]; then
     _boxa::run_guarded _boxa::sweep_limits_before_stop "$@"
@@ -6295,7 +6383,9 @@ esac
 # Every normal invocation converges the host layout before any command reads
 # or writes shared config. Help exits during parsing and intentionally has no
 # host-side effects.
-if [ "$MODE" = stop ]; then
+if [ "$STOP_VERIFIED" = true ]; then
+    :
+elif [ "$MODE" = stop ]; then
     _boxa::run_guarded prepare_shared_config stop
     [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit "$_BOXA_GUARDED_RC"
 else
@@ -8239,7 +8329,10 @@ if [ "$MODE" = "stop" ]; then
         if [ "$stop_outcome" -ne 0 ]; then
             _boxa::stop_note_pinned
             _boxa::stop_settle "$stop_outcome"
-            [ "$stop_outcome" -eq "$BOXA_STOP_GONE" ] || return 1
+            if [ "$stop_outcome" -ne "$BOXA_STOP_GONE" ]; then
+                _boxa::stop_report_result
+                return 1
+            fi
         fi
         # Only the deletion of data excludes a start. This guarded process holds
         # the lock itself, because it can outlive the main one.
@@ -8263,11 +8356,43 @@ if [ "$MODE" = "stop" ]; then
             echo "Stopped:${message_gap}${stop_name}"
         fi
 
-        stop_idle_shared_containers || shared_failed=true
+        _boxa::stop_report_result
+        [ "$STOP_VERIFIED" = true ] || stop_idle_shared_containers || shared_failed=true
         if [ "$stop_failed" = true ] && [ "$stop_outcome" -eq 0 ]; then
             echo "ERROR: $stop_name had shutdown or inner cleanup errors." >&2
         fi
         [ "$stop_failed" = false ] && [ "$shared_failed" = false ]
+    }
+
+    # Stop the Container of the Project only when it is the start that the caller
+    # expects. The record has the expected values and not the ones that Docker
+    # says now, so every later check compares with them too.
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
+    stop_expected_container() {
+        local rc=0 stop_name="boxa-$STOP_EXPECT_NAME" stop_outcome stop_timeout
+        local stop_id="$STOP_EXPECT_ID" stop_started="$STOP_EXPECT_STARTED"
+        _boxa::stop_report "$stop_id" step check
+        _boxa::stop_inspect "$stop_name" || rc=$?
+        stop_timeout="$_BOXA_STOP_SEEN_TIMEOUT"
+        if [ "$rc" -eq 0 ] && ! _boxa::stop_seen_same_run; then
+            rc="$BOXA_STOP_CHANGED"
+        elif [ "$stop_timeout" = unlimited ] && ! _boxa::stop_seen_ended; then
+            rc="$BOXA_STOP_NO_GRACE"
+        fi
+        stop_outcome="$rc"
+        stop_single_container "$(_boxa::stop_target_record)" ""
+    }
+
+    # The one cleanup of Traefik and DNS after the stops of T3 Lab.
+    # shellcheck disable=SC2317 # Called by name through a guarded run.
+    stop_shared_only() {
+        # In a subshell, because an error of Docker ends it with an `exit`.
+        if ( stop_idle_shared_containers ) && _boxa::main_runs; then
+            _boxa::stop_report shared ok
+        else
+            _boxa::stop_report shared unclear
+            return 1
+        fi
     }
 
     # Run a step for every target that still goes on, each in a worker of its
@@ -8353,6 +8478,16 @@ if [ "$MODE" = "stop" ]; then
         fi
         [ "$shared_failed" = false ]
     }
+
+    # No picker, no listing and no name of its own choice behind this point.
+    if [ "$STOP_VERIFIED" = true ]; then
+        if [ "$STOP_SHARED_ONLY" = true ]; then
+            _boxa::run_guarded stop_shared_only
+        else
+            _boxa::run_guarded stop_expected_container
+        fi
+        exit "$_BOXA_GUARDED_RC"
+    fi
 
     # The order in the main shell: pin the targets, then everything that waits
     # for a person, then the guarded work, which starts with a check that the

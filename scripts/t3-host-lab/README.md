@@ -91,10 +91,19 @@ show that a checkout is idle or safe to remove. The panel cannot remove it.
 **Zastavit všechny** shows all running project Boxas in the local catalog,
 even when the list is filtered. Check the preview for work in progress.
 Lab can flag incomplete T3 runs but cannot see unsaved work in other apps.
-The server checks the confirmed IDs, project identities and activity again
-and stops each selected Boxa using the normal CLI path. It skips containers
+The server checks the confirmed IDs, start times, project identities and
+activity again and stops each selected Boxa with the usual steps of the CLI, three
+at the same time at most. It goes on after an error, skips a Project whose activity
+changed after the confirmation and names both. It skips containers
 outside the catalog and never passes the volume cleanup flag. The usual
 Boxa inner Docker shutdown applies, including removal of anonymous volumes.
+
+`stopping.py` runs the CLI for one confirmed Container and reads the report of
+`boxa stop` (seventh amendment of ADR 0035). Its other output is dropped. The last
+operation is kept in memory. `/progress` answers with it from the same port and
+with the same login, without a Docker call and without the lock of the running
+action. A browser that lost the connection only reads there and never sends the stop
+again. The Python here is loaded once, so restart the Lab after an update.
 
 Compose controls appear when a standard Compose file is found in the
 project root or under `docker/`. **Up** runs `docker compose up -d` against
@@ -245,7 +254,8 @@ its page. The picker and all other host parts serve both.
 
 From this directory use `python3 -IB test_lab.py`, `python3 -IB test_scratch.py`,
 `python3 -IB test_wake.py`, `node test_wake.cjs`, `node test_ready.cjs`,
-`python3 -IB test_controls.py`,
+`python3 -IB test_controls.py`, `python3 -IB test_stopping.py`,
+`python3 -Bm unittest test_exit_lab`,
 `python3 -IB test_worktrees.py`,
 `python3 -IB test_lab_mcp.py`, `python3 -IB test_routing.py`, `node test_history.cjs`, `node test_register.cjs`
 and `node test_picker.cjs` for local checks without a browser.

@@ -17,6 +17,7 @@ import lab_activity
 import projects
 import routing
 import preferences
+import stopping
 import t3
 from wsl_keep_awake import POWERSHELL
 
@@ -114,30 +115,36 @@ class Shutdown:
         verify_server(self.pid)
         require_idle()
         self.stacks.idle(self.stacks.tasks)
-        live, total = controls.inventory()
+        live, total = controls.targets()
         targets = sorted(set(projects.paths().values()).intersection(live))
         if total != len(targets):
             raise ControlError("Některé Boxy jsou mimo katalog. Zkontroluj je přes boxa ls.")
         snapshot = [(root, live[root]) for root in targets]
-        for _, (_, cid) in snapshot:
-            require_no_job(cid)
+        stopping.each(lambda target: require_no_job(target[1][1]), snapshot)
         if not body:
             token = secrets.token_hex(32)
             self.pending = (token, snapshot, time.monotonic() + 120)
             return {"confirm": token, "items": [
-                {"name": root.name, "path": str(root), "working": False} for root in targets]}
+                controls.preview(root, live[root], False) for root in targets]}
         if (not previous or not hmac.compare_digest(previous[0].encode(), body["confirm"].encode())
                 or previous[1] != snapshot or time.monotonic() > previous[2]):
             raise ControlError("Potvrzení vypršelo nebo se Boxy změnily. Zkontroluj je znovu.")
         # Verify the full set before stopping the first Boxa. stop_box repeats
         # the identity check under each individual Container's lock.
-        for root, expected in snapshot:
-            projects.check_root(root)
-            controls.current(root, expected)
-        for root, expected in snapshot:
+        def verify(target):
+            projects.check_root(target[0])
+            controls.current(*target)
+
+        def admit(_, expected):
             require_idle()
             require_no_job(expected[1])
-            controls.stop_box(root, expected, strict=True)
+
+        stopping.each(verify, snapshot)
+        if snapshot:
+            # The first problem leaves the rest of the Boxas and the Lab as they are.
+            stopping.stop_many("quit", snapshot,
+                               lambda root, expected: controls.stop_box(root, expected, strict=True),
+                               admit, halt=True)
         if controls.inventory()[1]:
             raise ControlError("Některá Boxa ještě běží. Zkontroluj seznam.")
         verify_server(self.pid)

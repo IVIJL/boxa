@@ -41,12 +41,17 @@ function notice(message = "") {
 }
 
 async function post(path, body = {}) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: {"Content-Type": "application/json", "X-Boxa": session()},
-    body: JSON.stringify(body), credentials: "same-origin", redirect: "error", cache: "no-store"
-  });
-  const result = await response.json();
+  let response, result;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Boxa": session()},
+      body: JSON.stringify(body), credentials: "same-origin", redirect: "error", cache: "no-store"
+    });
+    result = await response.json();
+  } catch {
+    throw Object.assign(new Error("Spojení s T3 Lab se přerušilo."), {lost:true});
+  }
   if (response.status === 401) {
     throw new Error(path === "/launch" ?
       "Odkaz už neplatí. Ve WSL spusť boxa t3 --lab pro nový odkaz." :
@@ -54,6 +59,82 @@ async function post(path, body = {}) {
   }
   if (!response.ok) throw new Error(result.error || "Služba Boxy neodpověděla.");
   return result;
+}
+
+// The course of a stop comes from the server's record. It has its own place, so
+// neither a notice nor the refresh of the list covers it.
+const operationTitles = {stop:"Zastavení Boxy", restart:"Restart Boxy", stopAll:"Zastavení všech Box",
+  quit:"Ukončení T3 a Box"};
+let operationId = null;
+let hiddenOperation = null;
+let shownOperation = "";
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function showOperation(operation) {
+  const box = $("operation");
+  operationId = operation?.id ?? null;
+  const state = JSON.stringify([operation, hiddenOperation]);
+  if (state === shownOperation) return;
+  shownOperation = state;
+  box.replaceChildren();
+  box.hidden = !operation || operation.id === hiddenOperation || operation.ok;
+  if (box.hidden) return;
+  box.append(el("strong", "", operationTitles[operation.action] +
+    (operation.done ? " · Vyžaduje kontrolu" : " · Probíhá")));
+  for (const row of operation.rows) {
+    const line = el("p");
+    const trouble = !["queued","working","stopped","gone"].includes(row.state);
+    line.append(el("b", "", row.name + " · "), el("span", trouble ? "warning" : "",
+      row.text + (row.seconds === null ? "" : " " + row.seconds + " s")));
+    if (row.long && row.state === "working") line.append(el("span", "warning", " " + row.long));
+    if (row.check) line.append(el("span", "", " Ověření ve WSL:"), el("code", "", row.check));
+    box.append(line);
+  }
+  if (operation.note) box.append(el("p", "warning", operation.note));
+  if (operation.done) {
+    const hide = el("button", "", "Skrýt");
+    hide.onclick = () => { hiddenOperation = operation.id; showOperation(operation); };
+    box.append(hide);
+  }
+}
+
+// Shows the running stop until the request that started it ends.
+async function follow(run) {
+  let seen = -1;
+  while (run.on) {
+    let data;
+    try { data = await post("/progress", {seen}); }
+    catch { return; }
+    if (!run.on || !Number.isInteger(data.version)) return;
+    if (data.version === seen) await pause(1000);
+    if (!run.on) return;
+    seen = data.version;
+    showOperation(data.operation);
+  }
+}
+
+// The answer of a stop was lost. Only look at its record, never send it again.
+async function rejoin() {
+  let seen = -1, failures = 0;
+  notice("Spojení se přerušilo. Zjišťuji, jak akce pokračuje…");
+  while (failures < 5) {
+    try {
+      const {version, operation} = await post("/progress", {seen});
+      failures = 0;
+      if (!operation || operation.id === hiddenOperation)
+        return "Spojení se přerušilo a není jisté, jestli akce začala. Zkontroluj seznam.";
+      showOperation(operation);
+      if (operation.done) return operation.ok ? "Zastavení je dokončené. Zkontroluj stav v seznamu." :
+        "Zastavení skončilo s problémem.";
+      if (version === seen) await pause(1000);
+      seen = version;
+    } catch (e) {
+      if (!e.lost) return e.message;
+      failures++;
+      await pause(2000);
+    }
+  }
+  return "T3 Lab neodpovídá. Stav Box ověř ve WSL příkazem boxa ls.";
 }
 
 let expanded = null;
@@ -195,6 +276,8 @@ function ask(action, data) {
   for (const item of data.items) {
     const li = el("li", "", item.name);
     li.append(el("span","path",item.path));
+    if (item.container) li.append(el("span","path","Kontejner " + item.container),
+      el("span","path","Spuštěno " + item.started));
     if (item.working !== false)
       li.append(el("span","warning",item.working ? "V T3 právě běží úloha." : "Aktivitu T3 nelze ověřit."));
     $("targets").append(li);
@@ -232,6 +315,7 @@ async function control(action, p, enabled) {
     up:"Spuštění stacku zadáno.", stackStop:"Stack zastaven.",
     auto:enabled ? "Stack se spustí při příštím startu Boxy z T3." : "Automatický start stacku vypnut."};
   let message = "";
+  const run = {on:false};
   try {
     const body = p ? {id:p.id,action} : {action};
     if (!["auto","start","up","wezterm"].includes(action)) {
@@ -243,12 +327,18 @@ async function control(action, p, enabled) {
     }
     notice(title + pending[action]);
     worktrees = null;
+    if (["stop","restart","stopAll"].includes(action)) {
+      hiddenOperation = operationId;
+      run.on = true;
+      follow(run);
+    }
     const data = action === "auto" ? await post("/auto",{id:p.id,enabled}) : await post("/control",body);
     message = action === "stopAll" ? "Zastavené Boxy · " + data.stopped : title + done[action];
     if (data.providerWarning) message += " Některý agent ještě není připraven.";
   } catch (e) {
-    message = e.message;
+    message = e.lost && run.on ? await rejoin() : e.message;
   } finally {
+    run.on = false;
     lock(false);
     notice(message);
     await showProjects(true);
@@ -260,6 +350,7 @@ $("quit").onclick = async () => {
   if (busy) return;
   lock(true);
   let closed = false;
+  const run = {on:false};
   try {
     notice("Kontroluji rozpracované úlohy a Boxy…");
     const plan = await post("/quit");
@@ -267,7 +358,12 @@ $("quit").onclick = async () => {
     if (!plan.confirm || !await ask("quit", plan)) return;
     notice("Ukončuji Boxy a T3 Lab. Počkej na dokončení…");
     if (embedded) window.parent.postMessage({type:"quitting"}, app);
+    hiddenOperation = operationId;
+    run.on = true;
+    follow(run);
     const result = await post("/quit", {confirm:plan.confirm});
+    run.on = false;
+    showOperation(null);
     if (result.closed !== true) throw new Error("T3 nepotvrdilo vypnutí.");
     closed = true;
     list.replaceChildren();
@@ -276,8 +372,9 @@ $("quit").onclick = async () => {
     if (embedded) finish({type:"quit",windowTag:result.windowTag});
     else window.close();
   } catch (e) {
-    notice(e.message);
+    notice(e.lost && run.on ? await rejoin() : e.message);
   } finally {
+    run.on = false;
     if (!closed) {
       if (embedded) window.parent.postMessage({type:"quit-cancelled"}, app);
       lock(false);
@@ -370,6 +467,7 @@ async function showProjects(quiet = false) {
   try {
     const data = await post("/projects");
     if (request !== version) return;
+    showOperation(data.operation);
     if (quiet && docker === data.docker && unmanaged === data.unmanaged &&
         JSON.stringify(projects) === JSON.stringify(data.projects)) return;
     projects = data.projects;

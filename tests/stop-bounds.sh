@@ -1708,7 +1708,7 @@ assert_eq "notification without an end: named, no failure" \
 
 # --- Configured grace and the wait of T3 Lab ---------------------------------
 
-lab_wait_s="$(sed -n '/^def stop_box/,/^def /s/.*timeout=\([0-9]*\)).*/\1/p' "$REPO_DIR/scripts/t3-host-lab/controls.py")"
+lab_wait_s="$(sed -n 's/^LIMIT = \([0-9]*\) .*/\1/p' "$REPO_DIR/scripts/t3-host-lab/stopping.py")"
 assert_eq "the known caller still waits 480 s" 480 "$lab_wait_s"
 
 reset_case

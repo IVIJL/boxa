@@ -85,7 +85,7 @@ BOXA_LIST_SWEEP_SHARE_MS=7000
     BOXA_STOP_OOM_LIMIT_MS=10000        # OOM sweep script before a removal
     BOXA_STOP_INFRA_LIMIT_MS=25000      # stop of idle Traefik or DNS
     BOXA_STOP_NOTIFY_LIMIT_MS=10000     # notification of `stop --all --reason`
-    BOXA_STOP_CALLER_WAIT_MS=480000     # what T3 Lab's stop_box waits
+    BOXA_STOP_CALLER_WAIT_MS=480000     # what T3 Lab waits (LIMIT in stopping.py)
     # `boxa stop <project> --force`, the emergency stop. Its total covers all of
     # its Docker calls, that is three queries and one stop with their cleanup
     # grace, and not the time at the prompt.
@@ -108,6 +108,10 @@ _BOXA_DEADLINE_CLOCK_MS=
 # PID of the main boxa process. When set, no bounded call starts any more once
 # that process is gone, for example killed by the timeout of its caller.
 _BOXA_BOUNDED_MAIN_PID=
+
+# Descriptor of the report of a verified `boxa stop` (docker-run.sh). When set, no
+# command that is started here gets it, so only boxa itself can write there.
+_BOXA_BOUNDED_REPORT_FD=
 
 # Read a millisecond clock without a fork. Linux and WSL have a monotonic one
 # in /proc/uptime (BOXA_UPTIME_FILE is the test seam). macOS offers none to
@@ -178,6 +182,7 @@ _boxa::bounded_supervise() {
     local child='' stopped='' rc=0
     set +e
     exec 9>&2 2>/dev/null
+    [ -z "$_BOXA_BOUNDED_REPORT_FD" ] || exec {_BOXA_BOUNDED_REPORT_FD}>&-
     trap 'stopped=1; _boxa::bounded_end_client' HUP INT TERM
     set -m
     [ -z "$stopped" ] || exit 143

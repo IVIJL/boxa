@@ -353,3 +353,71 @@ outside, so the checks of the name stay as well.
 Proven only with a fake `docker` that is held at a chosen call, in
 `tests/project-lock.sh` and `tests/test_project_lock.py`. Deferred: macOS, native
 Linux, and the host check of the memory pressure plan.
+
+## Seventh amendment (2026-12-29): a stop of one verified start for T3 Lab
+
+T3 Lab checked a Container ID, then called `boxa stop <name>`, which chose its own
+target by the name. It dropped all output, so its user saw neither the note about a
+long grace nor an unknown result. It stopped Projects one after another.
+
+The CLI has two internal forms. They are not in the help:
+
+```
+boxa stop <project> --expect-id <64 hex digits> --expect-started <StartedAt of Docker>
+boxa stop --shared-if-idle
+```
+
+- **Exactly these shapes, in this order.** Everything else with one of the flags, also
+  a missing value, `--clean`, `--all`, `--force` or a second name, is refused before any
+  Docker call. There is no way back to a stop by name or to a picker.
+- **The first Docker call reads the target.** Its ID and start time must be the
+  expected ones, to the last digit. The record of the stop holds the expected values,
+  so all later checks of the amendments above compare with them.
+- **No work on other Projects.** The memory limits, the check of the shared config
+  and the background sweeps are left out. The OOM events are still archived right
+  before the removal, so the evidence of this Container is not lost. Pending
+  notifications stay on the host for the next `boxa` command.
+- **Traefik and DNS stay.** Several stops at the same time would compete for them. The
+  caller uses the second form once at the end. It stops them only when no Container
+  of a Project runs, and nothing else.
+
+Stdout has only the report. Everything that a person reads goes to stderr. A line is
+`boxa-stop 1 <full ID>` and one of:
+
+| Rest of the line | Meaning |
+| --- | --- |
+| `step check`, `prepare`, `inner`, `outer`, `remove` | this step begins |
+| `long <s> <s>` | the stop can outlast the 480 s of T3 Lab: longest time, grace of the Inner containers |
+| `result <word>` | the last line, once |
+
+| Word | Exit status | Meaning |
+| --- | --- | --- |
+| `stopped` | 0 | stopped and removed |
+| `gone` | 0 | there was no such Container any more |
+| `stopped-errors` | 1 | removed, but a step inside or a check failed |
+| `changed` | 1 | another ID or start time, left alone |
+| `refused`, `no-grace`, `no-helper` | 1 | see the amendments above |
+| `unknown`, `unverified` | 1 | not certain what happened |
+
+A wrong shape is refused with 1 or 2 and prints no report. The second form prints
+`boxa-stop 1 shared ok` with 0 or `boxa-stop 1 shared unclear` with 1. A caller must
+not take an exit status of 0 without a valid last line for a success. A signal or a
+lost main process ends without a result line.
+
+T3 Lab runs three of these at the same time at most, each with its own 480 s. Then it
+sends TERM to its own run and after two seconds SIGKILL to the processes of the session
+that it created for it. The end of a client does not cancel a request that the engine
+already has, so the result is unknown then.
+
+Rejected: the free output of the CLI in the panel, because Docker and the helpers
+write into it; `boxa stop --all`, because it picks its targets again; and a longer wait
+of the Lab.
+
+The gap of the fifth amendment stays: Docker has no "stop this ID only if it is still
+this run". A new start of the same Container between the last check and the stop is
+stopped.
+
+Proven only with a fake `docker`, in `tests/test_stop_expected.py` and
+`scripts/t3-host-lab/test_stopping.py`. Not verified: a real engine, a real browser, a
+running Lab, and how long a stop takes there. That is host check H4c of the memory
+pressure plan.

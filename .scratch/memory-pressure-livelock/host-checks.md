@@ -139,6 +139,28 @@ real ones.
 - Deferred by name: macOS (`ps`, `kern.bootsessionuuid`, a file system that ignores
   case) and native Linux / Omarchy, the same steps there.
 
+### H4c. The stop from T3 Lab (issue 10)
+
+Planned, not run. The proofs use a fake `docker` and fixed delays, so nothing is known
+about the real time. Separate approval, one disposable Project that was created for
+this check. Several Projects stay with fakes only: no live "Zastavit všechny", no
+`--all` and no "Ukončit T3 a Boxy".
+
+- Same conditions for `ce03330` and the new version: the same image, the same idle
+  host, the Lab restarted after each change of the version, three runs each. Note the
+  version, the platform and the load.
+- First one idle Project without Inner containers, then the same Project with a small
+  synthetic Compose stack.
+- Measure from the click on the confirmation to the result in the panel. Take apart
+  the time of the CLI, of the services inside, and of the panel (the rest). The goal
+  is 30 s for a healthy Project. It is a goal and not a limit: a longer time is a
+  finding, no grace is shortened for it.
+- The preview shows the full ID and the exact start time, the panel shows the steps
+  while they run, and a second window shows the same.
+- Restart the test Project from a terminal between the preview and the confirmation.
+  The Lab must ask for a new preview and stop nothing.
+- Traefik and DNS go on while another Project runs.
+
 ## Exit and report
 
 Remove only the agreed test artifacts after verification. Never infer ownership

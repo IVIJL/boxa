@@ -9,6 +9,7 @@ import re
 import secrets
 import subprocess as sp
 import sys
+import threading
 import time
 from urllib.parse import quote
 
@@ -17,11 +18,13 @@ import t3_web
 import projects
 import routing
 import controls
+import stopping
 import wake
 from routing import LAB, DATA, PID
 
 HERE = Path(__file__).resolve().parent
 PORT = 39831
+WATCH = threading.BoundedSemaphore(8)  # requests that wait for a change of /progress
 ORIGIN = f"http://127.0.0.1:{PORT}"
 KEY = LAB / "picker.key"
 SESSION = LAB / "picker.session"
@@ -139,6 +142,18 @@ class Handler(t3_web.Handler):
                     (not hmac.compare_digest(token.encode(), control.sessions.encode())
                      and not browser_owner(self.headers.get_all("Cookie")))):
                 return self.reply(401, {})
+            if self.path == "/progress":
+                # No lock of an action and no Docker, so it answers during a stop.
+                seen = body.get("seen")
+                if set(body) != {"seen"} or type(seen) is not int:
+                    raise ValueError()
+                if not WATCH.acquire(blocking=False):
+                    return self.reply(200, stopping.RECORD.view())
+                try:
+                    result = stopping.RECORD.wait(seen, 10)
+                finally:
+                    WATCH.release()
+                return self.reply(200, result)
             if self.path not in ("/projects", "/open", "/auto", "/control", "/wake", "/sleep", "/worktrees", "/quit"):
                 return self.reply(400, {})
             # Polling has its own budget. Two open tabs cannot starve a send.
