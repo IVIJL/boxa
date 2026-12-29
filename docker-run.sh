@@ -584,6 +584,10 @@ OWNERSHIP_CONFIG_HOST_FILE="$SHARED_CONFIG_HOST_DIR/$OWNERSHIP_CONFIG_NAME"
 # shellcheck source=lib/naming.sh
 source "$BOXA_DIR/lib/naming.sh"
 
+# A start of a Project and a deletion of its data exclude each other.
+# shellcheck source=lib/project-lock.sh
+source "$BOXA_DIR/lib/project-lock.sh"
+
 # Per-project Memory and Memory+swap limit resolution (ADR 0020).
 # shellcheck source=lib/resources.sh
 source "$BOXA_DIR/lib/resources.sh"
@@ -3855,8 +3859,8 @@ _boxa::stop_delete_files() {
 # same data, so the name must be free before every deletion. The first missing
 # answer or error ends it, and what was and was not deleted is said then.
 #
-# `boxa` holds no lock while it creates a Container, so one can still be
-# started between a check of the name and the deletion after it.
+# The caller holds the lock of the Project, so no `boxa` starts it meanwhile. The
+# checks of the name are for a Container that something else creates.
 delete_stopped_project_data() {
     local project="${stop_name#boxa-}" suffix volume listed='' unconfirmed='' rc=0
     local result="$BOXA_STOP_DATA_LEFT"
@@ -8237,11 +8241,20 @@ if [ "$MODE" = "stop" ]; then
             _boxa::stop_settle "$stop_outcome"
             [ "$stop_outcome" -eq "$BOXA_STOP_GONE" ] || return 1
         fi
+        # Only the deletion of data excludes a start. This guarded process holds
+        # the lock itself, because it can outlive the main one.
+        if [ "$stop_outcome" -eq 0 ] && [ "$stop_clean" = true ] \
+                && ! boxa::project_lock_acquire clean "${stop_name#boxa-}"; then
+            boxa::project_lock_explain "Nothing was stopped or deleted." \
+                boxa stop "${stop_name#boxa-}" --clean
+            return 1
+        fi
         _boxa::stop_phase prepare_container_for_stop
         _boxa::stop_phase stop_outer_container single
         _boxa::stop_phase remove_outer_container
         if [ "$stop_clean" = true ]; then
             _boxa::stop_phase delete_stopped_project_data
+            boxa::project_lock_release
         fi
         _boxa::stop_owner_runs "$stop_name" || return 1
         if [ "$stop_outcome" -eq 0 ] && [ "$stop_clean" = true ]; then
@@ -8766,12 +8779,44 @@ if [ "$MODE" = "remove" ]; then
         done
     }
 
-    # Say what remove_target deletes for an entry of the picker.
+    # Resolve a name or a path and set _BOXA_REMOVE_SNAPSHOT to all it stands for
+    # now, one item in a line: the owner of the data, the names, the paths and the
+    # Containers with their ID and start.
+    # Usage: read_removal <name or path>
+    read_removal() {
+        local item found
+        _BOXA_REMOVE_SNAPSHOT=''
+        resolve_removal_target "$1" || return 1
+        find_removal_containers || return 1
+        _BOXA_REMOVE_SNAPSHOT="$(
+            printf 'data %q\n' "$_BOXA_REMOVE_TARGET"
+            printf 'name %q\n' "${_BOXA_REMOVE_NAMES[@]}"
+            [ "${#_BOXA_REMOVE_PATHS[@]}" -eq 0 ] || printf 'path %q\n' "${_BOXA_REMOVE_PATHS[@]}"
+        )"
+        for item in "${_BOXA_REMOVE_RUNNING[@]}" "${_BOXA_REMOVE_STOPPED[@]}"; do
+            if ! found="$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$item" 2>/dev/null)"; then
+                echo "ERROR: Docker did not say which Container $item is. No data of the Project was deleted." >&2
+                return 1
+            fi
+            _BOXA_REMOVE_SNAPSHOT+=$'\n'"container $item $found"
+        done
+    }
+
+    # Is everything the name stands for now also in the earlier snapshot? Less is
+    # fine, another command may have deleted it.
+    # Usage: removal_confirmed <earlier snapshot>
+    removal_confirmed() {
+        local item
+        while IFS= read -r item; do
+            grep -qxF -- "$item" <<< "$1" || return 1
+        done <<< "$_BOXA_REMOVE_SNAPSHOT"
+    }
+
+    # Say what remove_target deletes for an entry of the picker. The caller has
+    # run read_removal for it.
     describe_removal() {
         local entry="$1" path container
 
-        resolve_removal_target "$entry" || return 1
-        find_removal_containers || return 1
         if [[ "$entry" != /* ]]; then
             echo "This data of the Project $entry is deleted:"
             project_data_list
@@ -8801,23 +8846,28 @@ if [ "$MODE" = "remove" ]; then
         echo "The files of the Project stay."
     }
 
+    check_project_registry() {
+        _boxa::validate_project_registry && return 0
+        echo "  ERROR: malformed or unsupported projects.json; removal aborted." >&2
+        return 1
+    }
+
+    # Choose the paths and take the lock of the Project, so that no start and no
+    # `boxa stop --clean` of it runs meanwhile. The lock covers every name whose
+    # data or settings are deleted.
+    #
     # Returns 2 when there is nothing to remove, 1 for every other failure.
     # `set -e` is off in here, because the callers look at the result: every
     # step that can fail is checked.
+    # Usage: remove_target <name or path> [all paths: true] [confirmed snapshot]
     remove_target() {
-        local requested="$1" purge_all_mappings="${2:-false}"
-        local target path selected
-        local found=false container index
-        local agent_status agent_failed=false
-        local -a paths=() path_choices=()
+        local requested="$1" purge_all_mappings="${2:-false}" confirmed="${3:-}"
+        local path selected index status=0
+        local -a paths=() path_choices=() lock_names=()
 
-        if ! _boxa::validate_project_registry; then
-            echo "  ERROR: malformed or unsupported projects.json; removal aborted." >&2
-            return 1
-        fi
-
-        resolve_removal_target "$requested" || return 1
-        target="$_BOXA_REMOVE_TARGET"
+        check_project_registry || return 1
+        read_removal "$requested" || return 1
+        [ -n "$confirmed" ] || confirmed="$_BOXA_REMOVE_SNAPSHOT"
         paths=("${_BOXA_REMOVE_PATHS[@]}")
         if [ "${#paths[@]}" -gt 1 ] && [ "$purge_all_mappings" != true ]; then
             for path in "${paths[@]}"; do
@@ -8836,9 +8886,41 @@ if [ "$MODE" = "remove" ]; then
             fi
         fi
 
-        find_removal_containers || return 1
+        lock_names=("${_BOXA_REMOVE_NAMES[@]}")
+        for path in "${paths[@]}"; do
+            lock_names+=("$(boxa::sanitize "$(basename -- "$path")")")
+        done
+        if ! boxa::project_lock_acquire remove "${lock_names[@]}"; then
+            boxa::project_lock_explain "Nothing was deleted." boxa remove "$requested"
+            return 1
+        fi
+        remove_locked_target "$requested" "$confirmed" "${paths[@]}" || status=$?
+        boxa::project_lock_release
+        return "$status"
+    }
+
+    # The removal under the lock. What was found or confirmed before it can have
+    # changed until the lock was taken, so it is looked up again.
+    # Usage: remove_locked_target <name or path> <confirmed snapshot> [path]...
+    remove_locked_target() {
+        local requested="$1" confirmed="$2"
+        local target path found=false container
+        local agent_status agent_failed=false
+        local -a paths=("${@:3}")
+
+        check_project_registry || return 1
+        read_removal "$requested" || return 1
+        target="$_BOXA_REMOVE_TARGET"
         if [ "${#_BOXA_REMOVE_RUNNING[@]}" -gt 0 ]; then
             echo "Container ${_BOXA_REMOVE_RUNNING[0]} is running — stop it first." >&2
+            return 1
+        fi
+        for path in "${paths[@]}"; do
+            [[ " ${_BOXA_REMOVE_PATHS[*]@Q} " == *" ${path@Q} "* ]] || confirmed=''
+        done
+        if ! removal_confirmed "$confirmed"; then
+            echo "ERROR: $(printable_path "$requested") stands for another Container, name or path than before. Nothing was deleted." >&2
+            echo "  Look at it and run again: boxa remove$(printf ' %q' "$requested")" >&2
             return 1
         fi
         for path in "${paths[@]}"; do
@@ -8912,11 +8994,21 @@ if [ "$MODE" = "remove" ]; then
         removal_header+=$'\n'"  - its registered paths, forge and SSH settings"
         removal_header+=$'\n'"  - its ssh-agent"
         removal_header+=$'\n'"The files of the Projects stay."
+        # What each of them stands for now, so that nothing else is deleted after
+        # the answer. One that cannot be resolved is reported when its turn comes.
+        declare -A removal_snapshots=()
+        mapfile -t removal_target_list <<< "$removal_targets"
+        for proj in "${removal_target_list[@]}"; do
+            read_removal "$proj" 2>/dev/null || true
+            removal_snapshots["$proj"]="${_BOXA_REMOVE_SNAPSHOT:-unresolved}"
+        done
     else
         removal_answer="$selected"
         removal_prompt="Type the name of the Project ($selected) to go on:"
         [[ "$selected" != /* ]] \
             || removal_prompt="Type the path of the Project ($selected) to go on:"
+        read_removal "$selected" || exit 1
+        removal_snapshot="$_BOXA_REMOVE_SNAPSHOT"
         removal_header="$(describe_removal "$selected")" || exit 1
     fi
     picker::confirm --header "$removal_header" --prompt "$removal_prompt" \
@@ -8925,10 +9017,9 @@ if [ "$MODE" = "remove" ]; then
 
     if [ "$selected" = "* Remove all" ]; then
         failed_targets=()
-        mapfile -t removal_target_list <<< "$removal_targets"
         for proj in "${removal_target_list[@]}"; do
             removal_status=0
-            remove_target "$proj" true || removal_status=$?
+            remove_target "$proj" true "${removal_snapshots[$proj]}" || removal_status=$?
             # 2: an entry before it had the same data, and nothing is left.
             case "$removal_status" in
                 0|2) ;;
@@ -8941,7 +9032,7 @@ if [ "$MODE" = "remove" ]; then
             exit 1
         fi
     else
-        remove_target "$selected" || exit 1
+        remove_target "$selected" false "$removal_snapshot" || exit 1
     fi
     exit 0
 fi
@@ -9549,7 +9640,388 @@ if [ "$MODE" = "ssh-config" ]; then
     exit 0
 fi
 
+# --- Hook source-file mounts (approval-gated) --------------------------------
+# ~/.claude and ~/.codex are bind-mounted, so hook scripts and anything stored
+# next to them travel into containers by themselves. But a hook that `source`s
+# a file OUTSIDE those trees — typically a machine-local env file with
+# notification credentials — finds nothing at that path in-container and goes
+# silently dead. Discover such paths by statically resolving `source` / `.`
+# statements: parameter expansion only, command substitution is refused, so no
+# hook code ever runs on the host.
+#
+# Approval is the security boundary. ~/.claude is writable from EVERY
+# container, so an agent-edited hook could otherwise pull arbitrary host files
+# (~/.ssh keys, ~/.config/gh tokens) into the fleet on the next start. A
+# discovered path is therefore mounted read-only ONLY after an interactive
+# per-path yes/no whose answer persists in ~/.config/boxa/hook-mounts.conf —
+# host-side state that no bind mount exposes, so a container cannot
+# self-approve. A plain line is an approved path; "# <path>" is a denied one
+# that is never asked about again (and doubles as the manual escape hatch for
+# paths the static resolver cannot reach). See ADR 0025.
+
+# resolve_hook_word <word> [depth]
+# Expand $VAR / ${VAR} / ${VAR:-default} (nested) / leading ~ in a sourced
+# word without executing anything. Assignments seen earlier in the same hook
+# (HOOK_SRC_VARS) win over the host environment, mirroring how the hook would
+# resolve at runtime. Prints the result; returns 1 for anything static
+# resolution cannot honour: command substitution, pattern/offset expansions,
+# unterminated braces, runaway recursion. Set-but-empty variables take the
+# `-` default like the `:-` one — for locating a file the distinction never
+# matters, both outcomes are "not this machine's path".
+resolve_hook_word() {
+    local word="$1" depth="${2:-0}" out="" name inner op def val rest i c brace_depth
+    [ "$depth" -lt 6 ] || return 1
+    # shellcheck disable=SC2016  # matching a literal '$(' is the whole point
+    case "$word" in *'$('* | *'`'*) return 1 ;; esac
+    if [ "${word:0:1}" = "~" ]; then
+        out="$HOME"
+        word="${word:1}"
+    fi
+    while [ -n "$word" ]; do
+        c="${word:0:1}"
+        if [ "$c" != '$' ]; then
+            out+="$c"
+            word="${word:1}"
+            continue
+        fi
+        if [ "${word:1:1}" = "{" ]; then
+            rest="${word:2}"
+            brace_depth=1
+            i=0
+            while [ "$i" -lt "${#rest}" ]; do
+                c="${rest:$i:1}"
+                [ "$c" = "{" ] && brace_depth=$((brace_depth + 1))
+                if [ "$c" = "}" ]; then
+                    brace_depth=$((brace_depth - 1))
+                    [ "$brace_depth" -eq 0 ] && break
+                fi
+                i=$((i + 1))
+            done
+            [ "$brace_depth" -eq 0 ] || return 1
+            inner="${rest:0:$i}"
+            word="${rest:$((i + 1))}"
+            if [[ "$inner" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                name="$inner" op="" def=""
+            elif [[ "$inner" =~ ^([A-Za-z_][A-Za-z0-9_]*)(:?[-=])(.*)$ ]]; then
+                name="${BASH_REMATCH[1]}" op="${BASH_REMATCH[2]}" def="${BASH_REMATCH[3]}"
+            else
+                return 1
+            fi
+            val="$(lookup_hook_var "$name" "$depth")" || return 1
+            if [ -n "$val" ]; then
+                out+="$val"
+            elif [ -n "$op" ]; then
+                val="$(resolve_hook_word "$def" $((depth + 1)))" || return 1
+                out+="$val"
+            fi
+        elif [[ "${word:1}" =~ ^[A-Za-z_][A-Za-z0-9_]* ]]; then
+            name="${BASH_REMATCH[0]}"
+            word="${word:$((1 + ${#name}))}"
+            val="$(lookup_hook_var "$name" "$depth")" || return 1
+            out+="$val"
+        else
+            return 1    # positional/special parameter ($0, $?, ...) — no static value
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# lookup_hook_var <name> <depth> — hook-local assignment first (resolved
+# recursively, it may itself contain expansions), host environment second.
+lookup_hook_var() {
+    local name="$1" depth="$2"
+    if [ -n "${HOOK_SRC_VARS[$name]+x}" ]; then
+        resolve_hook_word "${HOOK_SRC_VARS[$name]}" $((depth + 1))
+        return
+    fi
+    printf '%s' "${!name-}"
+}
+
+# extract_hook_word <text> — first shell word, surrounding quotes stripped.
+# Single-quoted spans are treated like double-quoted ones; a wrongly expanded
+# literal resolves to a path that does not exist and is dropped later, and an
+# existing path still sits behind the approval prompt, so the shortcut cannot
+# mount anything unseen.
+extract_hook_word() {
+    local raw="$1" out="" q="" c i
+    for ((i = 0; i < ${#raw}; i++)); do
+        c="${raw:$i:1}"
+        if [ -n "$q" ]; then
+            if [ "$c" = "$q" ]; then q=""; else out+="$c"; fi
+        elif [ "$c" = '"' ] || [ "$c" = "'" ]; then
+            q="$c"
+        elif [[ "$c" == [[:space:]\;\&\|] ]]; then
+            break    # whitespace or a shell operator ends the word
+        else
+            out+="$c"
+        fi
+    done
+    [ -z "$q" ] || return 1    # unterminated quote
+    printf '%s' "$out"
+}
+
+# discover_hook_source_files — one "<canonical>\t<resolved>" pair per line,
+# deduped, for every source statement in the hook trees that resolves to an
+# existing file OUTSIDE them. The canonical path is what approval names and
+# what is mounted; the as-resolved spelling determines the container-side
+# target (it is the path the in-container hook will look at). Non-files,
+# relative results and unresolvable expressions are skipped; the failure
+# mode is always "no mount", never a wrong one.
+discover_hook_source_files() {
+    local f line rest_line raw word resolved canonical
+    local asn_re='^[[:space:]]*((local|readonly|export)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    local src_re='(^|;|&&)[[:space:]]*(source|[.])[[:space:]]+(.+)$'
+    declare -A seen=()
+    declare -A HOOK_SRC_VARS=()
+    while IFS= read -r -d '' f; do
+        # Any regular file in the hook trees may be a registered hook —
+        # extensionless executables and nested layouts included. Non-shell
+        # files are skipped by shebang; nothing here executes the file.
+        [ -f "$f" ] || continue    # drops dangling/directory symlinks
+        case "$f" in
+            *.sh) ;;
+            *) [ "$(head -c 2 -- "$f" 2>/dev/null)" = '#!' ] || continue ;;
+        esac
+        HOOK_SRC_VARS=()
+        while IFS= read -r line; do
+            # Track simple assignments so the common `cfg=...; . "$cfg"`
+            # two-step resolves. Garbage captures (compound commands after
+            # the value, test expressions) resolve to nonsense paths that
+            # the existence filter drops.
+            if [[ "$line" =~ $asn_re ]]; then
+                if raw="$(extract_hook_word "${BASH_REMATCH[4]}")"; then
+                    HOOK_SRC_VARS["${BASH_REMATCH[3]}"]="$raw"
+                fi
+                # No `continue`: `cfg=...; source "$cfg"` keeps its source
+                # statement on the same line — the `;` branch of src_re
+                # picks it up below.
+            fi
+            # A line may chain several source commands; src_re's capture
+            # includes everything after the first one, so re-matching on it
+            # walks them left to right (the remainder strictly shrinks).
+            rest_line="$line"
+            while [[ "$rest_line" =~ $src_re ]]; do
+                raw="${BASH_REMATCH[3]}"
+                rest_line="$raw"
+                word="$(extract_hook_word "$raw")" || continue
+                [ -n "$word" ] || continue
+                resolved="$(resolve_hook_word "$word")" || continue
+                case "$resolved" in /*) ;; *) continue ;; esac
+                [ -f "$resolved" ] || continue
+                # Canonicalise so the approval names the real file: a
+                # symlink in an agent-writable location (e.g. the mounted
+                # project) could otherwise be repointed at a host secret
+                # after approval. A repointed target changes the canonical
+                # path and lands back behind the prompt.
+                canonical="$(realpath "$resolved" 2>/dev/null)" || continue
+                [ -f "$canonical" ] || continue
+                case "$canonical" in
+                    "$HOME/.claude/"* | "$HOME/.codex/"*) continue ;;  # already mounted
+                esac
+                [ -n "${seen["$canonical|$resolved"]+x}" ] && continue
+                seen["$canonical|$resolved"]=1
+                printf '%s\t%s\n' "$canonical" "$resolved"
+            done
+        done < "$f"
+    done < <(find "$HOME/.claude/hooks" "$HOME/.codex/hooks" \
+                  \( -type f -o -type l \) -print0 2>/dev/null)
+}
+
+hook_mounts_conf="$HOME/.config/boxa/hook-mounts.conf"
+
+# The approval boundary (ADR 0025) holds only while no bind mount exposes
+# the conf. If the selected project contains it (the project IS ~/.config,
+# ~/.config/boxa or an ancestor), a container could self-approve arbitrary
+# host paths — disable the feature for such a start. Canonicalised for the
+# comparison: PROJECT_PATH is realpath'd, and a symlinked $HOME must not
+# slip the conf inside the project unnoticed.
+hook_mounts_exposed() {
+    local real
+    real="$(realpath -m -- "$hook_mounts_conf" 2>/dev/null \
+        || realpath -- "$hook_mounts_conf" 2>/dev/null \
+        || printf '%s' "$hook_mounts_conf")"
+    [[ "$real" == "$PROJECT_PATH" || "$real" == "$PROJECT_PATH"/* ]]
+}
+
+# Set hook_src_label and hook_src_decision (approved, denied or open) of a
+# discovered file. Approval names the canonical file — that is what gets
+# exposed. Conf entries are $HOME-relative so one conf keeps working across
+# host-username changes.
+read_hook_source_decision() {
+    case "$1" in
+        "$HOME"/*) hook_src_label="~${1#"$HOME"}" ;;
+        *)         hook_src_label="$1" ;;
+    esac
+    hook_src_decision=open
+    [ -f "$hook_mounts_conf" ] || return 0
+    if grep -qxF "$hook_src_label" "$hook_mounts_conf"; then
+        hook_src_decision=approved
+    elif grep -qxF "# $hook_src_label" "$hook_mounts_conf"; then
+        hook_src_decision=denied
+    fi
+}
+
+# Ask about the file in hook_src_label and remember the answer.
+ask_hook_source() {
+    local answer
+    echo -e "\033[1;33m==> A Claude/Codex hook sources a host file outside the shared config trees:\033[0m"
+    echo -e "\033[1;33m    $hook_src_label\033[0m"
+    printf 'Mount it read-only into containers so the hook keeps working there? [y/N] '
+    IFS= read -r answer || answer=""
+    mkdir -p "$(dirname "$hook_mounts_conf")"
+    if [ ! -f "$hook_mounts_conf" ]; then
+        printf '%s\n' \
+            "# Host files that Claude/Codex hooks source inside containers." \
+            "# Plain line = approved (mounted read-only), '# <path>' = denied." \
+            > "$hook_mounts_conf"
+    fi
+    case "$answer" in
+        [Yy]*) printf '%s\n' "$hook_src_label" >> "$hook_mounts_conf" ;;
+        *) printf '# %s\n' "$hook_src_label" >> "$hook_mounts_conf" ;;
+    esac
+}
+
+# --- Lock of the Project during its start -------------------------------------
+# A start holds the lock (lib/project-lock.sh) from its first change to its last
+# one: the restart or the creation of the Container, the routes, the HTTPS files
+# and the registry. It does not hold it while it waits for an answer, nor in the
+# shell of the Project. An attach to a running Container takes no lock.
+
+start_container_runs() {
+    docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .
+}
+
+# Attach to the running Container of this start. Does not return.
+# Usage: attach_running_start [project path]
+attach_running_start() {
+    local project_path="${1:-}"
+    if [ -n "$project_path" ] && [ "$SSH_CONFIG_MOUNT" = true ]; then
+        echo "WARNING: --ssh-config ignored — container is already running."
+        echo "  To change mounts: boxa stop && boxa --ssh-config"
+    fi
+    # Self-heal cross-boxa forwards on attach. The connection restore
+    # runs on create and on exited→restart, but not when attaching to an
+    # already-running container — so a forward killed by a crashed create
+    # (or a restore that never completed) would stay dead. Re-running it
+    # here is idempotent: start_container_connection exits early when the
+    # listener is already present, so live forwards are untouched and only
+    # the dead ones are re-established.
+    _boxa::converge_container_resources "$CONTAINER_NAME" "$project_path" \
+        "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
+    start_boxa_connections "$CONTAINER_NAME"
+    _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
+    attach_to_container "$CONTAINER_NAME" ${project_path:+"$project_path"}
+}
+
+# Take the lock for this start, or end the command. A Container that runs by
+# then is attached to, also when another start still holds the lock.
+# Usage: take_start_lock [project path]
+take_start_lock() {
+    if boxa::project_lock_acquire start "$BOXA_PROJECT_NAME"; then
+        trap boxa::project_lock_release_at_exit EXIT
+        start_container_runs || return 0
+        release_start_lock
+        attach_running_start "$@"
+    elif [ "$_BOXA_PROJECT_LOCK_REASON" = busy ] \
+            && [ "$_BOXA_PROJECT_LOCK_HOLDER" = start ] && start_container_runs; then
+        attach_running_start "$@"
+    fi
+    boxa::project_lock_explain "Nothing was started." "${START_COMMAND[@]}"
+    # scripts/t3.py tells this refusal from a failed start.
+    [ "$MODE" != t3-start ] || exit 75
+    exit 1
+}
+
+release_start_lock() {
+    boxa::project_lock_release
+    trap - EXIT
+}
+
+# Does the start have to let the person choose the SSH keys again (legacy mode
+# `user`)? Not when the default persona is about to replace that mode.
+start_asks_ssh_keys() {
+    _boxa::resolve_ssh_gate "$PROJECT_PATH"
+    [ "$_BOXA_SSH_GATE" = on ] && [ "$_BOXA_SSH_LEGACY_MODE" = user ] || return 1
+    _boxa::resolve_forge_identity "$PROJECT_PATH" || return 1
+    [ -z "$_BOXA_FORGE_GLOBAL_IDENTITY" ] || [ -n "$_BOXA_FORGE_PROJECT_IDENTITY" ]
+}
+
+# Ask everything that the creation of a Container needs to know, with the lock
+# released, then take it again. A deletion that a person confirmed meanwhile
+# wins, and nothing found out before the questions is relied on.
+ask_start_questions() {
+    local pair listed
+    local -a open=()
+    ssh_legacy_asked=''
+    { [ -t 0 ] && [ -t 1 ]; } || return 0
+    if ! hook_mounts_exposed; then
+        while IFS= read -r pair; do
+            read_hook_source_decision "${pair%%$'\t'*}"
+            [ "$hook_src_decision" != open ] || open+=("${pair%%$'\t'*}")
+        done < <(discover_hook_source_files)
+    fi
+    ! start_asks_ssh_keys || ssh_legacy_asked=yes
+    [ -n "$ssh_legacy_asked" ] || [ "${#open[@]}" -gt 0 ] || return 0
+
+    release_start_lock
+    if [ -n "$ssh_legacy_asked" ]; then
+        _boxa::ssh_apply_legacy_keys "$PROJECT_PATH" user || ssh_legacy_asked=failed
+    fi
+    for pair in ${open[@]+"${open[@]}"}; do
+        # One file can be there twice, under two spellings.
+        read_hook_source_decision "$pair"
+        [ "$hook_src_decision" != open ] || ask_hook_source
+    done
+
+    take_start_lock "$PROJECT_PATH"
+    if ! listed="$(docker ps -a --filter "name=^${CONTAINER_NAME}$" --format '{{.Names}}')"; then
+        echo "ERROR: Docker did not say whether Container $CONTAINER_NAME was created meanwhile. Nothing was started." >&2
+        exit 1
+    fi
+    if [ -n "$listed" ]; then
+        echo "ERROR: Container $CONTAINER_NAME was created while this start waited for an answer. Nothing was started." >&2
+        echo "  Run again:$(printf ' %q' "${START_COMMAND[@]}")" >&2
+        exit 1
+    fi
+    if [ "$(realpath "$PROJECT_PATH" 2>/dev/null)" != "$PROJECT_PATH" ]; then
+        echo "ERROR: $PROJECT_PATH is gone or is another directory now. Nothing was started." >&2
+        exit 1
+    fi
+    PROTECTION_STATE=''
+    protection::plan "$PROJECT_PATH" || exit 1
+}
+
+# Create the volume with the T3 history with the label of this path, and refuse
+# one of another path. scripts/t3.py reads the same label. A Container that is
+# only replaced keeps the volume it had.
+# Usage: prepare_t3_history <true when an old Container is replaced>
+prepare_t3_history() {
+    local label=io.boxa.t3.project key found
+    local -a sha256=(sha256sum)
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        sha256=(shasum -a 256)    # macOS
+        command -v shasum >/dev/null 2>&1 || {
+            echo "ERROR: T3 needs sha256sum or shasum to mark its history with the Project path. Nothing was started." >&2
+            return 1
+        }
+    fi
+    key="$(printf '%s' "$PROJECT_PATH" | "${sha256[@]}")" || return 1
+    key="${key%% *}"
+    if ! docker volume inspect "$BOXA_VOL_T3" >/dev/null 2>&1; then
+        docker volume create --label "$label=$key" "$BOXA_VOL_T3" >/dev/null || return 1
+    fi
+    [ "$1" != true ] || return 0
+    found="$(docker volume inspect --format "{{index .Labels \"$label\"}}" "$BOXA_VOL_T3")" || return 1
+    [ "$found" = "$key" ] || {
+        echo "T3 history belongs to another path or has no Project label." >&2
+        return 1
+    }
+}
+
 # --- Auto mode: create or attach ---------------------------------------------
+
+START_COMMAND=(boxa "$@")
+START_REPLACES=false
 
 # Parse optional flags before path
 while [[ "${1:-}" == --* ]]; do
@@ -9582,28 +10054,15 @@ if [ -d "${1:-.}" ]; then
     boxa::names_from_path "$PROJECT_PATH"
     PROJECT_NAME="$BOXA_PROJECT_NAME"
     CONTAINER_NAME="$BOXA_CONTAINER_NAME"
+    [ "$MODE" != t3-start ] || START_COMMAND=(boxa t3 "$PROJECT_PATH")
     # Git protection (ADR 0040): a refused opt-in stops before anything starts.
     protection::plan "$PROJECT_PATH" || exit 1
 
     if docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .; then
-        if [ "$SSH_CONFIG_MOUNT" = true ]; then
-            echo "WARNING: --ssh-config ignored — container is already running."
-            echo "  To change mounts: boxa stop && boxa --ssh-config"
-        fi
-        # Self-heal cross-boxa forwards on attach. The connection restore
-        # runs on create and on exited→restart, but not when attaching to an
-        # already-running container — so a forward killed by a crashed create
-        # (or a restore that never completed) would stay dead. Re-running it
-        # here is idempotent: start_container_connection exits early when the
-        # listener is already present, so live forwards are untouched and only
-        # the dead ones are re-established.
-        _boxa::converge_container_resources "$CONTAINER_NAME" "$PROJECT_PATH" \
-            "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
-        start_boxa_connections "$CONTAINER_NAME"
-        _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
-        attach_to_container "$CONTAINER_NAME" "$PROJECT_PATH"
+        attach_running_start "$PROJECT_PATH"
         # exec → script ends here
     fi
+    take_start_lock "$PROJECT_PATH"
 
     # If container exists but is exited, restart it
     if docker ps -a --filter "name=^${CONTAINER_NAME}$" --filter "status=exited" --format '{{.ID}}' | grep -q .; then
@@ -9611,12 +10070,16 @@ if [ -d "${1:-.}" ]; then
         bootstrap_dns
         if restart_exited_container "$CONTAINER_NAME" "$PROJECT_PATH" \
                 "$CLI_MEMORY" "$CLI_MEMORY_SWAP"; then
+            release_start_lock
             _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
             attach_to_container "$CONTAINER_NAME" "$PROJECT_PATH"
             # exec → script ends here
         fi
         # restart failed → container removed, fall through to creation
+        START_REPLACES=true
     fi
+
+    ask_start_questions
 
     # Container not running → create new one (detached) below
 else
@@ -9630,31 +10093,36 @@ else
         _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
         attach_to_container "$CONTAINER_NAME"
     elif docker ps -a --filter "name=^${CONTAINER_NAME}$" --filter "status=exited" --format '{{.ID}}' | grep -q .; then
-        bootstrap_traefik
-        bootstrap_dns
-        if restart_exited_container "$CONTAINER_NAME" "" \
-                "$CLI_MEMORY" "$CLI_MEMORY_SWAP"; then
-            _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
-            attach_to_container "$CONTAINER_NAME"
-        else
-            echo "Container $CONTAINER_NAME removed. Run again to create a new one." >&2
-            exit 1
+        take_start_lock
+        # A removal can have been faster than the lock.
+        if docker ps -a --filter "name=^${CONTAINER_NAME}$" --filter "status=exited" --format '{{.ID}}' | grep -q .; then
+            bootstrap_traefik
+            bootstrap_dns
+            if restart_exited_container "$CONTAINER_NAME" "" \
+                    "$CLI_MEMORY" "$CLI_MEMORY_SWAP"; then
+                release_start_lock
+                _boxa::print_existing_container_ssh_status "$CONTAINER_NAME"
+                attach_to_container "$CONTAINER_NAME"
+            else
+                echo "Container $CONTAINER_NAME removed. Run again to create a new one." >&2
+                exit 1
+            fi
         fi
-    else
-        echo "Container $CONTAINER_NAME is not running." >&2
-        selected=$(pick_container "Pick a container: ") || exit 1
-        # pick_container also lists exited containers (docker ps -a); only
-        # self-heal forwards when the picked container is actually running,
-        # otherwise start_boxa_connections would print a misleading
-        # "Failed to start connection" for a container that simply isn't up.
-        if docker ps --filter "name=^${selected}$" --format '{{.ID}}' | grep -q .; then
-            _boxa::converge_container_resources "$selected" "" \
-                "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
-            start_boxa_connections "$selected"   # self-heal forwards (idempotent)
-        fi
-        _boxa::print_existing_container_ssh_status "$selected"
-        attach_to_container "$selected"
+        release_start_lock
     fi
+    echo "Container $CONTAINER_NAME is not running." >&2
+    selected=$(pick_container "Pick a container: ") || exit 1
+    # pick_container also lists exited containers (docker ps -a); only
+    # self-heal forwards when the picked container is actually running,
+    # otherwise start_boxa_connections would print a misleading
+    # "Failed to start connection" for a container that simply isn't up.
+    if docker ps --filter "name=^${selected}$" --format '{{.ID}}' | grep -q .; then
+        _boxa::converge_container_resources "$selected" "" \
+            "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
+        start_boxa_connections "$selected"   # self-heal forwards (idempotent)
+    fi
+    _boxa::print_existing_container_ssh_status "$selected"
+    attach_to_container "$selected"
 fi
 
 # --- Bootstrap Traefik, DNS resolver & devproxy network ---------------------
@@ -9909,7 +10377,15 @@ if [ "$_BOXA_SSH_GATE" = on ]; then
     ssh_reapply_failed=false
     ssh_reapply_stop_failed=false
     ssh_key_list=""
-    if [ -n "$ssh_legacy_mode" ]; then
+    # ssh_legacy_asked: ask_start_questions let the person choose the keys.
+    if [ "${ssh_legacy_asked:-}" = failed ]; then
+        # The choice can have left an ssh-agent that is gone by now.
+        [ "${SSH_AUTH_SOCK:-}" != "$(_boxa::ssh_project_agent_socket_path "$PROJECT_PATH")" ] \
+            || _boxa::ssh_resolve_project_agent "$PROJECT_PATH" || true
+    elif [ "$ssh_legacy_mode" = user ] && [ -z "${ssh_legacy_asked:-}" ]; then
+        # Without a terminal it only says how to choose them.
+        _boxa::ssh_apply_legacy_keys "$PROJECT_PATH" user < /dev/null || true
+    elif [ -n "$ssh_legacy_mode" ] && [ -z "${ssh_legacy_asked:-}" ]; then
         _boxa::ssh_apply_legacy_keys "$PROJECT_PATH" "$ssh_legacy_mode" || true
     else
         if _boxa::ssh_ensure_project_agent "$PROJECT_PATH" \
@@ -10040,210 +10516,14 @@ if [ "$(uname -s 2>/dev/null || echo Unknown)" = "Darwin" ] \
 fi
 
 # --- Hook source-file mounts (approval-gated) --------------------------------
-# ~/.claude and ~/.codex are bind-mounted, so hook scripts and anything stored
-# next to them travel into containers by themselves. But a hook that `source`s
-# a file OUTSIDE those trees — typically a machine-local env file with
-# notification credentials — finds nothing at that path in-container and goes
-# silently dead. Discover such paths by statically resolving `source` / `.`
-# statements: parameter expansion only, command substitution is refused, so no
-# hook code ever runs on the host.
-#
-# Approval is the security boundary. ~/.claude is writable from EVERY
-# container, so an agent-edited hook could otherwise pull arbitrary host files
-# (~/.ssh keys, ~/.config/gh tokens) into the fleet on the next start. A
-# discovered path is therefore mounted read-only ONLY after an interactive
-# per-path yes/no whose answer persists in ~/.config/boxa/hook-mounts.conf —
-# host-side state that no bind mount exposes, so a container cannot
-# self-approve. A plain line is an approved path; "# <path>" is a denied one
-# that is never asked about again (and doubles as the manual escape hatch for
-# paths the static resolver cannot reach). See ADR 0025.
+# Discovery, approval and its questions are above the auto mode, because a start
+# asks while it does not hold the lock of the Project.
 
-# resolve_hook_word <word> [depth]
-# Expand $VAR / ${VAR} / ${VAR:-default} (nested) / leading ~ in a sourced
-# word without executing anything. Assignments seen earlier in the same hook
-# (HOOK_SRC_VARS) win over the host environment, mirroring how the hook would
-# resolve at runtime. Prints the result; returns 1 for anything static
-# resolution cannot honour: command substitution, pattern/offset expansions,
-# unterminated braces, runaway recursion. Set-but-empty variables take the
-# `-` default like the `:-` one — for locating a file the distinction never
-# matters, both outcomes are "not this machine's path".
-resolve_hook_word() {
-    local word="$1" depth="${2:-0}" out="" name inner op def val rest i c brace_depth
-    [ "$depth" -lt 6 ] || return 1
-    # shellcheck disable=SC2016  # matching a literal '$(' is the whole point
-    case "$word" in *'$('* | *'`'*) return 1 ;; esac
-    if [ "${word:0:1}" = "~" ]; then
-        out="$HOME"
-        word="${word:1}"
-    fi
-    while [ -n "$word" ]; do
-        c="${word:0:1}"
-        if [ "$c" != '$' ]; then
-            out+="$c"
-            word="${word:1}"
-            continue
-        fi
-        if [ "${word:1:1}" = "{" ]; then
-            rest="${word:2}"
-            brace_depth=1
-            i=0
-            while [ "$i" -lt "${#rest}" ]; do
-                c="${rest:$i:1}"
-                [ "$c" = "{" ] && brace_depth=$((brace_depth + 1))
-                if [ "$c" = "}" ]; then
-                    brace_depth=$((brace_depth - 1))
-                    [ "$brace_depth" -eq 0 ] && break
-                fi
-                i=$((i + 1))
-            done
-            [ "$brace_depth" -eq 0 ] || return 1
-            inner="${rest:0:$i}"
-            word="${rest:$((i + 1))}"
-            if [[ "$inner" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-                name="$inner" op="" def=""
-            elif [[ "$inner" =~ ^([A-Za-z_][A-Za-z0-9_]*)(:?[-=])(.*)$ ]]; then
-                name="${BASH_REMATCH[1]}" op="${BASH_REMATCH[2]}" def="${BASH_REMATCH[3]}"
-            else
-                return 1
-            fi
-            val="$(lookup_hook_var "$name" "$depth")" || return 1
-            if [ -n "$val" ]; then
-                out+="$val"
-            elif [ -n "$op" ]; then
-                val="$(resolve_hook_word "$def" $((depth + 1)))" || return 1
-                out+="$val"
-            fi
-        elif [[ "${word:1}" =~ ^[A-Za-z_][A-Za-z0-9_]* ]]; then
-            name="${BASH_REMATCH[0]}"
-            word="${word:$((1 + ${#name}))}"
-            val="$(lookup_hook_var "$name" "$depth")" || return 1
-            out+="$val"
-        else
-            return 1    # positional/special parameter ($0, $?, ...) — no static value
-        fi
-    done
-    printf '%s' "$out"
-}
-
-# lookup_hook_var <name> <depth> — hook-local assignment first (resolved
-# recursively, it may itself contain expansions), host environment second.
-lookup_hook_var() {
-    local name="$1" depth="$2"
-    if [ -n "${HOOK_SRC_VARS[$name]+x}" ]; then
-        resolve_hook_word "${HOOK_SRC_VARS[$name]}" $((depth + 1))
-        return
-    fi
-    printf '%s' "${!name-}"
-}
-
-# extract_hook_word <text> — first shell word, surrounding quotes stripped.
-# Single-quoted spans are treated like double-quoted ones; a wrongly expanded
-# literal resolves to a path that does not exist and is dropped later, and an
-# existing path still sits behind the approval prompt, so the shortcut cannot
-# mount anything unseen.
-extract_hook_word() {
-    local raw="$1" out="" q="" c i
-    for ((i = 0; i < ${#raw}; i++)); do
-        c="${raw:$i:1}"
-        if [ -n "$q" ]; then
-            if [ "$c" = "$q" ]; then q=""; else out+="$c"; fi
-        elif [ "$c" = '"' ] || [ "$c" = "'" ]; then
-            q="$c"
-        elif [[ "$c" == [[:space:]\;\&\|] ]]; then
-            break    # whitespace or a shell operator ends the word
-        else
-            out+="$c"
-        fi
-    done
-    [ -z "$q" ] || return 1    # unterminated quote
-    printf '%s' "$out"
-}
-
-# discover_hook_source_files — one "<canonical>\t<resolved>" pair per line,
-# deduped, for every source statement in the hook trees that resolves to an
-# existing file OUTSIDE them. The canonical path is what approval names and
-# what is mounted; the as-resolved spelling determines the container-side
-# target (it is the path the in-container hook will look at). Non-files,
-# relative results and unresolvable expressions are skipped; the failure
-# mode is always "no mount", never a wrong one.
-discover_hook_source_files() {
-    local f line rest_line raw word resolved canonical
-    local asn_re='^[[:space:]]*((local|readonly|export)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
-    local src_re='(^|;|&&)[[:space:]]*(source|[.])[[:space:]]+(.+)$'
-    declare -A seen=()
-    declare -A HOOK_SRC_VARS=()
-    while IFS= read -r -d '' f; do
-        # Any regular file in the hook trees may be a registered hook —
-        # extensionless executables and nested layouts included. Non-shell
-        # files are skipped by shebang; nothing here executes the file.
-        [ -f "$f" ] || continue    # drops dangling/directory symlinks
-        case "$f" in
-            *.sh) ;;
-            *) [ "$(head -c 2 -- "$f" 2>/dev/null)" = '#!' ] || continue ;;
-        esac
-        HOOK_SRC_VARS=()
-        while IFS= read -r line; do
-            # Track simple assignments so the common `cfg=...; . "$cfg"`
-            # two-step resolves. Garbage captures (compound commands after
-            # the value, test expressions) resolve to nonsense paths that
-            # the existence filter drops.
-            if [[ "$line" =~ $asn_re ]]; then
-                if raw="$(extract_hook_word "${BASH_REMATCH[4]}")"; then
-                    HOOK_SRC_VARS["${BASH_REMATCH[3]}"]="$raw"
-                fi
-                # No `continue`: `cfg=...; source "$cfg"` keeps its source
-                # statement on the same line — the `;` branch of src_re
-                # picks it up below.
-            fi
-            # A line may chain several source commands; src_re's capture
-            # includes everything after the first one, so re-matching on it
-            # walks them left to right (the remainder strictly shrinks).
-            rest_line="$line"
-            while [[ "$rest_line" =~ $src_re ]]; do
-                raw="${BASH_REMATCH[3]}"
-                rest_line="$raw"
-                word="$(extract_hook_word "$raw")" || continue
-                [ -n "$word" ] || continue
-                resolved="$(resolve_hook_word "$word")" || continue
-                case "$resolved" in /*) ;; *) continue ;; esac
-                [ -f "$resolved" ] || continue
-                # Canonicalise so the approval names the real file: a
-                # symlink in an agent-writable location (e.g. the mounted
-                # project) could otherwise be repointed at a host secret
-                # after approval. A repointed target changes the canonical
-                # path and lands back behind the prompt.
-                canonical="$(realpath "$resolved" 2>/dev/null)" || continue
-                [ -f "$canonical" ] || continue
-                case "$canonical" in
-                    "$HOME/.claude/"* | "$HOME/.codex/"*) continue ;;  # already mounted
-                esac
-                [ -n "${seen["$canonical|$resolved"]+x}" ] && continue
-                seen["$canonical|$resolved"]=1
-                printf '%s\t%s\n' "$canonical" "$resolved"
-            done
-        done < "$f"
-    done < <(find "$HOME/.claude/hooks" "$HOME/.codex/hooks" \
-                  \( -type f -o -type l \) -print0 2>/dev/null)
-}
-
-hook_mounts_conf="$HOME/.config/boxa/hook-mounts.conf"
-
-# The approval boundary (ADR 0025) holds only while no bind mount exposes
-# the conf. If the selected project contains it (the project IS ~/.config,
-# ~/.config/boxa or an ancestor), a container could self-approve arbitrary
-# host paths — disable the feature for such a start. Canonicalised for the
-# comparison: PROJECT_PATH is realpath'd, and a symlinked $HOME must not
-# slip the conf inside the project unnoticed.
-hook_mounts_conf_real="$(realpath -m -- "$hook_mounts_conf" 2>/dev/null \
-    || realpath -- "$hook_mounts_conf" 2>/dev/null \
-    || printf '%s' "$hook_mounts_conf")"
 hook_mounts_active=true
-case "$hook_mounts_conf_real" in
-    "$PROJECT_PATH" | "$PROJECT_PATH"/*)
-        hook_mounts_active=false
-        echo "==> Hook source mounts disabled: the project mount would expose $hook_mounts_conf read-write" >&2
-        ;;
-esac
+if hook_mounts_exposed; then
+    hook_mounts_active=false
+    echo "==> Hook source mounts disabled: the project mount would expose $hook_mounts_conf read-write" >&2
+fi
 
 # add_hook_source_mount <host_source> <as_resolved_path> — one read-only
 # mount for an approved file. The source is the canonical host file; the
@@ -10270,42 +10550,18 @@ if [ "$hook_mounts_active" = true ] && [ "${#hook_src_pairs[@]}" -gt 0 ]; then
     for hook_src_pair in "${hook_src_pairs[@]}"; do
         hook_src_path="${hook_src_pair%%$'\t'*}"
         hook_src_spelled="${hook_src_pair#*$'\t'}"
-        # Approval names the canonical file — that is what gets exposed.
-        # Conf entries are $HOME-relative so one conf keeps working across
-        # host-username changes.
-        case "$hook_src_path" in
-            "$HOME"/*) hook_src_label="~${hook_src_path#"$HOME"}" ;;
-            *)         hook_src_label="$hook_src_path" ;;
+        read_hook_source_decision "$hook_src_path"
+        case "$hook_src_decision" in
+            approved) ;;
+            denied) continue ;;    # never ask again
+            *)
+                # Non-interactive start: never mount unapproved paths, never
+                # persist a denial the user did not make. A terminal start
+                # asked before it took the lock.
+                echo "==> Hook source mount pending approval: $hook_src_label — run boxa interactively once, or add that line to $hook_mounts_conf" >&2
+                continue
+                ;;
         esac
-        if [ -f "$hook_mounts_conf" ] && grep -qxF "$hook_src_label" "$hook_mounts_conf"; then
-            :    # previously approved
-        elif [ -f "$hook_mounts_conf" ] && grep -qxF "# $hook_src_label" "$hook_mounts_conf"; then
-            continue    # previously denied — never ask again
-        elif [ -t 0 ] && [ -t 1 ]; then
-            echo -e "\033[1;33m==> A Claude/Codex hook sources a host file outside the shared config trees:\033[0m"
-            echo -e "\033[1;33m    $hook_src_label\033[0m"
-            printf 'Mount it read-only into containers so the hook keeps working there? [y/N] '
-            IFS= read -r hook_src_answer || hook_src_answer=""
-            mkdir -p "$(dirname "$hook_mounts_conf")"
-            if [ ! -f "$hook_mounts_conf" ]; then
-                printf '%s\n' \
-                    "# Host files that Claude/Codex hooks source inside containers." \
-                    "# Plain line = approved (mounted read-only), '# <path>' = denied." \
-                    > "$hook_mounts_conf"
-            fi
-            case "$hook_src_answer" in
-                [Yy]*) printf '%s\n' "$hook_src_label" >> "$hook_mounts_conf" ;;
-                *)
-                    printf '# %s\n' "$hook_src_label" >> "$hook_mounts_conf"
-                    continue
-                    ;;
-            esac
-        else
-            # Non-interactive start: never mount unapproved paths, never
-            # persist a denial the user did not make.
-            echo "==> Hook source mount pending approval: $hook_src_label — run boxa interactively once, or add that line to $hook_mounts_conf" >&2
-            continue
-        fi
         add_hook_source_mount "$hook_src_path" "$hook_src_spelled"
     done
 fi
@@ -10422,6 +10678,10 @@ fi
 # before the mount is made (see refresh_mac_claude_bin_volume). No-op elsewhere.
 refresh_mac_claude_bin_volume
 
+if [ "$MODE" = t3-start ]; then
+    prepare_t3_history "$START_REPLACES" || exit 1
+fi
+
 echo "Mounting project: $PROJECT_PATH ($CONTAINER_NAME)"
 echo "Starting boxa..."
 
@@ -10467,6 +10727,7 @@ reevaluate_pending_mcp "$PROJECT_PATH"
 warn_if_dns_broken "$CONTAINER_NAME"
 
 start_boxa_connections "$CONTAINER_NAME"
+release_start_lock
 
 # Attach first interactive session
 if [ "$MODE" = t3-start ]; then exit 0; fi

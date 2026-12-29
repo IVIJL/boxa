@@ -131,6 +131,10 @@ def verify_mounts(mounts, path, volume):
                            "in the project (without --clean), then 'boxa t3'. No session was stopped.")
 
 
+class ProjectBusy(RuntimeError):
+    """Another boxa command holds the lock of the Project (lib/project-lock.sh)."""
+
+
 def start_container(release, path, timeout=120):
     # Give the launcher its own process group. Its Docker clients must not
     # keep changing the Project after a timeout releases the startup lock.
@@ -149,6 +153,10 @@ def start_container(release, path, timeout=120):
                     os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
+        if status == 75:
+            # The launcher printed which command it is.
+            raise ProjectBusy("Another boxa command is changing this Project. Nothing was started. "
+                              "Open it again when that has finished.")
         if status:
             raise sp.CalledProcessError(status,command)
 
@@ -163,21 +171,27 @@ def ensure_review_server():
         sp.run(["bash", "-c", script, "boxa", ROOT], stdin=sp.DEVNULL, stdout=sys.stderr, timeout=60)
 
 
+def check_history(volume, key):
+    labels = json.loads(output("docker", "volume", "inspect", "--format",
+                               "{{json .Labels}}", volume)) or {}
+    if labels.get(LABEL) != key:
+        raise RuntimeError("T3 history belongs to another path or has no Project label.")
+
+
 def ensure_container(path, name, volume):
     info = inspect_container(name)
     if info:
         verify_mounts(info[2], path, volume)
     key = hashlib.sha256(path.encode()).hexdigest()
     release = runtime() if not info or not info[1] else None
-    if not info:
-        output("docker", "volume", "create", "--label", f"{LABEL}={key}", volume)
-    labels = json.loads(output("docker", "volume", "inspect", "--format",
-                               "{{json .Labels}}", volume)) or {}
-    if labels.get(LABEL) != key:
-        raise RuntimeError("T3 history belongs to another path or has no Project label.")
+    # The launcher creates a missing volume, with this label. Only there is it safe
+    # from a deletion of the Project's data at the same time.
+    if info or volume in output("docker", "volume", "ls", "-q", "--filter", f"name={volume}").splitlines():
+        check_history(volume, key)
     if not info or not info[1]:
         start_container(release,path)
         info = inspect_container(name)
+        check_history(volume, key)
     if not info or not info[1]:
         raise RuntimeError("Boxa failed to start.")
     cid, _, mounts = info

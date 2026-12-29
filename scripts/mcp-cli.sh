@@ -54,6 +54,10 @@ MCP_PY_DIR="$BOXA_DIR/scripts"
 # shellcheck source-path=SCRIPTDIR source=../lib/naming.sh disable=SC1091
 . "$BOXA_DIR/lib/naming.sh"
 
+# The lock that keeps a start and a deletion of a Project's data apart.
+# shellcheck source-path=SCRIPTDIR source=../lib/project-lock.sh disable=SC1091
+. "$BOXA_DIR/lib/project-lock.sh"
+
 # Shared interactive picker (ADR 0006): fzf when present, a numbered fallback
 # (comma multi-select, `q` cancel, /dev/tty reads) otherwise. The import wizard
 # drives picker::many for both server and Project selection, so fzf-vs-fallback
@@ -1606,6 +1610,11 @@ _existing_boxa_containers() {
     docker ps -a --filter "name=^boxa-" --format '{{.Names}}' 2>/dev/null || true
 }
 
+# The ID and the start time of a container, empty when Docker does not say them.
+_container_start_id() {
+    docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$1" 2>/dev/null || true
+}
+
 # Resolve the target container for a GLOBAL install (ADR 0013 / plan decision
 # 15). A global server installs into shared runtime, but the install runs INSIDE
 # an existing boxa runtime — never by creating a new Project in an unintended
@@ -1728,6 +1737,7 @@ cmd_install() {
     local json=false is_global=false keep_window=false
     local project_token="" name="" allow_for=""
     local catalog_install=false
+    local -a install_args=("$@")
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -h|--help) _usage; return 0 ;;
@@ -1853,16 +1863,31 @@ cmd_install() {
     # which is what a background install needs (a bare `boxa <name>` attaches
     # an interactive session). The container's entrypoint re-runs the firewall
     # setup on start, so the runtime is ready for the install + Allow-for window.
+    #
+    # The start holds the lock of the Project, the install itself does not: a
+    # running Container keeps its volumes, and `boxa remove` refuses it.
+    local started_as="" running_as=""
     if [ "$target_state" = "stopped" ]; then
-        echo "Starting container '$container' for the install..." >&2
-        if ! docker start "$container" >/dev/null 2>&1; then
-            echo "Failed to start container '$container'." >&2
+        if ! boxa::project_lock_acquire mcp "${container#boxa-}"; then
+            boxa::project_lock_explain "Nothing was started or installed." \
+                boxa mcp install "${install_args[@]}"
             return 1
         fi
-        started_here=true
-        # Give the entrypoint a moment to finish firewall/runtime setup before
-        # the install reaches for the network.
-        sleep 2
+        # Another command can have started it before the lock was free.
+        if ! _running_boxa_containers | grep -qx "$container"; then
+            echo "Starting container '$container' for the install..." >&2
+            if ! docker start "$container" >/dev/null 2>&1; then
+                boxa::project_lock_release
+                echo "Failed to start container '$container'." >&2
+                return 1
+            fi
+            started_here=true
+            started_as="$(_container_start_id "$container")"
+            # Give the entrypoint a moment to finish firewall/runtime setup before
+            # the install reaches for the network.
+            sleep 2
+        fi
+        boxa::project_lock_release
     fi
 
     # Open an Allow-for window before the install when requested, so the
@@ -1909,8 +1934,12 @@ cmd_install() {
     fi
 
     # Stop a container we started for the install (global install into a stopped
-    # Project), leaving the user's environment as we found it.
-    if [ "$started_here" = true ]; then
+    # Project), leaving the user's environment as we found it. One that ended and
+    # was started again meanwhile is not ours any more.
+    [ "$started_here" = false ] || running_as="$(_container_start_id "$container")"
+    if [ "$started_here" = true ] && { [ -z "$started_as" ] || [ "$running_as" != "$started_as" ]; }; then
+        echo "Note: '$container' is not verified as the one started for the install, so it was not stopped." >&2
+    elif [ "$started_here" = true ]; then
         echo "Stopping container '$container' (started only for the install)..." >&2
         "$_BOXA_ENTRYPOINT" stop "${container#boxa-}" >/dev/null 2>&1 \
             || echo "Note: could not stop '$container'; stop it manually if needed." >&2

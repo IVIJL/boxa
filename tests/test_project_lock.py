@@ -1,0 +1,902 @@
+"""A start of a Project and a deletion of its data exclude each other.
+
+The whole CLI runs against a stand-in `docker` that stops at a chosen call and
+goes on when the test says so. No test waits for a time to pass.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import pty
+import re
+import select
+import signal
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from boxa_pty_support import CLI, BoxaPtyTestCase  # noqa: E402
+
+SUFFIXES = ("history", "docker", "gh", "glab", "jobs", "t3")
+LABEL = "io.boxa.t3.project"
+TIMEOUT = 25
+
+# Containers are the files containers/NAME with "ID START STATE" and the volumes
+# in the lines after it. Volumes are the files volumes/NAME with their label.
+# `barrier` holds a pattern: the first call that matches it says so in the FIFO
+# `reached` and waits for a line in the FIFO `go`.
+DOCKER = r"""#!/bin/bash
+S="$LOCK_STATE"
+call="$*"
+printf '%s\n' "${call//$'\n'/ }" >> "$BOXA_PTY_DOCKER_LOG"
+if { read -r pattern < "$S/barrier"; } 2>/dev/null && [[ "$call" =~ $pattern ]] \
+        && mv "$S/barrier" "$S/barrier.used" 2>/dev/null; then
+    echo "$pattern" > "$S/reached"
+    read -r _ < "$S/go"
+fi
+find_target() {
+    local file arg
+    name='' id='' started='' state=''
+    for arg in "$@"; do
+        for file in "$S"/containers/*; do
+            [ -f "$file" ] || continue
+            read -r id started state < "$file"
+            if [ "$arg" = "${file##*/}" ] || [ "$arg" = "$id" ]; then
+                name="${file##*/}"
+                return 0
+            fi
+        done
+    done
+    id='' started='' state=''
+    return 1
+}
+set_state() { sed -i "1s/.*/$id $2 $1/" "$S/containers/$name"; }
+new_id() { printf '%064d' "1$(date +%N)$RANDOM"; }
+case "$1" in
+    ps)
+        shift
+        all='' format='{{.ID}}' only='' pattern=.
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -a|-aq) all=1 ;;
+                --format) format="$2"; shift ;;
+                --filter)
+                    case "$2" in
+                        name=*) pattern="${2#name=}" ;;
+                        id=*) only="${2#id=}" ;;
+                        status=*) wanted="${2#status=}" ;;
+                    esac
+                    shift ;;
+            esac
+            shift
+        done
+        for file in "$S"/containers/*; do
+            [ -f "$file" ] || continue
+            name="${file##*/}"
+            read -r id _ state < "$file"
+            [[ "$name" =~ $pattern ]] || continue
+            [ -z "$only" ] || [ "$only" = "$id" ] || continue
+            [ -z "${wanted:-}" ] || [ "$wanted" = "$state" ] || continue
+            [ -n "$all" ] || [ "$state" = running ] || continue
+            row="${format//'{{.Names}}'/$name}"
+            printf '%b\n' "${row//'{{.ID}}'/$id}"
+        done ;;
+    inspect)
+        find_target "${@: -1}" || { echo "Error: No such object" >&2; exit 1; }
+        case "$call" in
+            *StartedAt*StopTimeout*) echo "$id /$name $started $state 45" ;;
+            *.Id*StartedAt*) echo "$id $started" ;;
+            *State.Status*) echo "$state" ;;
+            *Config.Env*) echo "BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name" 2>/dev/null)" ;;
+            *.Mounts*Destination*) cat "$S/mounts" ;;
+        esac ;;
+    start)
+        [ ! -f "$S/start-fails" ] || { rm "$S/start-fails"; exit 1; }
+        find_target "$2" || exit 1
+        set_state running "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+        echo "$2" ;;
+    run)
+        volumes=()
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --name) name="$2"; shift ;;
+                -v) [[ "$2" == /* ]] || volumes+=("${2%%:*}"); shift ;;
+                -e) [[ "$2" != BOXA_PROJECT_HOST_PATH=* ]] || path="${2#*=}"; shift ;;
+            esac
+            shift
+        done
+        if [ -e "$S/containers/$name" ]; then
+            echo "docker: Error response from daemon: Conflict. The container name \"/$name\" is already in use." >&2
+            exit 125
+        fi
+        for volume in "${volumes[@]}"; do
+            [ -e "$S/volumes/$volume" ] || : > "$S/volumes/$volume"
+        done
+        { echo "$(new_id) $(date -u +%Y-%m-%dT%H:%M:%S.%NZ) running"; printf '%s\n' "${volumes[@]}"; } \
+            > "$S/containers/$name"
+        printf '%s' "$path" > "$S/paths/$name"
+        echo created ;;
+    stop) find_target "${@: -1}" && set_state exited "$started" ;;
+    rm)
+        find_target "${@: -1}" || { echo "Error response from daemon: No such container" >&2; exit 1; }
+        [ "$state" != running ] || { echo "container is running" >&2; exit 1; }
+        rm "$S/containers/$name" ;;
+    exec)
+        case "$call" in
+            "exec -it"*)
+                echo "SHELL"
+                ls "$HOME"/.local/state/boxa/project-locks/*/ 2>/dev/null | grep -v : | grep . > "$S/locks-at-shell"
+                exit 0 ;;
+            *"stat -c %U /proc/1"*) echo node ;;
+            *" boxa-stop "*)
+                while [ "$1" != boxa-stop ]; do shift; done
+                case "$3" in
+                    probe) result=grace-0 ;;
+                    helper) result=present ;;
+                    cleanup) result=0 ;;
+                esac
+                printf '\nboxa-stop-ack %s %s %s end\n' "$2" "$3" "$result" >&2 ;;
+        esac ;;
+    volume)
+        case "$2" in
+            ls) ls "$S/volumes" ;;
+            inspect)
+                [ -e "$S/volumes/${@: -1}" ] || { echo "Error: no such volume" >&2; exit 1; }
+                [[ "$call" != *.Labels* ]] || cat "$S/volumes/${@: -1}" ;;
+            create) [ -e "$S/volumes/$5" ] || printf '%s\n' "${4#*=}" > "$S/volumes/$5" ;;
+            rm)
+                if grep -qxF -- "$3" "$S"/containers/* 2>/dev/null; then
+                    echo "Error response from daemon: remove $3: volume is in use" >&2
+                    exit 1
+                fi
+                rm "$S/volumes/$3" 2>/dev/null ;;
+        esac ;;
+    image) echo shared-v1 ;;
+esac
+"""
+
+CHANGES = re.compile(
+    r"(run|start|stop|rm|create|update|kill|restart|cp|exec|volume (rm|create)|network create) "
+)
+
+
+class ProjectLockTest(BoxaPtyTestCase):
+    docker = DOCKER
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.config = os.path.join(self.home, ".config", "boxa")
+        self.dynamic = os.path.join(self.config, "traefik", "dynamic")
+        self.certs = os.path.join(self.config, "certs")
+        self.state = os.path.join(self.home, "engine")
+        for path in (self.dynamic, self.certs):
+            os.makedirs(path)
+        for name in ("containers", "volumes", "paths"):
+            os.makedirs(os.path.join(self.state, name))
+        for name in ("reached", "go"):
+            os.mkfifo(os.path.join(self.state, name))
+        # Both ends open, so that no side waits for the other to open it.
+        self.reached = os.open(os.path.join(self.state, "reached"), os.O_RDWR)
+        self.go = os.open(os.path.join(self.state, "go"), os.O_RDWR)
+        self.addCleanup(os.close, self.reached)
+        self.addCleanup(os.close, self.go)
+        self.env.update(LOCK_STATE=self.state, LC_ALL="C.UTF-8")
+        self._write(os.path.join(self.config, "dns.conf"),
+                    "active_domain=127.0.0.1.sslip.io\nexternal_provider=sslip.io\npreferred=external\n")
+        self._write(os.path.join(self.config, "default-ports.conf"), "3000\n")
+        self._write(os.path.join(self.config, "dotfiles.conf"), "CHEZMOI_REPO=\n")
+        self._write(os.path.join(self.state, "mounts"), "/etc/boxa-shared/config\n")
+        self._container("boxa_traefik")
+        self._clear_calls()
+        self.running: list[subprocess.Popen[str]] = []
+        self.addCleanup(self._end_all)
+
+    # --- Start first ----------------------------------------------------------
+
+    def test_a_deletion_is_refused_while_a_start_goes_on(self) -> None:
+        project = self._project("app")
+        for name, barrier in (
+            ("before the first change", r"^network inspect devproxy"),
+            ("creation", r"^run -d --name boxa-app "),
+            ("setup", r"^exec -u node boxa-app bash -c "),
+        ):
+            with self.subTest(name):
+                self._data("app", project)
+                start = self._held(barrier, [project])
+                for args in (["stop", "app", "--clean"], ["remove", "app"], ["remove", project]):
+                    if name != "setup" and args[0] == "stop":
+                        continue    # No Container yet, covered below.
+                    code, output = self._refused(args)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn("another boxa command is starting the Project app right now", output)
+                    self.assertIn(f"run again: boxa {' '.join(args)}\n", output)
+                self._go_on(start)
+                self._assert_complete("app", project)
+                self._forget("app")
+
+    def test_a_deletion_is_refused_while_an_ended_container_is_restarted(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        start = self._held(r"^start boxa-app", [project])
+        for args in (["stop", "app", "--clean"], ["remove", "app"]):
+            code, output = self._refused(args)
+            self.assertEqual(code, 1, output)
+            self.assertIn("Nothing was " + ("stopped or " if args[0] == "stop" else "") + "deleted.", output)
+        self._go_on(start)
+        self._assert_complete("app", project)
+
+    def test_a_deletion_is_refused_while_a_replacement_is_created(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        self._write(os.path.join(self.state, "start-fails"), "")
+        start = self._held(r"^run -d --name boxa-app ", [project])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "containers", "boxa-app")))
+        self.assertEqual(self._refused(["remove", "app"])[0], 1)
+        self._go_on(start)
+        self._assert_complete("app", project)
+
+    # --- Deletion first ---------------------------------------------------------
+
+    def test_a_start_is_refused_while_clean_goes_on(self) -> None:
+        project = self._project("app")
+        for barrier in (r"^exec .* boxa-stop .* cleanup ", r"^volume rm boxa-app-docker",
+                        r"^volume rm boxa-app-t3"):
+            with self.subTest(barrier):
+                self._data("app", project)
+                self._container("boxa-app", "running", project)
+                stop = self._held(barrier, ["stop", "app", "--clean"])
+                if "volume" in barrier:
+                    code, output = self._refused([project])
+                    self.assertEqual(code, 1, output)
+                    self.assertIn("is stopping the Project app and deleting its data right now", output)
+                    self.assertIn(f"Nothing was started.\n  When it has finished, run again: boxa {project}\n", output)
+                code, output = self._refused(["remove", "app"])
+                self.assertEqual(code, 1, output)
+                self.assertIn("Stopped + data removed:boxa-app", self._go_on(stop))
+                self._assert_deleted("app")
+                # The manual repeat gets everything.
+                self.assertIn("SHELL", self._run([project])[1])
+                self._assert_complete("app", project)
+                self._forget("app")
+
+    def test_a_start_is_refused_while_remove_goes_on(self) -> None:
+        project = self._project("app")
+        for args in (["remove", "app"], ["remove", project]):
+            for barrier in (r"^volume rm boxa-app-history", r"^volume rm boxa-app-t3"):
+                with self.subTest(args=args, barrier=barrier):
+                    self._data("app", project)
+                    self._container("boxa-app", "exited", project)
+                    remove = self._held(barrier, args)
+                    code, output = self._refused([project])
+                    self.assertEqual(code, 1, output)
+                    self.assertIn("is deleting the data of the Project app right now", output)
+                    self._go_on(remove)
+                    self._assert_deleted("app")
+                    self.assertEqual(self._registered(), [])
+
+    def test_a_t3_start_is_refused_with_its_own_status(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        remove = self._held(r"^volume rm boxa-app-history", ["remove", "app"])
+        code, output = self._refused(["--t3-start", self._t3_runtime(), project])
+        self.assertEqual(code, 75, output)
+        self.assertIn(f"run again: boxa t3 {project}\n", output)
+        self._go_on(remove)
+
+    # --- Two starts, other Projects ------------------------------------------------
+
+    def test_two_starts_make_one_container(self) -> None:
+        project = self._project("app")
+        first = self._held(r"^run -d --name boxa-app ", [project])
+        code, output = self._refused([project])
+        self.assertEqual(code, 1, output)
+        self.assertIn("another boxa command is starting the Project app", output)
+        self._go_on(first)
+        self._assert_complete("app", project)
+        # A start that comes when the Container runs attaches as before.
+        first = self._held(r"^exec -it ", [project])
+        self.assertIn("Attaching to running container: boxa-app", self._run([project])[1])
+        self._go_on(first)
+        self.assertEqual(sum(call.startswith("run ") for call in self._calls()), 1)
+
+    def test_other_projects_are_not_held_up(self) -> None:
+        app, other = self._project("app"), self._project("other")
+        self._data("app", app)
+        self._data("other", other)
+        self._container("boxa-app", "running", app)
+        stop = self._held(r"^volume rm boxa-app-docker", ["stop", "app", "--clean"])
+        code, output = self._run([other])
+        self.assertEqual(code, 0, output)
+        self._assert_complete("other", other)
+        code, output = self._run(["stop", "other", "--clean"])
+        self.assertEqual(code, 0, output)
+        self._assert_deleted("other")
+        self._go_on(stop)
+
+    def test_the_same_data_has_the_same_lock(self) -> None:
+        # The same last name in two paths, and an old name in projects.json.
+        app, twin = self._project("one/my.app"), self._project("two/my_app")
+        self._data("my-app", app)
+        start = self._held(r"^run -d --name boxa-my-app ", [app])
+        self.assertEqual(self._refused([twin])[0], 1)
+        for args in (["remove", "my.app"], ["remove", "my-app"], ["remove", twin]):
+            self.assertEqual(self._refused(args)[0], 1, args)
+        self._go_on(start)
+        self._forget("my-app")
+
+        # `my_app` has volumes under its old name, and its path starts as my-app.
+        self._volumes("my_app")
+        self._register({twin: "my_app"})
+        for args in (["remove", "my_app"], ["remove", twin]):
+            with self.subTest(args=args):
+                start = self._held(r"^run -d --name boxa-my-app ", [twin])
+                self._register({twin: "my_app"})
+                self.assertEqual(self._refused(args)[0], 1)
+                self._go_on(start)
+                self._forget("my-app")
+        # The old data alone, without a path, is another lock.
+        self._register({})
+        start = self._held(r"^run -d --name boxa-other ", [self._project("other")])
+        code, output = self._run(["remove", "my_app"])
+        self.assertEqual(code, 0, output)
+        self._go_on(start)
+
+    # --- Killed owners ---------------------------------------------------------------
+
+    def test_a_killed_owner_does_not_block(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "running", project)
+        # Entries of dead owners stay, they only do not count.
+        for dead, barrier, args in (
+            (1, r"^volume rm boxa-app-docker", ["stop", "app", "--clean"]),
+            (2, r"^run -d --name boxa-app ", [project]),
+        ):
+            with self.subTest(args=args):
+                killed = self._held(barrier, args)
+                self._kill_with_children(killed)
+                code, output = self._run([project])
+                self.assertEqual(code, 0, output)
+                self.assertIn("SHELL", output)
+                self._assert_complete("app", project, dead)
+                code, output = self._run(["stop", "app", "--clean"])
+                self.assertEqual(code, 0, output)
+
+    def test_a_deletion_keeps_the_lock_when_only_its_wrapper_is_killed(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "running", project)
+        stop = self._held(r"^volume rm boxa-app-docker", ["stop", "app", "--clean"])
+        os.kill(stop.pid, signal.SIGKILL)
+        stop.wait(TIMEOUT)
+        code, output = self._refused([project])
+        self.assertEqual(code, 1, output)
+        os.write(self.go, b"\n")
+
+    def test_a_failed_start_releases(self) -> None:
+        project = self._project("app")
+        self._container("boxa-app", "created", project)
+        code, output = self._run([project])
+        self.assertEqual(code, 125, output)
+        os.unlink(os.path.join(self.state, "containers", "boxa-app"))
+        self.assertEqual(self._locks("app"), [])
+        # Also when boxa is not alone in its process group.
+        self._container("boxa-app", "created", project)
+        piped = subprocess.run(
+            ["bash", "-c", 'bash "$0" "$1" 2>&1 | cat', CLI, project], cwd=self.cwd, env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=TIMEOUT,
+        )
+        self.assertIn("already in use", piped.stdout)
+        self.assertEqual(self._locks("app"), [])
+
+    def test_a_lock_that_cannot_be_taken_is_never_skipped(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "running", project)
+        self._run(["stop", "app"])
+        os.makedirs(self._lock_root(), exist_ok=True)
+        self._write(os.path.join(self._lock_root(), "p-app"), "")
+        for args in ([project], ["remove", "app"]):
+            code, output = self._refused(args)
+            self.assertEqual(code, 1, output)
+            self.assertIn("cannot be taken safely", output)
+
+    # --- What stays as it was -----------------------------------------------------
+
+    def test_ordinary_commands(self) -> None:
+        project = self._project("app")
+        code, output = self._run([project])
+        self.assertEqual(code, 0, output)
+        lines = output.splitlines()
+        self.assertEqual(
+            [line for line in lines[lines.index("Starting boxa...") - 1:] if "8090" not in line],
+            [f"Mounting project: {project} (boxa-app)", "Starting boxa...", "created", "Port routes:",
+             "  http://3000.app.127.0.0.1.sslip.io \u2192 boxa-app:3000", "\x1b]0;app\x1b\\SHELL"],
+        )
+        # The lock is free before the shell.
+        self.assertEqual(self._read("locks-at-shell"), "")
+        code, output = self._run(["stop", "app"])
+        self.assertEqual((code, self._locks("app")), (0, []), output)
+        self.assertIn("Stopped:boxa-app\n", output)
+        # An ordinary stop is not held up by the lock, and neither is an attach.
+        self._data("app", project)
+        self._container("boxa-app", "running", project)
+        stop = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
+        self.assertIn("SHELL", self._run(["app"])[1])
+        code, output = self._run(["stop", "app"])
+        self.assertEqual(code, 0, output)
+        os.write(self.go, b"\n")
+        stop.communicate(timeout=TIMEOUT)
+        self.assertEqual(self._names("containers"), [])
+
+    def test_attach_by_name_takes_the_lock_for_a_restart_only(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        remove = self._held(r"^volume ls", ["remove", "app"])
+        # The Container is gone by now, so make the race: it is back.
+        self._container("boxa-app", "exited", project)
+        self.assertEqual(self._refused(["app"])[0], 1)
+        os.unlink(os.path.join(self.state, "containers", "boxa-app"))
+        self._go_on(remove)
+        self._container("boxa-app", "exited", project)
+        code, output = self._run(["app"])
+        self.assertEqual(code, 0, output)
+        self.assertIn("Restarting exited container: boxa-app", output)
+        self.assertEqual(self._read("locks-at-shell"), "")
+
+    # --- Questions ------------------------------------------------------------------
+
+    def test_a_question_does_not_hold_the_lock(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._hook()
+        question = "keeps working there? [y/N] "
+        with self._terminal([project]) as (send, wait_for):
+            shown, _ = wait_for(question)
+            self.assertNotIn("Memory limit: ", shown)
+            self.assertEqual(self._changes(0), [])
+            code, output = self._run(["remove", "app"])
+            self.assertEqual(code, 0, output)
+            self._assert_deleted("app")
+            send(b"y\n")
+            output, code = wait_for(None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Memory limit: ", output)
+        self._assert_complete("app", project)
+        created = next(call for call in self._calls() if call.startswith("run "))
+        self.assertIn(f"{self.home}/secret.env:/home/node/secret.env:ro", created)
+
+    def test_a_start_that_asked_is_refused_or_attaches_afterwards(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._hook()
+        with self._terminal([project]) as (send, wait_for):
+            wait_for("[y/N] ")
+            remove = self._held(r"^volume rm boxa-app-docker", ["remove", "app"])
+            send(b"n\n")
+            output, code = wait_for(None)
+            self._go_on(remove)
+        self.assertEqual(code, 1, output)
+        self.assertIn("is deleting the data of the Project app right now", output)
+        self.assertFalse(any(call.startswith("run ") for call in self._calls()))
+
+        os.unlink(os.path.join(self.config, "hook-mounts.conf"))
+        with self._terminal([project]) as (send, wait_for):
+            wait_for("[y/N] ")
+            self.assertEqual(self._run([project])[0], 0)
+            send(b"y\n")
+            output, code = wait_for(None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Attaching to running container: boxa-app", output)
+        self.assertEqual(sum(call.startswith("run ") for call in self._calls()), 1)
+
+        # A Container in another state is not taken over.
+        self._forget("app")
+        os.unlink(os.path.join(self.config, "hook-mounts.conf"))
+        with self._terminal([project]) as (send, wait_for):
+            wait_for("[y/N] ")
+            self._container("boxa-app", "exited", project)
+            send(b"y\n")
+            output, code = wait_for(None)
+        self.assertEqual(code, 1, output)
+        self.assertIn("was created while this start waited for an answer. Nothing was started.", output)
+
+    def test_an_open_picker_of_remove_holds_no_lock(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        for picker, answers in (("one", (b"1\n", b"app\n")), ("all", (b"a\n", b"remove all\n"))):
+            with self.subTest(picker=picker), self._terminal(["remove"]) as (send, wait_for):
+                wait_for("/q): ")
+                send(answers[0])
+                wait_for(" to go on: ")
+                # The confirmed Container is started and ends again: another start.
+                self.assertEqual(self._run([project])[0], 0)
+                name = os.path.join(self.state, "containers", "boxa-app")
+                with open(name, encoding="utf-8") as fh:
+                    text = fh.read()
+                self._write(name, text.replace(" running", " exited"))
+                before = self._names("volumes")
+                send(answers[1])
+                output, code = wait_for(None)
+                self.assertEqual(code, 1, output)
+                self.assertIn("stands for another Container, name or path than before", output)
+                self.assertEqual(self._names("volumes"), before)
+                self.assertIn("boxa-app", self._names("containers"))
+
+    def test_an_open_picker_of_stop_clean_holds_no_lock(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "running", project)
+        with self._terminal(["stop", "--clean"]) as (send, wait_for):
+            wait_for("/q): ")
+            send(b"1\n")
+            wait_for(" to go on: ")
+            # The confirmed Container is replaced by a new one.
+            self.assertEqual(self._run(["stop", "app"])[0], 0)
+            self.assertEqual(self._run([project])[0], 0)
+            send(b"app\n")
+            output, code = wait_for(None)
+        self.assertNotEqual(code, 0, output)
+        self._assert_complete("app", project)
+        for suffix in SUFFIXES:
+            self.assertIn(f"boxa-app-{suffix}", self._names("volumes"))
+
+    def test_the_choice_of_ssh_keys_does_not_hold_the_lock(self) -> None:
+        project = self._project("app")
+        self._write(os.path.join(self.config, "ssh.conf"), "agent = user\n")
+        with self._terminal([project]) as (send, wait_for):
+            shown, _ = wait_for("offer keys to add? [y/N] ")
+            self.assertNotIn("Memory limit: ", shown)
+            self.assertEqual((self._locks("app"), self._changes(0)), ([], []))
+            send(b"n\n")
+            wait_for("/q): ")
+            self.assertEqual(self._locks("app"), [])
+            send(b"q\n")
+            output, code = wait_for(None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("SSH: gate on; per-project ssh-agent unavailable", output)
+        self.assertNotIn("offer keys", output)
+        self._assert_complete("app", project)
+
+    # --- T3 and MCP -------------------------------------------------------------------
+
+    def test_the_t3_history_is_created_under_the_lock(self) -> None:
+        project = self._project("app")
+        key = hashlib.sha256(project.encode()).hexdigest()
+        args = ["--t3-start", self._t3_runtime(), project]
+        start = self._held(r"^volume create --label ", args)
+        self.assertEqual(self._names("volumes"), [])
+        self.assertEqual(self._refused(["remove", project])[0], 1)
+        self._go_on(start)
+        self.assertEqual(self._read("volumes/boxa-app-t3"), key + "\n")
+        self.assertIn("boxa-app", self._names("containers"))
+        self.assertEqual(self._locks("app"), [])
+
+        # A second T3 start finds the Container. The history of another path, or
+        # without a label, stops a new one before it is created.
+        self.assertEqual(self._run(args)[0], 0)
+        for label in ("another", ""):
+            self._forget("app")
+            self._write(os.path.join(self.state, "volumes", "boxa-app-t3"), label + "\n")
+            code, output = self._run(args)
+            self.assertEqual(code, 1, output)
+            self.assertIn("T3 history belongs to another path or has no Project label.", output)
+            self.assertNotIn("boxa-app", self._names("containers"))
+        # A terminal start uses the volume as before.
+        self.assertEqual(self._run([project])[0], 0)
+
+        # A replaced Container keeps its history, a missing one gets its label.
+        for label, expected in (("another", "another"), (None, key)):
+            self._forget("app")
+            if label:
+                self._write(os.path.join(self.state, "volumes", "boxa-app-t3"), label + "\n")
+            self._container("boxa-app", "exited", project)
+            self._write(os.path.join(self.state, "start-fails"), "")
+            code, output = self._run(args)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(self._read("volumes/boxa-app-t3"), expected + "\n")
+
+    def test_the_t3_history_label_without_sha256sum(self) -> None:
+        # PATH without sha256sum: links to every other tool of this host.
+        tools = os.path.join(self.home, "tools")
+        os.makedirs(tools)
+        fake_bin, _, rest = self.env["PATH"].partition(":")
+        for directory in rest.split(":"):
+            for name in os.listdir(directory) if os.path.isdir(directory) else ():
+                if name not in ("sha256sum", "shasum") and not os.path.lexists(os.path.join(tools, name)):
+                    os.symlink(os.path.join(directory, name), os.path.join(tools, name))
+        self.env["PATH"] = f"{fake_bin}:{tools}"
+        project = self._project("app")
+        args = ["--t3-start", self._t3_runtime(), project]
+        code, output = self._run(args)
+        self.assertEqual(code, 1, output)
+        self.assertIn("T3 needs sha256sum or shasum", output)
+        self.assertEqual((self._names("volumes"), self._names("containers")), ([], []))
+
+        self._write_bin(fake_bin, "shasum", f"""#!{sys.executable}
+import hashlib, sys
+assert sys.argv[1:] == ["-a", "256"]
+print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")
+""")
+        code, output = self._run(args)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self._read("volumes/boxa-app-t3"), hashlib.sha256(project.encode()).hexdigest() + "\n")
+
+    def test_an_mcp_install_starts_under_the_lock(self) -> None:
+        project = self._project("app")
+        self._data("app", project)
+        self._container("boxa-app", "exited", project)
+        install = ["mcp", "install", "tool", "--global"]
+        start = self._held(r"^start boxa-app", install)
+        for args in (["remove", "app"], ["stop", "app", "--clean"]):
+            code, output = self._refused(args)
+            self.assertEqual(code, 1, output)
+            self.assertIn("is starting the Container of the Project app for an MCP install", output)
+        output = self._go_on(start, code=None)
+        self.assertIn("Stopping container 'boxa-app' (started only for the install)", output)
+        self.assertNotIn("boxa-app", self._names("containers"))
+        self.assertIn("boxa-app-docker", self._names("volumes"))
+
+        self._container("boxa-app", "exited", project)
+        remove = self._held(r"^volume ls", ["remove", "app"])
+        self._container("boxa-app", "exited", project)
+        code, output = self._refused(install)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Nothing was started or installed.", output)
+        self.assertIn("run again: boxa mcp install tool --global\n", output)
+        os.unlink(os.path.join(self.state, "containers", "boxa-app"))
+        self._go_on(remove)
+
+        # Another start of the Container belongs to somebody else.
+        self._container("boxa-app", "exited", project)
+        # The first call asks what was started, the second one what runs now.
+        ask = r"^inspect -f .*Id.*StartedAt.* boxa-app$"
+        start = self._held(ask, install)
+        self._arm(ask)
+        os.write(self.go, b"\n")
+        self._wait_reached(start, ask)
+        self._container("boxa-app", "running", project)
+        output = self._go_on(start, code=None)
+        self.assertIn("is not verified as the one started for the install, so it was not stopped", output)
+        self.assertIn("boxa-app", self._names("containers"))
+
+    # --- Helpers ------------------------------------------------------------------------
+
+    def _project(self, name: str) -> str:
+        path = os.path.join(self.home, "work", name)
+        os.makedirs(path, exist_ok=True)
+        return os.path.realpath(path)
+
+    def _t3_runtime(self) -> str:
+        path = os.path.join(self.home, "t3-runtime")
+        os.makedirs(path, exist_ok=True)
+        self._write_bin(path, "t3", "#!/bin/sh\n")
+        return path
+
+    @staticmethod
+    def _write(path: str, text: str) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def _read(self, name: str) -> str:
+        with open(os.path.join(self.state, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def _names(self, kind: str) -> list[str]:
+        names = sorted(os.listdir(os.path.join(self.state, kind)))
+        return [name for name in names if name != "boxa_traefik"]
+
+    def _container(self, name: str, state: str = "running", path: str = "") -> None:
+        self.number = getattr(self, "number", 0) + 1
+        volumes = [f"{name}-{suffix}" for suffix in SUFFIXES] if path else []
+        self._write(
+            os.path.join(self.state, "containers", name),
+            "\n".join([f"{self.number:064d} 2026-12-29T10:00:{self.number:02d}.1Z {state}", *volumes]) + "\n",
+        )
+        self._write(os.path.join(self.state, "paths", name), path)
+
+    def _volumes(self, name: str) -> None:
+        for suffix in SUFFIXES:
+            self._write(os.path.join(self.state, "volumes", f"boxa-{name}-{suffix}"), "")
+
+    def _register(self, projects: dict[str, str]) -> None:
+        self._write(
+            os.path.join(self.config, "projects.json"),
+            json.dumps({"version": 1, "projects": {
+                path: {"name": name, "lastSeen": "now"} for path, name in projects.items()}}),
+        )
+
+    def _registered(self) -> list[str]:
+        with open(os.path.join(self.config, "projects.json"), encoding="utf-8") as fh:
+            return sorted(json.load(fh)["projects"])
+
+    def _files(self, name: str) -> list[str]:
+        return [os.path.join(self.dynamic, f"boxa-{name}-3000.yml"),
+                *(os.path.join(self.certs, f"{name}.{end}") for end in ("pem", "key", "meta"))]
+
+    def _data(self, name: str, path: str) -> None:
+        self._volumes(name)
+        for file in self._files(name):
+            self._write(file, "")
+        self._register({path: name})
+
+    def _forget(self, name: str) -> None:
+        for kind in ("containers", "volumes"):
+            for entry in self._names(kind):
+                if entry.startswith(f"boxa-{name}"):
+                    os.unlink(os.path.join(self.state, kind, entry))
+
+    def _hook(self) -> None:
+        """A hook that sources a file of the host, which a start asks about."""
+        hooks = os.path.join(self.home, ".claude", "hooks")
+        os.makedirs(hooks)
+        self._write(os.path.join(self.home, "secret.env"), "")
+        self._write(os.path.join(hooks, "note.sh"), '. "$HOME/secret.env"\n')
+
+    def _assert_complete(self, name: str, path: str, entries: int = 0) -> None:
+        """The Container runs with its volumes, its route and its entry, and the
+        lock is free. `entries` is the number of those of dead owners."""
+        self.assertTrue(self._read(f"containers/boxa-{name}").split("\n")[0].endswith(" running"))
+        for volume in self._read(f"containers/boxa-{name}").splitlines()[1:]:
+            self.assertIn(volume, self._names("volumes") + [f"boxa-{name}-t3"])
+        self.assertTrue(os.path.exists(self._files(name)[0]))
+        self.assertIn(path, self._registered())
+        self.assertEqual(len(self._locks(name)), entries)
+
+    def _assert_deleted(self, name: str) -> None:
+        for kind in ("containers", "volumes"):
+            self.assertEqual([n for n in self._names(kind) if n.startswith(f"boxa-{name}")], [])
+        self.assertEqual([file for file in self._files(name) if os.path.exists(file)], [])
+
+    def _lock_root(self) -> str:
+        return os.path.join(self.home, ".local", "state", "boxa", "project-locks")
+
+    def _locks(self, name: str) -> list[str]:
+        try:
+            return os.listdir(os.path.join(self._lock_root(), f"p-{name}"))
+        except FileNotFoundError:
+            return []
+
+    def _popen(self, args: list[str]) -> subprocess.Popen[str]:
+        process = subprocess.Popen(
+            ["bash", CLI, *args], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, text=True,
+        )
+        self.running.append(process)
+        return process
+
+    def _run(self, args: list[str]) -> tuple[int, str]:
+        process = self._popen(args)
+        output = process.communicate(timeout=TIMEOUT)[0]
+        return process.returncode, output
+
+    def _held(self, pattern: str, args: list[str]) -> subprocess.Popen[str]:
+        """Start boxa and return when its `docker` waits at the pattern."""
+        self._arm(pattern)
+        process = self._popen(args)
+        self._wait_reached(process, pattern)
+        return process
+
+    def _arm(self, pattern: str) -> None:
+        self._write(os.path.join(self.state, "barrier"), pattern + "\n")
+
+    def _wait_reached(self, process: subprocess.Popen[str], pattern: str) -> None:
+        if not select.select([self.reached], [], [], TIMEOUT)[0]:
+            os.killpg(process.pid, signal.SIGKILL)
+            self.fail(f"boxa did not reach {pattern}:\n{process.communicate()[0]}")
+        os.read(self.reached, 4096)
+
+    def _go_on(self, process: subprocess.Popen[str], code: int | None = 0) -> str:
+        os.write(self.go, b"\n")
+        output = process.communicate(timeout=TIMEOUT)[0]
+        if code is not None:
+            self.assertEqual(process.returncode, code, output)
+        return output
+
+    def _changes(self, since: int) -> list[str]:
+        return [call for call in self._calls()[since:] if CHANGES.match(call)]
+
+    def _tree(self) -> dict[str, tuple[int, str]]:
+        """All files that a command could change, without the locks."""
+        tree = {}
+        for directory, _, names in os.walk(self.home):
+            if directory.startswith(self._lock_root()):
+                continue
+            for name in names:
+                path = os.path.join(directory, name)
+                if path == self.docker_log or not os.path.isfile(path):
+                    continue
+                with open(path, "rb") as fh:
+                    tree[path] = (os.stat(path).st_mtime_ns, hashlib.sha256(fh.read()).hexdigest())
+        return tree
+
+    def _refused(self, args: list[str]) -> tuple[int, str]:
+        """Run boxa next to a holder of the lock: it must change nothing."""
+        # Every invocation prepares the shared configuration first.
+        self._run(["ports"])
+        calls, tree = len(self._calls()), self._tree()
+        code, output = self._run(args)
+        self.assertIn("ERROR: ", output)
+        self.assertEqual(self._changes(calls), [], output)
+        self.assertEqual(self._tree(), tree, output)
+        return code, output
+
+    def _kill_with_children(self, process: subprocess.Popen[str]) -> None:
+        """SIGKILL for boxa and all it started, as at a lost WSL."""
+        children: dict[int, list[int]] = {}
+        for entry in filter(str.isdigit, os.listdir("/proc")):
+            with contextlib.suppress(OSError):
+                with open(f"/proc/{entry}/stat", encoding="utf-8", errors="replace") as fh:
+                    parent = int(fh.read().rpartition(")")[2].split()[1])
+                children.setdefault(parent, []).append(int(entry))
+        todo = [process.pid]
+        for pid in todo:
+            todo.extend(children.get(pid, []))
+        for pid in todo:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        process.communicate(timeout=TIMEOUT)
+
+    def _end_all(self) -> None:
+        for process in self.running:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.stdout.close()
+            process.wait(TIMEOUT)
+
+    @contextlib.contextmanager
+    def _terminal(self, args: list[str]):
+        """Run boxa on a terminal of its own. Yields two functions: one types, the
+        other reads up to a text, or with None to the end and returns the exit code."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.cwd)
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            os.execvpe("bash", ["bash", CLI, *args], self.env)
+        output = b""
+
+        def wait_for(text: str | None) -> tuple[str, int | None]:
+            nonlocal output, pid
+            while text is None or text.encode() not in output:
+                if not select.select([fd], [], [], TIMEOUT)[0]:
+                    self.fail(f"boxa {args} is silent:\n{output.decode(errors='replace')}")
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    chunk = b""
+                output += chunk
+                if not chunk:
+                    if text is not None:
+                        self.fail(f"boxa {args} ended before {text!r}:\n{output.decode(errors='replace')}")
+                    break
+            shown = output.decode(errors="replace").replace("\r\n", "\n")
+            if text is not None:
+                # The next text has to be a new one.
+                output = b""
+                return shown, None
+            _, status = os.waitpid(pid, 0)
+            pid = 0
+            return shown, os.waitstatus_to_exitcode(status)
+
+        try:
+            yield lambda data: os.write(fd, data), wait_for
+        finally:
+            os.close(fd)
+            if pid:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -314,3 +314,42 @@ Desktop on the host, the mounts of a real Container there with its named volumes
 WSL, macOS, how an engine behaves under real memory pressure, and the start after
 such a stop. A real engine can also be blocked so
 much that no stop works. That is host check H5 of the memory pressure plan.
+
+## Sixth amendment (2026-12-29): a start and a deletion exclude each other
+
+The amendments above check the name before every deletion, but `boxa` held no lock
+while it created a Container. A start between the check and the deletion could lose
+a volume, a route or an HTTPS file. Now a start, `boxa stop <project> --clean`,
+`boxa remove` and the temporary start of `boxa mcp install` take one lock for the
+Project, in `lib/project-lock.sh`.
+
+- **Refuse, never wait.** The second operation ends at once with an error and the
+  command to repeat. A deletion that runs later than the person expects is worse
+  than one more command.
+- **The key is the sanitized name**, because that is what the data is named after. A
+  hash of the path would give two directories with the same last name two locks for
+  the same volumes. `boxa remove` takes the lock of every name it resolves to, in
+  sorted order. The base start needs no SHA-256 tool, so the key does not either: a
+  name with other characters than `A-Za-z0-9_.-` or longer than 200 is refused.
+- **An entry is a symbolic link** with the owner in its text. It is created in one
+  step, so there is no lock without an owner after a crash. The lock of
+  `lib/resources.sh` has that gap, which is fine for its short config writes and stays.
+  `flock` is missing on macOS, and Python must not become necessary for a start.
+- **The owner is a process, not an age**: PID, start time and boot, and its process
+  group when the owner led it. What cannot be verified counts as held.
+- **No lock while a person decides**, and none in the shell of the Project. The
+  target is verified again afterwards. Passwords are the exception.
+- **T3 creates its history volume inside the launcher**, under the lock. It was
+  created before the launcher ran, where a deletion could still take it.
+
+Rejected: a queue or a retry, a lock for the life of the Container, one lock for all
+Projects, and a marker that only the deletion writes, because a deletion must also
+see a start.
+
+The lock covers `boxa` commands of one account on one host. Direct use of Docker,
+other accounts, older versions and requests that the engine finishes on its own stay
+outside, so the checks of the name stay as well.
+
+Proven only with a fake `docker` that is held at a chosen call, in
+`tests/project-lock.sh` and `tests/test_project_lock.py`. Deferred: macOS, native
+Linux, and the host check of the memory pressure plan.

@@ -101,6 +101,43 @@ except KeyboardInterrupt:
                 t3.ensure_container(self.path, "boxa-Two-Words", self.volume)
             run.assert_not_called()
 
+    def test_a_new_container_leaves_the_volume_to_the_launcher(self):
+        key = t3.hashlib.sha256(self.path.encode()).hexdigest()
+        for volumes, label, starts, error in (
+            ("", key, True, None),
+            ("boxa-Two-Words-t3-other\n" + self.volume, key, True, None),
+            (self.volume, "another", False, "another path"),
+            ("", "another", True, "another path"),
+        ):
+            calls = []
+
+            def output(*args, volumes=volumes, label=label, seen=calls, **_):
+                seen.append(args[1:3])
+                if args[1:3] == ("volume", "ls"):
+                    return volumes
+                if args[1:3] == ("volume", "inspect"):
+                    return json.dumps({t3.LABEL: label})
+                return json.dumps({"projectKey": self.path, "project": "Two-Words"})
+
+            with self.subTest(volumes=volumes, label=label), \
+                    patch.object(t3, "inspect_container", side_effect=[None, ("cid", True, self.mounts)]), \
+                    patch.object(t3, "runtime", return_value="/opt/release"), \
+                    patch.object(t3, "output", side_effect=output), \
+                    patch.object(t3, "start_container") as start:
+                with self.assertRaisesRegex(RuntimeError, error) if error else contextlib.nullcontext():
+                    t3.ensure_container(self.path, "boxa-Two-Words", self.volume)
+                self.assertEqual(start.called, starts)
+                self.assertNotIn(("volume", "create"), calls)
+
+    def test_a_refused_start_is_told_from_a_failed_one(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(t3, "ROOT", Path(tmp)):
+            script = Path(tmp)/"docker-run.sh"
+            for status, error in ((75, t3.ProjectBusy), (1, subprocess.CalledProcessError)):
+                script.write_text(f"#!/bin/sh\nexit {status}\n")
+                script.chmod(0o700)
+                with self.subTest(status=status), self.assertRaises(error):
+                    t3.start_container(tmp, tmp)
+
     def test_opening_a_running_container_looks_after_the_review_server(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(t3, "lock", return_value=contextlib.nullcontext()), \

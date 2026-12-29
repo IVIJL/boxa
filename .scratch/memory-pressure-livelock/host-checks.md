@@ -115,6 +115,30 @@ template should give. These steps are what the fakes cannot show:
 - Not on a live Project and not under real memory pressure. A blocked engine and
   a late answer stay with doubles.
 
+### H4b. A start against a deletion (issue 11)
+
+Planned, not run. `tests/test_project_lock.py` proves the refusals with a fake
+`docker`. Separate approval, one disposable Project that was created for this check
+and holds nothing of value, on WSL first. Never `--clean`, `remove`, `--all` or
+force on a live Project, and no `remove` from the list, because the list has the
+real ones.
+
+- Read only: `~/.local/state/boxa/project-locks` is private, no Container mounts it,
+  and it is empty or has only entries of ended commands after ordinary work.
+- An ordinary start, a second `boxa` in another terminal while the first is still in
+  its setup, and one after it. One Container, the same output as before, no entry
+  left when the shell is open. Compare the time of a start with the version before.
+- `boxa stop <test project> --clean` in one terminal and a start in another while the
+  inner cleanup of a synthetic Compose service with a longer grace runs, then a start
+  at the time of the deletion. Then the reverse: `--clean` during the start. The
+  refused command changes nothing, the repeated one succeeds, and afterwards all
+  volumes, the route and the HTTPS file of the running Container exist.
+- The same with a start from T3 Lab: the Czech message, and the T3 history volume with
+  its label after the repeat.
+- SIGKILL of the start of the test Project, then a start and a stop: no block.
+- Deferred by name: macOS (`ps`, `kern.bootsessionuuid`, a file system that ignores
+  case) and native Linux / Omarchy, the same steps there.
+
 ## Exit and report
 
 Remove only the agreed test artifacts after verification. Never infer ownership

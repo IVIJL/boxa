@@ -43,6 +43,20 @@ class Enrollment(unittest.TestCase):
                     if resume.called:
                         resume.assert_called_once_with(Path("/runtime"),root)
 
+    def test_a_start_refused_by_the_lock_is_explained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            stopped = ("id",False,{str(root): {"Type":"bind","Source":str(root),"RW":True}})
+            for initial, call in ((None,"ensure_container"), (stopped,"start_container")):
+                with self.subTest(call=call), \
+                        patch.object(projects.t3,"lock",return_value=contextlib.nullcontext()), \
+                        patch.object(projects.t3,"project_names",return_value=("boxa-"+root.name,"volume")), \
+                        patch.object(projects.t3,"inspect_container",return_value=initial), \
+                        patch.object(projects.t3,"runtime",return_value=Path("/runtime")), \
+                        patch.object(projects.t3,call,side_effect=projects.t3.ProjectBusy("busy")), \
+                        self.assertRaisesRegex(projects.ControlError,"Nic se nespustilo"):
+                    projects.regular_container(root, wake=True)
+
     def test_an_agent_start_does_not_look_for_the_review_server(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

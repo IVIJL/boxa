@@ -280,12 +280,69 @@ delete the files yourself. `boxa remove <project>` is another option, but no sur
 one: it also deletes the forge and SSH settings of the Project, and it deletes
 these files without reporting an error.
 
-`boxa` holds no lock while it creates a Container, so there is none that
-`boxa stop` could take here. T3 has its own lock for each Project, but Lab already
-holds it while it calls `boxa stop`. A Container that is started under the same
-name between a check of the name and the deletion after it can therefore lose
-that volume or its routes and HTTPS files. This is a known limitation. Docker refuses to delete a volume that a
-Container already uses. Do not start a Project while its data is being deleted.
+No `boxa` command starts the Project during these steps, see the next section.
+Docker also refuses to delete a volume that a Container already uses.
+
+### A start and a deletion of the same Project
+
+A start of a Project, `boxa stop <project> --clean` and `boxa remove` exclude each
+other. The second one is refused at once with exit 1. It has changed nothing by
+then, and it says which command is running and what to run again when that has
+finished. Nothing waits, repeats itself or is deleted later.
+
+| Command | The Project is locked |
+| --- | --- |
+| `boxa`, `boxa <path>`, `boxa <name>`, a start from T3 or Lab | from the first change to the last one: the restart or the creation of the Container, routes, HTTPS files, registry. It is free before the shell opens |
+| `boxa stop <project> --clean` | from the shutdown to the last deleted file |
+| `boxa remove`, by name, by path or from the list, also for all | during the removal of each Project |
+| `boxa mcp install` that starts a stopped Container | while the Container starts |
+
+An attach to a running Container, `boxa stop` without `--clean` and other Projects
+are not affected. Two starts of one Project create one Container. The later one
+attaches when the Container already runs, or is refused.
+
+The lock belongs to the name that the data has. Two directories with the same
+last name share their data, so they share the lock. `boxa remove` locks every name
+that it deletes data or settings of.
+
+While a command waits for a person to choose or confirm something, it holds no
+lock:
+
+- `boxa remove` and `boxa stop --clean` look again after the answer. If the name
+  stands for another Container, start, name or path than the one shown, nothing is
+  deleted.
+- A start asks its questions (host files of hooks, the SSH keys of an old
+  configuration) before it creates the Container. A deletion that is confirmed in
+  that time wins. The start then checks everything again and creates the Container
+  anew, with empty volumes.
+- A password for `sudo` or an SSH key is asked for while the lock is held. Other
+  operations on that Project are refused until then.
+
+The locks are in `~/.local/state/boxa/project-locks`, in one directory for each
+name. No Container mounts it, unless you open your home directory as a Project. An
+entry names the process, its start time and the boot. A killed `boxa`, a reused
+process number or a restart of the host therefore never blocks a Project. If a part
+of a killed command still runs in its process group, for example a Docker client,
+the lock holds until that ends, and the message has the number of the group. If the
+lock cannot be taken safely, the command is refused and names the directory. Never
+delete an entry of a running command.
+
+Limits:
+
+- Docker commands without `boxa`, an IDE that starts a Container, another account
+  or home directory, and an older `boxa` do not know the lock.
+- The engine can finish a request after its client is gone. After `INCOMPLETE` or a
+  killed command check `docker ps -a` and `docker volume ls` first.
+- A command that did not lead its own process group, for example one in a script,
+  leaves no lock for its children when it is killed with SIGKILL.
+- `boxa port` and a switch of HTTPS take no lock. At the same time as a deletion
+  they can leave a route or a certificate behind, but not delete one.
+- `boxa uninstall` and `scripts/migrate-from-devbox.sh` take no lock.
+- Someone who attaches to a Container that `boxa mcp install` started temporarily
+  loses it when the install ends. It is stopped only if it is still the same start
+  of the same Container.
+- Proven with a stand-in for Docker on Linux. The checks on macOS, where `ps` and
+  `sysctl` replace `/proc`, and on native Linux are deferred.
 
 ### Outcomes
 
