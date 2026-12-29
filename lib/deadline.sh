@@ -88,9 +88,13 @@ BOXA_LIST_SWEEP_SHARE_MS=7000
     BOXA_STOP_CALLER_WAIT_MS=480000     # what T3 Lab waits (LIMIT in stopping.py)
     # `boxa stop <project> --force`, the emergency stop. Its total covers all of
     # its Docker calls, that is three queries and one stop with their cleanup
-    # grace, and not the time at the prompt.
+    # grace, and not the time at the prompt. On Docker Desktop in WSL2 the two
+    # looks at the mount of the Project path count too. They still fit, because
+    # a query or a look that needs its cleanup grace before the stop ends the
+    # command: 2 * (3000 + 400) + 25500 + 3500 = 35800.
     BOXA_STOP_FORCE_GRACE_S=10          # grace that Docker gives the Container
     BOXA_STOP_FORCE_LIMIT_MS=$((BOXA_STOP_FORCE_GRACE_S * 1000 + BOXA_STOP_OUTER_MARGIN_MS))  # the stop call
+    BOXA_STOP_FORCE_PROOF_LIMIT_MS=400  # `stat` of the Project path and its mount
     BOXA_STOP_FORCE_TOTAL_MS=36000      # all Docker calls together
 }
 

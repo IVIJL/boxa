@@ -50,6 +50,15 @@ esac
 exit 0
 """
 
+# Stands in for `stat` of the Project path and its mount. $FORCE_FAKE/stat is
+# sourced instead of the answer that both are the same directory.
+STAT = r"""#!/bin/bash
+[ "$1 $2" = "-c %f %d %i" ] || exec /usr/bin/stat "$@"
+printf '%s\n' "$*" >> "$FORCE_FAKE/stat.log"
+[ ! -f "$FORCE_FAKE/stat" ] || . "$FORCE_FAKE/stat"
+printf '41ed 2096 77\n41ed 2096 77\n'
+"""
+
 ID = "a1" * 32
 NEW_ID = "b2" * 32
 OTHER_ID = "c3" * 32
@@ -57,6 +66,19 @@ STARTED = "2026-12-28T10:00:00.123456789Z"
 LATER = "2026-12-28T11:00:00.5Z"
 PATH = "/home/u/app"
 IDENTITY = "/etc/boxa/identity.json"
+
+# How Docker Desktop in WSL2 names the source of a Project path (host trial H5).
+DATA = "boxa-app-docker:/home/node/.local/share/docker"
+SHARED = "wsl/docker-desktop-bind-mounts"
+HEX = "0f" * 32
+SOURCE = f"/run/desktop/mnt/host/{SHARED}/Ubuntu-24.04/{HEX}"
+NOT_SAME_PATH = "the Project path is not mounted at the same path"
+# Other lines of a mount table in WSL2.
+MOUNTS = r"""60 1 8:48 / / rw,relatime shared:1 - ext4 /dev/sdd rw,discard
+61 60 0:52 / /mnt/wsl rw,relatime shared:2 - tmpfs none rw
+62 60 0:70 / /mnt/c rw,noatime - 9p C:\134 rw,aname=drvfs
+63 61 0:4 net:[4026532201] /run/my\040ns rw shared:9 - nsfs nsfs rw
+"""
 
 BY_NAME = "inspect boxa-app"
 BY_ID = f"inspect {ID}"
@@ -122,6 +144,16 @@ def answer(
     )
 
 
+def translated(
+    path: str = PATH, source: str = SOURCE, binds: tuple[str, ...] | None = None
+) -> str:
+    """The answer of Docker Desktop in WSL2 for the Project app."""
+    return answer(
+        env=(f"BOXA_PROJECT_HOST_PATH={path}", "BOXA_PROJECT_NAME=app"),
+        binds=(f"{source}:{path}", DATA) if binds is None else binds,
+    )
+
+
 def answer_of(project: str, path: str, ident: str = ID, state: str = "running") -> str:
     """The answer for the Container of <project> with the Project path <path>."""
     return answer(
@@ -146,12 +178,35 @@ class StopForcePtyTest(BoxaPtyTestCase):
         cls.short = cls._copy("short", SHORT)
         cls.tight = cls._copy("tight", TIGHT)
         cls.identity = os.path.join(cls.copies.name, "identity.json")
-        cls.boxed = cls._copy("boxed", {}, cls.identity)
+        cls.boxed = cls._copy(
+            "boxed", {}, {"docker-run.sh": {IDENTITY: cls.identity}}
+        )
+        # What the check of a translated Project path reads. The paths are
+        # literals too, no variable can redirect the check.
+        cls.host = os.path.join(cls.copies.name, "host")
+        cls.alias = f"{cls.host}/{SHARED}/Ubuntu-24.04/{HEX}"
+        literals = {
+            "docker-run.sh": {
+                "/proc/self/mountinfo": f"{cls.host}/mountinfo",
+                '"/mnt/$shared/': f'"{cls.host}/$shared/',
+            },
+            "lib/host-platform.sh": {
+                "[ -e /proc/sys/fs/binfmt_misc/WSLInterop ]": f"[ -e {cls.host}/WSLInterop ]",
+                "' /proc/version ": f"' {cls.host}/version ",
+            },
+        }
+        cls.wsl = cls._copy("wsl", {}, literals)
+        cls.wsl_tight = cls._copy("wsl-tight", TIGHT, literals)
 
     @classmethod
-    def _copy(cls, name: str, limits: dict[str, int], identity: str = IDENTITY) -> str:
-        """The CLI with other limits, maybe another path of the identity file, and
-        a sweep script that does nothing."""
+    def _copy(
+        cls,
+        name: str,
+        limits: dict[str, int],
+        literals: dict[str, dict[str, str]] | None = None,
+    ) -> str:
+        """The CLI with other limits, maybe other fixed paths in some files, and a
+        sweep script that does nothing."""
         root = os.path.join(cls.copies.name, name)
         os.makedirs(os.path.join(root, "scripts"))
         shutil.copy(os.path.join(ROOT, "docker-run.sh"), root)
@@ -170,14 +225,16 @@ class StopForcePtyTest(BoxaPtyTestCase):
             assert count == 1, key
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
-        cli = os.path.join(root, "docker-run.sh")
-        if identity != IDENTITY:
-            with open(cli, encoding="utf-8") as fh:
+        for file, changes in (literals or {}).items():
+            path = os.path.join(root, file)
+            with open(path, encoding="utf-8") as fh:
                 text = fh.read()
-            assert IDENTITY in text
-            with open(cli, "w", encoding="utf-8") as fh:
-                fh.write(text.replace(IDENTITY, identity))
-        return cli
+            for old, new in changes.items():
+                assert old in text, old
+                text = text.replace(old, new)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return os.path.join(root, "docker-run.sh")
 
     def setUp(self) -> None:
         super().setUp()
@@ -437,6 +494,239 @@ class StopForcePtyTest(BoxaPtyTestCase):
             change=lambda: time.sleep(TIGHT["BOXA_STOP_FORCE_TOTAL_MS"] / 1000 + 0.4),
             cli=self.tight,
         )
+
+    # --- The translated Project path of Docker Desktop in WSL2 ---------------
+
+    def _wsl(self, text: str | None = None, table: str | None = None) -> None:
+        """A host in WSL2 where the translated path is a mount of the Project."""
+        self._reset()
+        self._object(translated() if text is None else text)
+        self._write_bin(os.path.join(self.home, "bin"), "stat", STAT)
+        shutil.rmtree(self.host, ignore_errors=True)
+        os.makedirs(os.path.dirname(self.alias))
+        self._write(f"{self.host}/version", "Linux version 6.6.87-microsoft-standard-WSL2\n")
+        self._table(self._mount() if table is None else table)
+
+    def _mount(self, root: str = PATH, device: str = "8:48", point: str = "") -> str:
+        return (
+            f"70 61 {device} {root} {point or self.alias} rw,relatime shared:1"
+            " - ext4 /dev/sdd rw,discard\n"
+        )
+
+    def _table(self, lines: str) -> None:
+        self._write(f"{self.host}/mountinfo", MOUNTS + lines)
+
+    def _looks(self) -> list[str]:
+        """The arguments of every `stat` of the check."""
+        try:
+            with open(os.path.join(self.fake, "stat.log"), encoding="utf-8") as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def _assert_refused(self, reason: str, looks: int = 0) -> None:
+        output = self._force([BY_NAME], cli=self.wsl)
+        self.assertIn(
+            "UNVERIFIED: boxa-app is not verified as the Container of the Project app: "
+            f"{reason}.\n  No stop was sent.\n{CHECK}boxa-app\n",
+            output,
+        )
+        self.assertNotIn(INTRO, output)
+        self.assertEqual(len(self._looks()), looks)
+
+    def test_translated_path_is_stopped(self) -> None:
+        self._wsl()
+        # The result is judged from Docker alone, the mount can be gone by then.
+        self._write("stop", f"rm '{self.host}/mountinfo'; set_state exited\n")
+        output = self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl)
+        self.assertIn(f"  Project path: {PATH}\n", output)
+        self._assert_advice(output, "app", PATH)
+        self.assertEqual(self._looks(), [f"-c %f %d %i {self.alias} {PATH}"] * 2)
+
+    def test_translated_path_cancelled(self) -> None:
+        self._wsl()
+        output = self._force([BY_NAME], steps=((PROMPT, b"other\n"),), cli=self.wsl)
+        self.assertIn(f"{CANCELLED}{CHECK}{ID}\n", output)
+        self.assertEqual(len(self._looks()), 1)
+
+    def test_translated_path_with_escapes(self) -> None:
+        for path, root in (
+            ('/home/u/My "work" \\old/app', '/home/u/My\\040"work"\\040\\134old/app'),
+            ("/home/u/a\\040b/app", "/home/u/a\\134040b/app"),
+        ):
+            with self.subTest(path=path):
+                # The same mount twice is not a contradiction.
+                self._wsl(translated(path), self._mount(root) * 2)
+                output = self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl)
+                self.assertIn(f"  Project path: {path}\n", output)
+
+    def test_direct_path_needs_no_proof(self) -> None:
+        self._wsl(answer())
+        os.unlink(f"{self.host}/mountinfo")
+        self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl)
+        self.assertEqual(self._looks(), [])
+
+    def test_only_the_one_translated_form(self) -> None:
+        """The mount is right in all of these, only Docker's answer is not."""
+        remote = SOURCE.rpartition("/Ubuntu")[0]
+        bind = f"{SOURCE}:{PATH}"
+        for label, binds in (
+            ("wrong direction", (f"{PATH}:{SOURCE}",)),
+            ("elsewhere", (f"{SOURCE}:/workspace",)),
+            ("other prefix", (f"/mnt/{SHARED}/Ubuntu-24.04/{HEX}:{PATH}",)),
+            ("longer prefix", (f"/x{bind}",)),
+            ("read-only", (f"{bind}:ro",)),
+            ("options", (f"{bind}:rw",)),
+            ("next to a direct one", (bind, f"{PATH}:{PATH}")),
+            ("doubled", (bind, bind)),
+            ("short component", (f"{SOURCE[:-1]}:{PATH}",)),
+            ("long component", (f"{SOURCE}0:{PATH}",)),
+            ("upper case", (f"{remote}/Ubuntu-24.04/{HEX.upper()}:{PATH}",)),
+            ("no distribution", (f"{remote}/{HEX}:{PATH}",)),
+            ("parent as distribution", (f"{remote}/../{HEX}:{PATH}",)),
+            ("two components", (f"{remote}/a/Ubuntu-24.04/{HEX}:{PATH}",)),
+            ("space in the distribution", (f"{remote}/Ubuntu 24/{HEX}:{PATH}",)),
+            ("deeper", (f"{SOURCE}/app:{PATH}",)),
+        ):
+            with self.subTest(label=label):
+                self._wsl(translated(binds=(*binds, DATA)))
+                self._assert_refused(NOT_SAME_PATH)
+        with self.subTest(label="no inner Docker volume"):
+            self._wsl(translated(binds=(bind,)))
+            self._assert_refused("the volume boxa-app-docker is not mounted for its inner Docker")
+
+    def test_mount_table_must_prove_the_translated_path(self) -> None:
+        none = "the translated source of its Project path is not a mount in this WSL distribution"
+        other = "the translated source of its Project path is a mount of something else"
+        mixed = (
+            "this WSL distribution has different mounts at the translated source"
+            " of its Project path"
+        )
+        form = "the mount table of this WSL distribution is not readable or has an unexpected form"
+        good = self._mount()
+        for label, text, table, reason in (
+            ("no entry", None, "", none),
+            ("another distribution", translated(source=SOURCE.replace("Ubuntu-24.04", "Debian")),
+             good, none),
+            ("mount below it", None, self._mount(point=f"{self.alias}/x"), none),
+            ("another folder", None, self._mount("/home/u/other"), other),
+            ("folder above", None, self._mount("/home/u"), other),
+            ("another file system", None, self._mount("/app"), other),
+            ("deleted folder", None, self._mount(f"{PATH}//deleted"), other),
+            ("two folders", None, good + self._mount("/home/u/other"), mixed),
+            ("two devices", None, good + self._mount(device="8:64"), mixed),
+            ("space is not its escape", translated("/home/u/a b/app"),
+             self._mount("/home/u/a\\134040b/app"), other),
+            ("unknown escape", None, self._mount("/home/u/\\043/app"), form),
+            ("cut line", None, good + "71 61 8:48 /home", form),
+        ):
+            with self.subTest(label=label):
+                self._wsl(text, table)
+                self._assert_refused(reason)
+
+        def directory() -> None:
+            os.unlink(f"{self.host}/mountinfo")
+            os.mkdir(f"{self.host}/mountinfo")
+
+        unreadable = [
+            ("missing", lambda: os.unlink(f"{self.host}/mountinfo")),
+            ("directory", directory),
+        ]
+        if os.geteuid() != 0:
+            unreadable.append(("no permission", lambda: os.chmod(f"{self.host}/mountinfo", 0)))
+        for label, change in unreadable:
+            with self.subTest(label=label):
+                self._wsl()
+                change()
+                self._assert_refused(form)
+
+    def test_translated_path_outside_of_wsl(self) -> None:
+        self._wsl()
+        self._write(f"{self.host}/version", "Linux version 6.8.0-generic\n")
+        self._assert_refused(
+            "Docker gave a translated source for its Project path, and that can be"
+            " verified only in WSL2"
+        )
+
+    def test_both_must_be_the_same_directory(self) -> None:
+        differ = (
+            "the translated source of its Project path is not the same directory as that path"
+        )
+        unread = (
+            "the translated source of its Project path or the path itself could not be read"
+        )
+        for label, stat, reason in (
+            ("inode", "echo 41ed 2096 77; echo 41ed 2096 78; exit 0\n", differ),
+            ("device", "echo 41ed 2096 77; echo 41ed 2097 77; exit 0\n", differ),
+            ("files", "echo 81a4 2096 77; echo 81a4 2096 77; exit 0\n", differ),
+            ("one line", "echo 41ed 2096 77; exit 0\n", differ),
+            ("nothing", "exit 0\n", differ),
+            ("error", "echo 41ed 2096 77; exit 1\n", unread),
+        ):
+            with self.subTest(label=label):
+                self._wsl()
+                self._write("stat", stat)
+                self._assert_refused(reason, 1)
+
+        # The real `stat` on real files.
+        project = os.path.join(self.fake, "real", "app")
+        for label, make, reason in (
+            ("symlink", lambda: os.symlink(project, self.alias), differ),
+            ("another directory", lambda: os.mkdir(self.alias), differ),
+            ("missing", lambda: None, unread),
+        ):
+            with self.subTest(label=label):
+                self._wsl(translated(project), self._mount(project))
+                self._write("stat", 'exec /usr/bin/stat "$@"\n')
+                os.makedirs(project)
+                make()
+                self._assert_refused(reason, 1)
+
+    def test_blocked_path_is_refused_in_time(self) -> None:
+        for label, stat in (
+            ("hangs", SILENT),
+            # Like a process in uninterruptible sleep: the kill does not end it and
+            # it keeps the output open.
+            ("survives the kill", f"/usr/bin/setsid sleep 6 & {SILENT}"),
+        ):
+            with self.subTest(label=label):
+                self._wsl()
+                self._write("stat", stat)
+                start = time.monotonic()
+                self._assert_refused(
+                    "the translated source of its Project path could not be verified in time", 1
+                )
+                self.assertLess(time.monotonic() - start, 3)
+
+    def test_mount_changed_at_the_prompt(self) -> None:
+        """Docker gives the same answer in all of these."""
+        for label, change, reason in (
+            ("gone", lambda: self._table(""), "is not a mount in this WSL distribution"),
+            ("another folder", lambda: self._table(self._mount("/home/u/other")),
+             "is a mount of something else"),
+            ("another directory",
+             lambda: self._write("stat", "echo 41ed 2096 77; echo 41ed 2096 78; exit 0\n"),
+             "is not the same directory as that path"),
+            ("blocked", lambda: self._write("stat", SILENT), "could not be verified in time"),
+        ):
+            with self.subTest(label=label):
+                self._wsl()
+                output = self._confirm([BY_NAME, BY_ID], change=change, cli=self.wsl)
+                self.assertIn(
+                    "UNVERIFIED: boxa-app is not verified any more as the Container of the"
+                    f" Project app: the translated source of its Project path {reason}.\n"
+                    f"  No stop was sent.\n{CHECK}{ID}\n",
+                    output,
+                )
+                self.assertNotIn(SENDING, output)
+
+    def test_no_time_left_for_the_second_look(self) -> None:
+        self._wsl()
+        self._write("inspect-1", "sleep 0.7\n")
+        self._write("inspect-2", "sleep 0.5\n")
+        output = self._confirm([BY_NAME, BY_ID], cli=self.wsl_tight)
+        self.assertIn("could not be verified in time.\n  No stop was sent.", output)
+        self.assertEqual(len(self._looks()), 1)
 
     # --- Refusals ------------------------------------------------------------
 

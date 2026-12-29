@@ -17,7 +17,7 @@ button in this issue.
 ## Acceptance criteria
 
 - [ ] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
-  Open again on 2026-12-29: H5 on Docker Desktop in WSL2 refused a valid Project six times before the prompt, see [the result](../host-checks-cd287fa.md) and the comment below. The refusals of this criterion passed on the host.
+  Open again on 2026-12-29: H5 on Docker Desktop in WSL2 refused a valid Project six times before the prompt, see [the result](../host-checks-cd287fa.md) and the comment below. The refusals of this criterion passed on the host. A fix with a local proof of the translated path is in, proven with fakes only. Left open until Codex has checked it and H5 is repeated on the host.
 - [x] Bypass unrelated sweeps, Inner discovery and exec before they can block. Require a fresh verified outer ID and start generation, recheck after confirmation, and target by ID. Fail closed on replacement, restart, unknown state or identity mismatch. Document the remaining race if the engine cannot atomically check the generation.
 - [x] Use one bounded [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) with short explicit grace and an independent total client deadline including verification. Exclude the user's time at the prompt. No blind kill or retry on timeout. A blocked daemon returns an actionable, unverified outcome.
 - [x] Preserve the stopped outer object and volumes. No rm, prune or implicit restart. Report skipped closeout, including Compose, network windows, Agent-browser and OOM capture. Explain how to inspect, reconcile and resume safely before ordinary cleanup.
@@ -167,3 +167,87 @@ Observed by Codex for a possible fix, read only: the counterpart
 in `/proc/self/mountinfo` of the calling distribution, its root field was the Project
 path, it was a directory and no link, and it had the device and inode of the Project
 directory. The pattern of the path alone proves nothing.
+
+### The fix: the translated path counts only with a proof in the calling distribution
+
+2026-12-29, approved by the owner with the condition that the identity check does not
+get weaker. The literal `bind "<path>:<path>"` stays the direct way on every platform
+and needs nothing more. One more form counts as the mount of the Project path, and
+only with a local proof.
+
+- **Text.** `_boxa::stop_force_read` still reads only text. The source must be exactly
+  `/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/<distribution>/<64 lowercase hex>`,
+  with one strict component for the distribution, the destination exactly the Project
+  path, no options. Direct and translated mounts of the path together must be exactly
+  one. No other prefix and no loose replacement of a prefix.
+- **Proof**, `_boxa::stop_force_prove_alias`, only for that form. The platform is WSL2,
+  as a gate and not as evidence. `/proc/self/mountinfo` is read once, every line must be
+  well formed, there is at least one entry whose mount point is
+  `/mnt/wsl/docker-desktop-bind-mounts/<distribution>/<hex>` after the octal escapes are
+  decoded, all such entries have the same device and root, and that root is the Project
+  path. Then one `stat` without following a link on both paths: both directories, the
+  same device and inode. The `stat` runs through `_boxa::bounded_call` with 0.4 s, inside
+  the total of the command, because a dead path can block it. A timeout, an error or
+  anything unexpected is a refusal. No Docker call, no exec, nothing that the frozen
+  Boxa has to answer. A variable, the pattern alone, a path in the Container, the name
+  and the word of the Container are no evidence.
+- **When.** Before the prompt, and again after the second query and before the stop,
+  on the counterpart that the first answer named. `_boxa::stop_force_same_run` compares
+  Docker's text, which stays the same when the local mount changes. A failure there
+  says "is not verified any more" and "No stop was sent." Nothing is repeated after the
+  stop. The outcome is judged from Docker's answer as before.
+- **Unchanged.** The name, the full ID, StartedAt, the hostname, both variables, the
+  volume of the inner Docker, AutoRemove, the typed name, zero Docker calls for an
+  invalid form, at most three queries and one stop, the limits of the calls and the
+  total of 36 s. No flag, switch or variable that skips or redirects the check: the
+  paths are literals, and the suite replaces them in its own copy of the scripts, as it
+  does for the identity file. `stat` is needed only where the proof is reached.
+
+Time. The sum of the old worst case was already the total: 3 × 3500 + 25500 = 36000 ms.
+A query or a look that needs its cleanup grace before the stop ends the command, so
+the longest complete run is 2 × (3000 + 400) + 25500 + 3500 = 35800 ms. That leaves
+200 ms for the shell. Past that the last query gets a little less than its 3 s, as it
+did before with any overhead. The 0.4 s can be too short on a host under heavy memory
+pressure. The result is then a refusal, never a pass. 0.5 s is the most that the
+arithmetic allows without a larger total.
+
+Limits, also in ADR 0035 and `docs/docker-in-docker.md`: only this one form. A Project
+that is not on the root file system of the calling distribution, for example under
+`/mnt/c` or on another disk, is refused, because the mount table then has another
+path. A Project folder that was deleted and made again while its Boxa runs is refused.
+One malformed line anywhere in the mount table refuses. The proof is two moments, a
+mount that changes after the second look is not seen. Nothing is claimed about other
+installations, remote contexts, native Linux or macOS.
+
+Proof, fakes only, offline containers, about 96 s of the 180 s for tests:
+
+| Run | Result | Time |
+| --- | --- | --- |
+| The redacted answer of H5 on the unchanged code | refused before the prompt with "the Project path is not mounted at the same path", one query, no stop | 1.2 s |
+| `tests/test_stop_force_pty.py` whole, once: the 32 old cases and 11 new ones | 43 of 43 | 33.5 s |
+| `shellcheck -x docker-run.sh lib/deadline.sh` | clean | 59.3 s |
+| Tools and the helper of the offline run | | 1.9 s |
+
+The new cases use a fake `stat` on the PATH, a fake mount table and temporary
+directories, no real mount. The realistic answer with a valid proof is stopped by its
+full ID after the typed name, with two looks, and cancelled with one look and no stop.
+Paths with a space, a quote and a backslash pass, the same mount listed twice is no
+contradiction. A direct path makes no look. Refused before the prompt: sixteen other
+forms of the bind (the wrong direction, another prefix, options, next to a direct one,
+doubled, a wrong component), no volume of the inner Docker, no entry, another
+distribution, another folder, a deleted folder, entries that disagree, an unknown
+escape, a cut line, a missing or unreadable mount table, not WSL2, another inode or
+device, files, a failing `stat`, and with the real `stat` a symlink, another directory
+and a missing counterpart. A `stat` that hangs, also one that survives its kill, is
+refused in under 3 s. After the typed name, with the same answer of Docker: the mount
+gone, another folder, another directory and a blocked `stat` each end with "No stop
+was sent." and no stop. So does a second look with no time left.
+
+Not verified: any real Docker Desktop mount, the proof on a host, whether Docker
+Desktop lists the counterpart once or several times, `stat` of BusyBox, a real
+uninterruptible sleep, the 0.4 s under real pressure. The WSL2 gate runs `uname` and
+`grep` on `/proc` without a limit of their own. Not run: any other suite, no wider
+regression.
+
+The status stays `in-progress` until the check by Codex and the repeat of H5 on the
+host. The plan of that repeat is in [host-checks.md](../host-checks.md) under H5a.

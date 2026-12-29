@@ -280,10 +280,30 @@ and it has no batch form. The ordinary `boxa stop` does not change.
   be false, otherwise the Container would not stay. A Container that has only the
   name is not a target. After the confirmation the same
   query by the full ID must give the same answer as a whole.
+- **Translated path on Docker Desktop in WSL2** (2026-12-29, host trial H5). There
+  Docker gives the source of the Project mount not as the path but as
+  `/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/<distribution>/<64 hex digits>`,
+  so every valid Boxa was refused. Exactly this form, with the Project path as the
+  destination and no options, counts as the mount of the path, but only with a proof
+  in the calling distribution. `/mnt/wsl/docker-desktop-bind-mounts/<distribution>/<64 hex digits>`
+  must be a mount point in `/proc/self/mountinfo`, every entry for it must have the
+  same device and the Project path as its root, and `stat` must show that it and the
+  Project path are the same directory, by device and inode and without following a
+  link. The form alone, a variable or the word of the Container is no proof. Missing,
+  different or late evidence is a refusal. The proof is made before the prompt and
+  again after the second query, right before the stop, because Docker's answer does
+  not change when the mount does. It is about the target only and is not repeated
+  after the stop: the outcome comes from Docker's answer. A path that Docker gives
+  unchanged needs no proof, on every platform.
+  - Refused is a Project that is not on the root file system of the calling
+    distribution, for example on another mounted disk or under `/mnt/c`, because the
+    mount table then has another path.
+  - The proof is two moments. A mount that changes after the second one is not seen.
 - **Limits.** 3 s for each of the three queries, 10 s of grace and 25 s for the
   `docker stop` call, and 36 s for all of them together with 0.5 s for the end of
   each client. The time at the prompt does not count. If the total is used up
-  before the stop, no stop is sent.
+  before the stop, no stop is sent. Each `stat` of the proof above has 0.4 s in the
+  same total.
 
 One query by the full ID after the stop decides:
 
@@ -309,10 +329,11 @@ and not solved.
 
 Proven only with a fake `docker`, in `tests/test_stop_force_pty.py`. The query alone
 was also run on the Docker CLI and engine 29.10.2 inside a Boxa Container, on an
-offline inner container, by name and by full ID. Not verified: the answers of Docker
-Desktop on the host, the mounts of a real Container there with its named volumes,
-WSL, macOS, how an engine behaves under real memory pressure, and the start after
-such a stop. A real engine can also be blocked so
+offline inner container, by name and by full ID, and on Docker Desktop 29.10.1 in
+WSL2, where it showed the translated path. The proof of that path is not verified on
+a host yet. Not verified either: a real stop, other installations, remote contexts,
+native Linux, macOS, how an engine behaves under real memory pressure, and the start
+after such a stop. A real engine can also be blocked so
 much that no stop works. That is host check H5 of the memory pressure plan.
 
 ## Sixth amendment (2026-12-29): a start and a deletion exclude each other

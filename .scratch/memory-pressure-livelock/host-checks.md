@@ -122,6 +122,31 @@ translated source, so the command refused every valid Project before the prompt.
 is the finding that the first step names. [Issue 06](issues/06-manual-emergency-stop.md)
 is open again for it. The confirmation, the stop and everything after it are not run.
 
+**Repeat of H5 after the fix of the translated path.** Planned, not run. Separate
+approval by the owner and a check of the fix by Codex first. Docker Desktop in WSL2,
+one disposable Project on the root file system of the calling distribution, nothing
+of value in it, the frame of H5 above.
+
+- Read only, before the command: the bind line of the Project path in the answer of
+  the query, the entries of `/proc/self/mountinfo` whose mount point is the counterpart
+  under `/mnt/wsl/docker-desktop-bind-mounts/`, how many there are and whether their
+  device and root agree, and `stat -c '%f %d %i'` of the counterpart and of the Project
+  path. Note the time of that `stat`.
+- The command up to the prompt: the header shows the Project path, another word
+  cancels, no stop is sent. Note the time to the prompt against the 0.18 s of the
+  refusals on `cd287fa`.
+- If such a path is at hand without any change to the host: a second disposable
+  Project under `/mnt/c` or on another disk is refused before the prompt with its
+  reason. No mount is made, changed or removed by hand, a changed mapping stays with
+  doubles.
+- Then the approved stop and what follows, as in the steps above: the time from the
+  typed name to the end, the state and the exit code, the same ID, the same volumes,
+  no call to another Project, plain `boxa` in the folder, the Inner containers and the
+  sentinel, the ordinary stop.
+- Note whether the counterpart is still a mount after the stop. Nothing depends on it.
+- Not on a live Project, not under real memory pressure, no second distribution set up
+  for this, no remote context.
+
 ### H4b. A start against a deletion (issue 11)
 
 Planned, not run. `tests/test_project_lock.py` proves the refusals with a fake

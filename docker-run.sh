@@ -5304,6 +5304,8 @@ attach_ide() {
 #   force_id         full ID from it
 #   force_started    start time from it
 #   force_path       Project path from it
+#   force_alias      where this distribution has the mount that Docker Desktop in
+#                    WSL2 made for the Project path, empty for a direct mount
 
 # What a query prints, one value in a line:
 #
@@ -5321,9 +5323,11 @@ attach_ide() {
 # process. JSON keeps a newline in a value from looking like a line of its own.
 # `json`, `split` and `println` are functions of Docker's --format, not of Go.
 # The template was run on the Docker CLI and engine 29.10.2 inside a Boxa
-# Container, on an offline inner container, by its name and by its full ID. Not
-# checked: Docker Desktop on the host, the mounts of a real Container there with
-# its named volumes, WSL, macOS, and an engine that really hangs.
+# Container, on an offline inner container, by its name and by its full ID. On
+# Docker Desktop 29.10.1 in WSL2 it showed all marks of real Containers, but the
+# source of the Project path was translated, see _boxa::stop_force_read. Not
+# checked: other installations, native Linux, macOS, and an engine that really
+# hangs.
 _BOXA_STOP_FORCE_TEMPLATE='{{println "id" .Id}}{{println "name" .Name}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{println "started" .State.StartedAt}}{{println "state" .State.Status}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{println "hostname" (json .Config.Hostname)}}'
@@ -5380,14 +5384,21 @@ _boxa::stop_force_query() {
 
 # Is <answer> the Container of $force_project? The name alone proves nothing, so
 # the marks that `docker run` below gives to every such Container must agree with
-# it and with each other. Sets force_id, force_started, force_state and
-# force_path, or force_reason and returns 1. Anything unexpected is a no.
+# it and with each other. Sets force_id, force_started, force_state, force_path
+# and force_alias, or force_reason and returns 1. Anything unexpected is a no.
+#
+# Docker Desktop in WSL2 gives the Project path as the source of its mount in a
+# translated form. This reads only text, so it takes exactly that form and sets
+# force_alias. Then the answer alone proves nothing about the path:
+# _boxa::stop_force_prove_alias must agree too.
 # Usage: _boxa::stop_force_read <answer>
 _boxa::stop_force_read() {
     local line index last name_marks=0 other_name=0 path_marks=0 path_binds=0 data_binds=0
     local text='([^"\\[:cntrl:]]|\\["\\])*' docker_volume backslash=$'\\' path_project
     local zero='^0001-01-01T00:00:00(\.0+)?(Z|[+-]00:00)$'
     local states='^state (created|running|paused|restarting|removing|exited|dead)$'
+    local shared=wsl/docker-desktop-bind-mounts
+    local translated="^bind \"/run/desktop/mnt/host/$shared/([A-Za-z0-9_-][A-Za-z0-9._-]*/[0-9a-f]{64}):"
     local -a lines=()
     docker_volume="$(boxa::volume_name "$force_project" docker)"
     mapfile -t lines <<< "$1"
@@ -5402,7 +5413,7 @@ _boxa::stop_force_read() {
     _boxa::stop_valid_time "$force_started" || return 1
     [[ "${lines[3]}" =~ $states ]] || return 1
     force_state="${BASH_REMATCH[1]}"
-    force_path=''
+    force_path='' force_alias=''
     for ((index = 5; index < last - 1; index++)); do
         line="${lines[index]}"
         [[ "$line" =~ ^(env|bind)\ \"$text\"$ ]] || return 1
@@ -5420,6 +5431,13 @@ _boxa::stop_force_read() {
             # The template prints the path before the binds.
             "bind \"$force_path:$force_path\"") path_binds=$((path_binds + 1)) ;;
             "bind \"$docker_volume:/home/node/.local/share/docker\"") data_binds=$((data_binds + 1)) ;;
+            *)
+                if [[ "$line" =~ $translated ]] \
+                    && [ "$line" = "${BASH_REMATCH[0]}$force_path\"" ]; then
+                    path_binds=$((path_binds + 1))
+                    force_alias="/mnt/$shared/${BASH_REMATCH[1]}"
+                fi
+                ;;
         esac
     done
     force_reason="Docker gave another name for it"
@@ -5448,6 +5466,71 @@ _boxa::stop_force_read() {
     force_reason=''
 }
 
+# Decode the octal escapes of a field of mountinfo in place. Returns 1 for any
+# other backslash.
+# Usage: _boxa::stop_force_unescape <variable>
+_boxa::stop_force_unescape() {
+    local field="${!1}" backslash=$'\\'
+    [[ "$field" == *"$backslash"* ]] || return 0
+    field=${field//"${backslash}040"/ }
+    field=${field//"${backslash}011"/$'\t'}
+    field=${field//"${backslash}012"/$'\n'}
+    [[ "${field//"${backslash}134"/}" != *"$backslash"* ]] || return 1
+    field=${field//"${backslash}134"/"$backslash"}
+    printf -v "$1" '%s' "$field"
+}
+
+# Is $force_alias a mount of the directory $force_path in this distribution?
+# Called only when the answer of Docker has the translated form. The kernel must
+# say it in the mount table, and both must be the same directory now. Returns 0,
+# or 1 with force_reason. Anything unexpected is a no.
+#
+# A Project that is not on the root of its file system, like one on another
+# mounted disk, has another path in the table and is refused.
+_boxa::stop_force_prove_alias() {
+    local LC_ALL=C line point root device found='' found_root='' stats='' rc=0
+    local entry='^[0-9]+ [0-9]+ ([0-9]+:[0-9]+) ([^ ]+) (/[^ ]*) [^ ]+ (.* )?- '
+    local directory='^4[0-9a-f]{3} [0-9]+ [0-9]+$'
+    local -a lines=()
+    force_reason="Docker gave a translated source for its Project path, and that can be verified only in WSL2"
+    [ "$(host_platform::detect)" = wsl2 ] || return 1
+
+    force_reason="the mount table of this WSL distribution is not readable or has an unexpected form"
+    { mapfile -t lines < /proc/self/mountinfo; } 2>/dev/null || return 1
+    [ "${#lines[@]}" -gt 0 ] || return 1
+    for line in "${lines[@]}"; do
+        [[ "$line" =~ $entry ]] || return 1
+        device="${BASH_REMATCH[1]}" root="${BASH_REMATCH[2]}" point="${BASH_REMATCH[3]}"
+        _boxa::stop_force_unescape point || return 1
+        [ "$point" = "$force_alias" ] || continue
+        _boxa::stop_force_unescape root || return 1
+        if [ -n "$found" ] && [ "$found $found_root" != "$device $root" ]; then
+            force_reason="this WSL distribution has different mounts at the translated source of its Project path"
+            return 1
+        fi
+        found="$device" found_root="$root"
+    done
+    force_reason="the translated source of its Project path is not a mount in this WSL distribution"
+    [ -n "$found" ] || return 1
+    force_reason="the translated source of its Project path is a mount of something else"
+    [ "$found_root" = "$force_path" ] || return 1
+
+    # Only `stat` touches the two paths, and a dead one can block it. It does not
+    # follow a link. The raw mode in hex starts with 4 for a directory.
+    stats="$(_boxa::bounded_call "$BOXA_STOP_FORCE_PROOF_LIMIT_MS" \
+        stat -c '%f %d %i' "$force_alias" "$force_path" 2>/dev/null)" || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        force_reason="the translated source of its Project path could not be verified in time"
+        return 1
+    fi
+    force_reason="the translated source of its Project path or the path itself could not be read"
+    [ "$rc" -eq 0 ] || return 1
+    force_reason="the translated source of its Project path is not the same directory as that path"
+    [[ "${stats%%$'\n'*}" =~ $directory ]] || return 1
+    [ "$stats" = "${BASH_REMATCH[0]}"$'\n'"${BASH_REMATCH[0]}" ] || return 1
+    force_reason=''
+}
+
 # Is <answer> the confirmed run of the confirmed Container, with nothing but its
 # state changed? Then the state goes into force_state.
 # Usage: _boxa::stop_force_same_run <answer>
@@ -5466,7 +5549,7 @@ _boxa::stop_force_same_run() {
 # Container that is verified as the one of the Project.
 _boxa::stop_force_identify() {
     local answer='' rc=0 undone="No stop was sent." force_reason
-    local force_id='' force_started force_state force_path
+    local force_id='' force_started force_state force_path force_alias
     answer="$(_boxa::stop_force_query "$force_container")" || rc=$?
     if _boxa::bounded_gap "$rc"; then
         _boxa::stop_force_note UNKNOWN \
@@ -5477,7 +5560,8 @@ _boxa::stop_force_identify() {
             "Docker answered with an error about $force_container. Its message is above. Either there is no such Container or Docker cannot say." \
             "$undone" "$force_container"
         return 1
-    elif ! _boxa::stop_force_read "$answer"; then
+    elif ! _boxa::stop_force_read "$answer" \
+        || { [ -n "$force_alias" ] && ! _boxa::stop_force_prove_alias; }; then
         _boxa::stop_force_note UNVERIFIED \
             "$force_container is not verified as the Container of the Project $force_project: $force_reason." \
             "$undone" "$force_container"
@@ -5536,6 +5620,14 @@ _boxa::stop_force_confirmed() {
             return 1
             ;;
     esac
+    # The answer of Docker does not show a change of the mount in this distribution.
+    # So look again at the one that was confirmed. This is only about the target
+    # of the stop. What the stop did is judged from Docker's answer alone.
+    if [ -n "$force_alias" ] && ! _boxa::stop_force_prove_alias; then
+        _boxa::stop_force_note UNVERIFIED \
+            "$force_container is not verified any more as the Container of the Project $force_project: $force_reason." "$undone"
+        return 1
+    fi
     if ! _boxa::main_runs; then
         reason="The boxa process was ended meanwhile."
     elif ! _boxa::stop_force_left; then
@@ -5655,7 +5747,7 @@ EOF
 _boxa::stop_force() {
     local arg flags=0 spent_ms shown header
     local force_project force_container force_answer force_reason
-    local force_id force_started force_state force_path
+    local force_id force_started force_state force_path force_alias
     local -a typed=()
 
     for arg in "$@"; do

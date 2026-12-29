@@ -480,6 +480,14 @@ Project. A Container that was never started, or that Docker would remove when it
 (`--rm`), is refused. One that is not running, or that was replaced, started again or
 changed while you typed, is left alone.
 
+Docker Desktop in WSL2 shows the mount of the Project path with a translated source
+below `/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/`. The command accepts
+it only when the mount table of your WSL distribution says that this is a mount of
+the Project path, and both are the same directory. It looks before the question and
+again right before the stop. So run it in the distribution where the Project is. A
+Project that is not on the root file system of that distribution, for example under
+`/mnt/c` or on another mounted disk, is refused.
+
 Exit status 0 means only that this command sent its stop and the same run of the
 Container has ended. Everything else is 1 and says what was not done, also for a
 Container that had already ended. Docker can still finish a stop that it did not
@@ -517,7 +525,10 @@ look at the state before you do anything else.
 
 Each of the three queries has 3 s and the `docker stop` call has 25 s. All of them
 together, with 0.5 s for the end of each Docker client, have 36 s. The time at the
-prompt does not count. If the total is used up before the stop, no stop is sent.
+prompt does not count. If the total is used up before the stop, no stop is sent. In
+WSL2 each of the two looks at a translated Project path has 0.4 s in the same total.
+If it cannot be verified in that time, no stop is sent. A mount that changes after
+the second look is not seen.
 
 Docker cannot tie the stop to a start time. A Container that is started again with
 the same ID between the last check and the stop is stopped.
@@ -525,10 +536,11 @@ the same ID between the last check and the stop is stopped.
 Ctrl+C after the stop was sent ends only `boxa`. Docker goes on with the stop.
 
 All of this is proven only with a fake `docker`, in `tests/test_stop_force_pty.py`,
-and not under memory pressure. Only the query was also run on a real engine, Docker
-29.10.2 inside a Boxa Container. It was not run against the Docker of a host, so not
-with Docker Desktop on WSL or on macOS. If Docker does not show the mounts of the
-Container as `boxa` passed them, the command refuses it. The decision is in the
+and not under memory pressure. Only the query was also run on real engines, Docker
+29.10.2 inside a Boxa Container and Docker Desktop 29.10.1 in WSL2. The check of the
+translated path is not verified on a host yet. Nothing is known about other
+installations, remote contexts, native Linux and macOS. If Docker shows the mounts of
+the Container in any other form, the command refuses it. The decision is in the
 fifth amendment of
 [ADR 0035](adr/0035-compose-aware-inner-shutdown.md#fifth-amendment-2026-12-28-the-manual-emergency-stop).
 
