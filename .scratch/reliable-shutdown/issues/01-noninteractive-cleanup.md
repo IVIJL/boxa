@@ -1,6 +1,6 @@
 # 01 — Stop and remove without an unnecessary password prompt
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -26,13 +26,13 @@ as today.
   Preserve exact session and archive ownership checks. For an empty readable
   archive or no matches, skip privileged enumeration and deletion. An
   unreadable archive is unknown. Use non-interactive access where available.
-- [ ] Closing a session or inspecting its logs cannot stall an otherwise
+- [x] Closing a session or inspecting its logs cannot stall an otherwise
   verified stop. Distinguish a stopped Container from remaining processes,
   display grants, rules and log files. Preserve recovery records and print
   an accurate next action, without false "no archives" or cleanup success.
   Keep incomplete security cleanup visible until acknowledged. Expose bounded
   typed warnings in the Lab report and test the parser. Rendering is in 04.
-- [ ] No changes to sudo policy, installation, standalone interactive browser
+- [x] No changes to sudo policy, installation, standalone interactive browser
   commands, macOS ownership, Project locks, confirmation for data deletion,
   volume selection or the normal successful CLI output. No automatic retry of
   a deletion. Update the relevant docs.
@@ -99,3 +99,21 @@ old session runs. `boxa remove` still ends with 0 when logs are left.
   analysis does not fit the budget of the batch.
 - The status stays `in-progress`. The old suites named above and the third and fourth
   criterion are decided by the final regression and by 04.
+
+### 2026-12-29, closed after the final regression
+
+- Third criterion: "visible until acknowledged" is met by issue 04. The panel keeps the
+  notice of an open access until „Beru na vědomí", also over the next stop and a restart
+  of the Lab (`test_an_open_access_stays_until_it_is_acknowledged` in
+  `scripts/t3-host-lab/test_stopping.py`, the display in `test_picker.cjs`).
+- Fourth criterion: the old suites passed once on `5a0084f` in the final regression:
+  `tests/remove.sh` 143, `tests/test_remove_pty.py` 20, `tests/stop-all.sh` 95,
+  `tests/test_stop_expected.py` 11, `tests/test_project_lock.py` 37,
+  `tests/agent-browser-broker.sh` 532, `tests/test_noninteractive_cleanup.py` 16, and
+  `tests/stop-bounds.sh` 1639 of 1640, where the one failure belonged to issue 02 and is
+  fixed in `aeddf9c`. That no sudo policy, install or macOS ownership changed rests on the
+  diff and on the review.
+- `shellcheck -x docker-run.sh` is clean on `5a0084f` (67.8 s) and so is the broker.
+- The Codex review of the batch is clean on `5a0084f`. See [the result](../RESULT.md).
+- Still only on doubles: a real `sudo`, `ufw`, X display, browser and host. Check B of
+  [the host plan](../HOST.md) covers what can be shown on a host.

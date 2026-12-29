@@ -38,3 +38,10 @@ Clean review and proof of 01–04, a safe test environment and owner approval.
 ## Comments
 
 No host action is authorized by the AFK prompt for 01–04.
+
+### 2026-12-29, the candidate is ready for this check
+
+The offline batch is done: code candidate `aeddf9c0d7146aacecf585d3f5cda1561943d728`,
+[offline result](../RESULT.md) with the review, the regression and the open points, and
+the [host plan](../HOST.md). Nothing of this issue was run. The status stays
+`ready-for-human` until the owner approves a host session.
