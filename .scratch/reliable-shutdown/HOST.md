@@ -1,6 +1,6 @@
 # Host check of the reviewed candidate (issue 05)
 
-2026-12-29 · Planned, not run · [Issue 05](issues/05-host-release-check.md) · [Offline result](RESULT.md) · [Plan](PLAN.md)
+2026-12-29 · Run on WSL2, see [the host evidence](host-check-aeddf9c.md) · [Issue 05](issues/05-host-release-check.md) · [Offline result](RESULT.md) · [Plan](PLAN.md)
 
 This is a plan, not a command to run. Every step needs the owner's approval in the host
 session. A pass here is no permission to push, update, install or restart anything.

@@ -1,6 +1,6 @@
 # 05 — Verify the reviewed candidate on disposable WSL Projects
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -14,22 +14,29 @@ SHA. This issue stays open for a separate, explicitly authorized host session.
 
 ## Acceptance criteria
 
-- [ ] Record the candidate SHA and the isolated environment. Verify that only
+- [x] Record the candidate SHA and the isolated environment. Verify that only
   fresh, uniquely named disposable Projects are in scope. Use a separate Lab
   and test engine or an inventory limited to those fixtures. Never run a real
   global stop or Quit against the owner's environment.
-- [ ] Measure a healthy ordinary shutdown against the previous reference.
+  Scope: `aeddf9c` for A–J, `d1c2a25` for H1–H8, `6f9af38` for H7. A private Lab and
+  an inventory limited by a Docker wrapper, not a separate engine.
+- [x] Measure a healthy ordinary shutdown against the previous reference.
   Verify early recovery after delayed cleanup, cancellation, automatic expiry
   on a disposable workload, and preservation of the test volume sentinel.
   Verify original ID, one outer request and no accidental restart. No real
   memory exhaustion, engine freezing or interruption of personal work.
-- [ ] From the panel verify reason, next action, two tabs, reconnect, cancellation
+  Scope: A, C, D and E on real Docker Desktop, each time one observation. The delay
+  came from a wrapper around the helper.
+- [x] From the panel verify reason, next action, two tabs, reconnect, cancellation
   and visible partial cleanup. Verify safe finalization of an isolated Quit.
   Where practical use a regular account without cached credentials. State
   explicitly which cases still rely on doubles.
-- [ ] Record the outcome and cleanup of owned fixtures only. List residual risks,
+  Scope: a real T3 and the real picker handler over HTTP. On doubles or not verified:
+  see the closing comment.
+- [x] Record the outcome and cleanup of owned fixtures only. List residual risks,
   platform scope and a separate release decision. Never infer permission to push,
   update, install or restart a live instance from a passing check.
+  Scope: WSL2 with Docker Desktop only. The release decision is open, see below.
 
 ## Blocked by
 
@@ -139,3 +146,74 @@ The host plan now says what the reply to a cancel has and what only the next pro
 has the check H7, and its row J follows ADR 0035 and 0039 (the wording proposed above,
 with the 600 s counted from the end of the action). This issue stays in progress until the
 Codex check and the host repeat of H7.
+
+### 2026-12-29, H7 passed on 6f9af38
+
+[Host recheck](../host-check-aeddf9c.md#h7-recheck-on-6f9af38). Codex reviewed `d1c2a25..6f9af38` and found no remaining defect in the six H7 checks. Both the delayed close and the delayed open passed on one disposable WSL2 Project and an isolated Lab. B kept its window, risk and all three choices across the late write and reload. The timer continued from 120 to 119 to 109 seconds. Old choices returned 409, a current check returned 200, cancellation sent nothing. The renderer used the repository DOM double. No repeat of expiry. All test Docker objects and private files were removed. The report records the Docker Desktop bind references.
+
+H7 no longer blocks release. Keep this issue in progress for assessment of the complete host evidence and remaining release decisions. No approval to ship, update or restart anything.
+
+### 2026-12-29, closed within the scope of the evidence
+
+All four criteria are met as they are written, each with the scope named at it. This is
+the assessment of the [host evidence](../host-check-aeddf9c.md), no test was run for it.
+It is no approval to push, update, install or restart anything.
+
+The code candidate is `6f9af38`. Since `aeddf9c` only `scripts/t3-host-lab/` and two test
+files under `tests/` changed (`git diff --stat aeddf9c 6f9af38 -- . ':!.scratch'`), so the
+CLI that A through G measured is the CLI of the candidate. H1 to H8 ran on `d1c2a25`, H7
+again on `6f9af38`, I and J on `aeddf9c`.
+
+| | Measured on the real thing | Simulated | Not verified |
+| --- | --- | --- | --- |
+| A, C, D, E, F | CLI on a pty, Docker Desktop, deadlines of 120 s, one outer stop, ID, start, sentinel | the slow cleanup, by a wrapper around the helper | memory pressure, a frozen engine |
+| B | stop and removal without a prompt, `sudo -n -k` for one test command | the refusal of sudo, the Agent-browser session | a live browser, a real refusal, display and firewall access |
+| G | one real Project next to a container with a similar name | the similar one is an inert sleep process | a real container with a legacy name |
+| H, H7 | T3 0.1.18, the picker handler, two HTTP connections, reload, cancel, 409 for old choices | the pages: the shipped renderer in the DOM double | browser tabs, the Windows app |
+| H8, I | one real stalled Project, one timed stop after 120.6 s, the Lab closed, an unknown outcome kept the Lab open | the second healthy Project, the callback that closes the window | a second real Boxa, the Windows window, a native keep-awake lease |
+| J | `files-unknown` on the row from the real stop report, gone after a restart of the Lab | the line of a possible open access, through the real parser | a real grant of display or firewall and its cleanup |
+
+Residual risks: the ones of the [offline result](../RESULT.md#remaining-risks), and one
+notice per Project (a late notice of an old action replaces a newer one for the same
+Project, its acknowledgement clears the warnings of the current row). Every time is one
+observation. Platform: WSL2 only, no native Linux or macOS.
+
+The four points that the offline result left open:
+
+1. The consent for the internal recovery steps is held by the Lab. The owner agreed.
+2. `boxa stop a_b` with a Container `boxa-a_b`: open, see below.
+3. A problem of one Project after the confirmation of a Quit leaves the others free to
+   stop. The owner agreed. A running Boxa outside the catalog still refuses the whole
+   preview of a Quit, which no host check exercised.
+4. A page loaded before the update: open, see below.
+
+**A named stop with both names** (read only, no test). `boxa stop a_b` makes the name of
+the Project from the folder name (ADR 0005), so it asks Docker only for `boxa-a-b`.
+With both Containers it stops `boxa-a-b`, prints its real name and ends with 0. It never
+lists or names `boxa-a_b`. With `--clean` it also deletes the data of `a-b`, without a
+typed confirmation, because the Project was named in full. `tests/stop-bounds.sh`
+asserts this ("a folder name is still converted"). With only `boxa-a_b` nothing is
+stopped: a picker in a terminal, where it can be chosen only with all marks of a Boxa,
+else exit 1. The Lab is not affected, a verified stop takes only a valid Project name.
+No released Boxa makes `boxa-a_b`, and `3c4e46d` reads the name the same way, so this is
+no regression of the batch. Proposed, not done: when the typed name is changed by the
+conversion and a Container with exactly the typed name exists, refuse and name both with
+the two exact commands. Smallest test: that fixture in `tests/stop-bounds.sh` with both
+Containers (exit 1, no action, both named), and the case with only `boxa-a-b` unchanged.
+
+**A confirmation from a page loaded before the update** (read only, no test). The
+picker accepts a page with the login of the T3 owner also after its own restart, so a
+tab from `3c4e46d` still works. Its preview request has the same form. The answer now
+carries `fallback: 120`, which the old page ignores. The server takes its confirmation
+as one that allows the forced end. If the stop then stalls, the Lab counts 120 s and
+sends the emergency stop, while that page shows neither the text nor the countdown nor a
+cancel. The old page also never shows the state of the Jobs, so with an unknown state
+the server stops the Boxa on a consent that nobody read. ADR 0039 and `docs/t3.md` name
+the first part and ask for a reload. Another open page that is new does show the window.
+Proposed, not done: the new page sends back the `fallback` it has shown, and without it
+the server refuses a stop, "Zastavit všechny" and a Quit with a request to reload the
+page. Nothing is sent. This proves no person, a process of the same user can send the
+field, it only ties the consent to a page that has the text. Smallest test: a confirm
+without the field in `test_controls.py` and `test_exit_lab.py` (refused, no stop, the
+message), with it as now, and in `test_picker.cjs` that the page sends it only after it
+showed the text.

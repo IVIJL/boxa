@@ -229,3 +229,35 @@ Guard totals excluding independent checks and fixture setup or cleanup. H1–H7 
 Verified the owner label, full ID, start, exited state, exclusive volumes, creation times, labels and empty private network before removal. Removed the exited test Container without force, six Project volumes, five substitutes for shared volumes and the private bridge. No Docker objects matched the run label or fixture names afterward. Test servers, helpers, temporary HOME, private CA, test data and raw logs are gone. Docker Desktop retained nine WSL bind references to deleted paths immediately afterward. Eight were empty and the ninth matched the 1,647-byte public test certificate by digest. No private key remained in those references. No unmount or restart.
 
 The running development Boxa, DNS and Traefik retained their IDs, start times and limits. T3 PID 1241 and picker PID 1397 retained their start ticks and listeners. The installed clone stayed at `3c4e46d`. No live Quit, update, deployment or push. Issue 05 stays open. Resolve H7 before release. Earlier open points outside H remain separate.
+
+## H7 recheck on 6f9af38
+
+2026-12-29 · **PASS for both orderings on WSL2.** This supersedes the H7 hold on `d1c2a25`. The H1 fix continued to hold. The owner authorized these two cases and cleanup only. Release is a separate decision.
+
+### Review and scope
+
+Read-only review of `d1c2a25..6f9af38` found no remaining defect in the six H7 checks. The record compares the original Gate under the same lock as the row update. The CLI, probe and worker pass that Gate. The request lock serializes action completion. A late warning can still persist a separate notice by Project. The single-notice limitation is unchanged. Read the red and green logs from the offline run. Did not repeat its suites.
+
+Used a Git archive of `6f9af3870a28b8732a995cc9f4b1cdc3ace1871c`. HEAD `2a5d047` differs only under `.scratch/`. The installed clone stayed at `3c4e46d`. Private HOME, configuration, CA outside system trust, separate bridge and eleven volumes, notification and OOM sweeps disabled in the private copy. Docker Desktop 29.10.1, image `305b1dc01648`, 2 GiB and no extra swap, Inner Docker 29.10.2. One isolated Project `rs05-h7-6f9af38-e07d-a`, full ID `ec86db8001f4624dc20eaf70a2561c9b6c42ba1e489510a1c6bd0e2174d75d90`, start `2026-12-29T20:43:38.264526297Z`. One Inner Compose service without a network.
+
+Real T3 0.1.18 with private state on loopback and the candidate picker handler with a test session. Independent HTTP connections. Only the test Project was visible. A guard refused stops and removals throughout H7 and delayed the inner Docker probe past its 10 s limit. The engine itself was healthy. A quoting error in the disposable guard failed its syntax check before the Lab started. The corrected guard passed that check. No candidate file changed.
+
+### Two consecutive stops on one unchanged start
+
+In each case a barrier held one write by worker A. We cancelled A and waited for the request to finish while its worker stayed held. After B opened its own recovery window we released A and verified the worker finished without a thread error. In the late-open case the first window ID came from the registered window, since A had not yet published it to the row.
+
+| A write held | Held for | A operation / window | B operation / window | B seconds after release / reload / manual check |
+| --- | ---: | --- | --- | --- |
+| Close, `window=None` | 12.195 s | `29fb8bfcbc7cfd34` / `2ab11c0e24fb6920` | `2b3d521aa5c61300` / `8d364155c3f37915` | 120 / 119 / 109 |
+| Open, `window=<A>` | 12.342 s | `5b7acd2c31ea9e3b` / `b6bfc3599cc63093` | `f39bbba5dee80dff` / `16f1f43cd6ecc45b` | 120 / 119 / 109 |
+
+- Each B retained its own window, reason, next step, risk, text and three choices after the late write and a fresh listing. A's identifiers and the combination of B's operation with A's window both returned HTTP 409 for `now` and `check`. The valid check for B returned 200 and increased the look count from one to two. The countdown continued.
+- All four cancellation replies already had `recovery=null`, `cancel=false`, `sent=false` and were still working. After the corresponding control request returned 409 for cancellation, the next progress showed `done=true`, `ok=false`, `cancelled`, `sent=false`. Both old choices for both operations returned 409 after B ended. No hidden timer, restart or outer stop.
+- The shipped picker rendering functions consumed 12 captured states per case plus two fresh renders each in the repository DOM double, in a read-only offline Node container. The three enabled choices were “Znovu ověřit”, “Zastavit nouzově teď” and “Zrušit vypnutí”. Only “Skrýt” remained on the completed row. No real desktop tabs or Windows app.
+- Guard totals for H7 over 74.04 s from first to last logged call, excluding setup, independent probes and teardown, were 20 lists, 42 inspections and 34 exec requests including six delayed probes. Zero stop, kill, removal, blocked call or sudo request. The outer and Inner IDs stayed unchanged with restart counts zero. The outer start, service marker, volume timestamps and history sentinel matched. No other host checks or expiry repeated. The real expiry evidence remains H8 on `d1c2a25`.
+
+### Cleanup and remaining scope
+
+The private T3 process exited with status 0 and both private listeners went away. Only then did teardown stop the identified test service and the verified test Container. The service recorded TERM and end, the outer exit was 0 with OOMKilled false. Removed that Container without force, six Project volumes, five private substitutes and the private network. Removed the temporary tree including test keys. No matching Docker object by name or owner label. Docker Desktop still had nine WSL bind references to deleted paths, eight empty directories and one 1,647-byte public test certificate verified by digest. No private key among them. Left Docker-managed mounts alone.
+
+The live development Boxa, DNS and Traefik retained their IDs, start times and limits. T3 and picker retained their PIDs, process start ticks and listeners. No use of their APIs. H7 is clear within this scope. The previous limitations for I and J remain. The updated J wording distinguishes files from possible open access. Ambiguous names and old panel confirmations still need review before release. No push, update or deployment.
