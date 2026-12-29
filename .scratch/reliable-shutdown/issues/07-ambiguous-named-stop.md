@@ -107,3 +107,7 @@ One Codex review of both commits `2b0d27a..6869d7e` (`gpt-6.1-sol`, high, read o
 `20261229T211918-83aixh`, thread `01a2c3ac-053e-7a42-8312-42e8212dc692`): "No discrete
 correctness issues were identified". Committed as `6869d7e`. Not checked on a host. Nothing is
 pushed or deployed.
+
+### Host check K2 (2026-12-29)
+
+[WSL2 result](../host-check-aeddf9c.md#k1-and-k2-on-6869d7e) on `6869d7e`. Docker Desktop returned both real candidates for the unmodified two-name filter. All four combinations of PTY or no terminal and ordinary stop or `--clean` refused with exit 1 and no change of data or running targets. An explicit canonical name stopped only the Project, with a graceful Inner shutdown. This result covers `stop` only. The separate `remove` finding above remains outside K2.

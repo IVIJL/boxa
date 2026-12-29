@@ -235,3 +235,7 @@ candidate that has this commit:
    as they were.
 2. `boxa remove`, choose `k3_x`, type it: only `boxa-k3_x-history` is gone.
 3. `boxa remove k3-x`: the Project is gone. Nothing else on the host changed.
+
+### Host check K3 (2026-12-29)
+
+[WSL2 result](../host-check-aeddf9c.md#k3-on-ca3b886) on the final `ca3b886` with Docker Desktop. Both forms of the ambiguous invocation refused. Selection on a PTY removed only the literal history volume. The explicit canonical name removed the other Project's data and left its files. Five simulated Docker read failures, including the running Container inspect in the picker and the last volume list under the lock, exited 1 without a deletion request. The numbered picker lists standard categories even for an entry with only history. The result is scoped to the cases recorded in the protocol.

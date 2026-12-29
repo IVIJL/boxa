@@ -261,3 +261,67 @@ In each case a barrier held one write by worker A. We cancelled A and waited for
 The private T3 process exited with status 0 and both private listeners went away. Only then did teardown stop the identified test service and the verified test Container. The service recorded TERM and end, the outer exit was 0 with OOMKilled false. Removed that Container without force, six Project volumes, five private substitutes and the private network. Removed the temporary tree including test keys. No matching Docker object by name or owner label. Docker Desktop still had nine WSL bind references to deleted paths, eight empty directories and one 1,647-byte public test certificate verified by digest. No private key among them. Left Docker-managed mounts alone.
 
 The live development Boxa, DNS and Traefik retained their IDs, start times and limits. T3 and picker retained their PIDs, process start ticks and listeners. No use of their APIs. H7 is clear within this scope. The previous limitations for I and J remain. The updated J wording distinguishes files from possible open access. Ambiguous names and old panel confirmations still need review before release. No push, update or deployment.
+
+## K1 and K2 on 6869d7e
+
+2026-12-29 · [06](issues/06-outdated-panel-confirmation.md) · [07](issues/07-ambiguous-named-stop.md) · WSL2 with Docker Desktop 29.10.1 and Inner 29.10.2. **Both host checks passed within the scope below.** Code from a Git archive of `6869d7ef76dd114fc13723cb275fd90e77433fa3`. Tracker HEAD at the start was `8385d82`. No changes to the installed clone at `3c4e46d`.
+
+The owner authorized just the disposable projects, an isolated Lab and `--clean`. The real test Boxa `boxa-rs05-k-f4f8-a-b` had a private HOME, CA, bridge and volumes, a 2 GiB limit and one networkless Compose service. The installed T3 0.1.18 binary used an empty private data directory. The private server and picker listened only on loopback. The picker used a temporary control session. Notifications and keep-awake were disabled. A Docker guard scoped the inventory, substituted shared infrastructure and logged calls. Out-of-band checks read actual IDs, start times and data. There was no access to the live Lab API.
+
+### K1 · Confirmations across a panel update
+
+Each row used one real preview. Every invalid request got HTTP 409 with “Tato stránka je starší než T3 Lab. Načti ji znovu a akci zopakuj. Nic se nezastavilo.” The operation record stayed unchanged and the guard saw no further call to Docker between preview and refusal. The running ID and start matched after every refusal.
+
+| Action | Refused on that preview | Current format with the same token |
+| --- | --- | --- |
+| Stop | Old body, dialog 2, fallback 119, omitted fallback | CLI reached, 120 s shown, cancelled |
+| Stop all | Same four | CLI reached, 120 s shown, cancelled |
+| Restart | Old body, dialog 2, unexpected fallback 120 | CLI reached, unverified, no restart |
+| Quit | Same four as Stop | CLI reached, 120 s shown, cancelled, Lab still up |
+
+All 15 refusals came before execution. The four confirmations with dialog 1 and the preview's fallback (absent on Restart) each started the matching operation. The guard delayed the Inner probe once per operation to exercise the real CLI timeout. The final HTTP 409 responses after deliberate cancellation or probe failure came from those operations, distinct from rejection of an old dialog. All rows ended with `sent=false`. Zero stop, removal, kill or blocked requests in K1. The service, sentinel and six Project volumes survived. No real expiry repeated. Tested the HTTP bodies and served assets, without a desktop browser or real old tab.
+
+### K2 · Named stop with two possible targets
+
+The second Container `boxa-rs05-k-f4f8-a_b` was an ordinary isolated sleep with no volumes or network. Docker returned both IDs for the CLI's literal filter `name=^(boxa-rs05-k-f4f8-a-b|boxa-rs05-k-f4f8-a_b)$`. The guard passed this filter through unchanged. An initial harness run refused the read-only inspect on the sleep. That run was excluded. The guard then allowed inspection of the verified peer only and all four checks ran without a blocked call.
+
+| Input to stop | No terminal | PTY without input |
+| --- | --- | --- |
+| `rs05-k-f4f8-a_b` | exit 1, 0.66 s | exit 1, 0.64 s |
+| `rs05-k-f4f8-a_b --clean` | exit 1, 0.63 s | exit 1, 0.63 s |
+
+All four named both Containers, offered no interactive picker and sent no exec, stop, kill or removal request to either. Both full IDs and starts matched, the Inner service stayed up and the six volumes, sentinel, TLS files and routes matched after each run.
+
+The explicit `boxa stop rs05-k-f4f8-a-b` then returned 0 in 5.13 s. The Compose service recorded TERM and completed its handler. Docker received one stop and one removal by full ID for the Boxa (`301f7beb1af0` prefix), neither for the peer (`17718c9c85ef` prefix). The peer retained its start time. All six Project volumes remained. A read-only offline check read the sentinel after removal. Times are single observations including the guard. This check did not run `boxa remove` or test its separate name resolution.
+
+### Cleanup
+
+The private T3 and picker exited and released both ports. Teardown stopped and removed the verified peer by full ID, removed all 11 labelled test volumes and the private network, and deleted the temporary tree including CA keys. Docker listed no matching objects by label or name. Docker Desktop retained nine WSL bind references to deleted paths, eight empty directories and one 1,643-byte public test certificate verified by digest. No manual unmount or Docker restart. Live Boxa, DNS and Traefik retained their IDs, starts and limits. Live T3 and picker retained their PIDs, process starts and listeners. No sudo request, push, deployment or release decision.
+
+## K3 on ca3b886
+
+2026-12-29 · [08](issues/08-safe-remove-target.md) · **Passed on WSL2** with Docker Desktop 29.10.1 and Inner Docker 29.10.2. The owner approved `boxa remove` on disposable test targets only. The CLI came from a Git archive of `ca3b886cb1dfafe0319d84a509b6d5c9b261018d`, including the final local variable rename.
+
+### Scope
+
+The Project `rs05-k3-3139-x` used a temporary HOME, CA, private bridge, six Project volumes and five private substitutes for shared volumes. The second name `rs05-k3-3139_x` owned only a manual history volume. Each history volume had its own sentinel. The fixture used its own registration, Forge and SSH sections, HTTPS files and routes. A Docker guard scoped the inventory, recorded requests and allowed only the expected operation on verified test objects. No Docker daemon or network outage was induced. Five specific failed reads were simulated at the CLI boundary.
+
+### Results
+
+| Check | Observation |
+| --- | --- |
+| Running Project, picker could not inspect its Container | Exit 1 before the menu. No deletion. ID, start, service, config and data unchanged. |
+| Normal stop of the Project | Exit 0 in 4.76 s. The Inner Compose service recorded TERM and completed its handler. One stop and one removal by full test ID. Both sentinels still readable. |
+| Typed `boxa remove rs05-k3-3139_x` | Exit 1 in 0.63 s both without a terminal and on a PTY. Listed both names and their data, advised the canonical name or exact picker choice. No picker opened. |
+| Failed Container lookup or volume list for the typed name, failed volume list when opening the picker | Each exited 1 without a deletion request. Both sentinels were still readable after the refusals. |
+| Numbered PTY picker, selected 2 and typed `rs05-k3-3139_x` | Exit 0 in 1.03 s. Exactly one successful volume deletion, the literal history volume. The six Project volumes, main sentinel, registration, Forge and SSH settings, routes, certificates and checkout files stayed intact. |
+| Failed volume list for the canonical name under the lock immediately before deletion | Exit 1 before the first deletion. All remaining volumes and the checked files matched the preceding state. |
+| Explicit `boxa remove rs05-k3-3139-x` | Exit 0 in 1.61 s. Exactly the six expected Project volumes removed. Registration, both config sections, routes and TLS files gone. The checkout witness and service log kept their original inodes and contents. |
+
+The five failed-read cases and both name collisions made no deletion request. No guard rejection or sudo request occurred. Checks included volume names, creation times and owner labels, file digests, inodes and modification times, plus read-only checks of the sentinels. Timings are single observations including the guard.
+
+### Remaining scope and cleanup
+
+The numbered picker displayed the standard list of categories including Inner Docker, Jobs and T3 even for the literal entry with only history. The actual deletion matched the selected owner. Consider distinguishing possible categories from items found. No fzf, Remove all, real SSH agent, Agent-browser archives, concurrent replacement or real engine stall was tested. The documented behavior of repeating the converted spelling after the literal data is gone was not used for cleanup.
+
+The remaining five private volumes, private bridge and temporary tree including CA keys were removed. Final Docker inventories were empty for the test label and names. Docker Desktop retained nine WSL bind references to deleted paths, eight empty directories and one 1,647-byte public test certificate verified by digest. No manual unmount or restart. The live development Boxa, DNS and Traefik retained their IDs, start times and limits. T3 and picker retained their PIDs, process starts and listeners. No use of the live Lab API. The installed clone stayed at `3c4e46d`. Nothing pushed, deployed or archived.

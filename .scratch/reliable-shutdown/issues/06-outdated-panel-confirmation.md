@@ -114,3 +114,7 @@ One Codex review of both commits `2b0d27a..6869d7e` (`gpt-6.1-sol`, high, read o
 `20261229T211918-83aixh`, thread `01a2c3ac-053e-7a42-8312-42e8212dc692`): "No discrete
 correctness issues were identified". Committed as `dcda63e`. Not checked on a host. Nothing is
 pushed or deployed.
+
+### Host check K1 (2026-12-29)
+
+[WSL2 result](../host-check-aeddf9c.md#k1-and-k2-on-6869d7e) on `6869d7e`. All 15 stale or mismatched confirmations across Stop, Stop all, Restart and Quit returned 409 with the expected message before any Docker call or change of operation. On all four previews the same token with the current fields reached the real CLI. The delayed probe allowed cancellation of three operations. Restart failed closed without a recovery window. HTTP only, no old desktop tab.
