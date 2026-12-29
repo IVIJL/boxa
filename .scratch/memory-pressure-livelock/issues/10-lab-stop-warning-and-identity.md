@@ -1,6 +1,6 @@
 # 10 — Carry the stop warning and the verified identity across the Lab boundary
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -97,18 +97,18 @@ These answer the questions above and bind the implementation.
 - [x] The CLI verifies the full ID and `StartedAt` against what it pinned before the first change of that target, also before the earlier sweeps. On an error, a missing value, a bad shape or a mismatch there is no stop by name, no picker, no `--all`, `--clean` or `--force`, and no fallback with a mixed version.
 - [x] `stop_box(strict=False)` loses no error. Lab tells apart a confirmed end with a cleanup error, still running, another identity, an unverified result and a success. A missing or malformed result is not a green success.
 - [x] The outcome crosses the boundary as allowed states and numbers, bounded in size and time, apart from the free output of Docker and the helpers. No raw stream, no command from a log, no secret, no ANSI. The check command is text from a fixed template with the verified ID and is never run.
-- [ ] The Czech message is visible during the wait and survives a refresh of the list after an error. A second tab, a retry or a lost connection starts no second stop and repeats no restart. A proof holds the fake CLI open and reads the message before it is released.
-  Left open: proven on the server and on a DOM fixture of the panel. A real browser did not run, and a second tab has no new case, it relies on the existing lock and on the token that an operation voids.
-- [ ] The limit of 480 s is proven with simulated time. On its expiry Lab's own CLI clients end, nothing in a foreign process group is touched, and the user is told how to check the state.
-  Left open: the constant is compared with `lib/deadline.sh`, and the expiry ran on the real path with a short limit, not with a simulated clock of 480 s.
+- [x] The Czech message is visible during the wait and survives a refresh of the list after an error. A second tab, a retry or a lost connection starts no second stop and repeats no restart. A proof holds the fake CLI open and reads the message before it is released.
+  Until 2026-12-29 open: proven on the server and on a DOM fixture of the panel only. Closed by two things outside the suite of the repo. Codex ran the real `picker.Handler` with two independent clients on `4de4096`: the second read the progress of the first, its confirmation got 409, one stop, one start. H4c on the host ran two real pages of the panel in an isolated Chromium: the second window never got the success of the first, and after a lost request it kept the notice that the result is not certain, also after the list refreshed. Scope: one healthy Project, a lost request and not every loss after delivery, no Windows Chrome, no embedded RC1 window.
+- [x] The limit of 480 s is proven with simulated time. On its expiry Lab's own CLI clients end, nothing in a foreign process group is touched, and the user is told how to check the state.
+  Until 2026-12-29 open: the repo compares the constant with `lib/deadline.sh` and runs the expiry on the real path with a short limit. Closed by a one-off run of Codex on `4de4096` with a simulated monotonic clock in `stopping._run` and the unchanged `LIMIT`: at 479 s the warning was on record with 1 s left, at 480 s the result was unverified with the check command and the full ID, the fake CLI ended, an independent control process lived on. That run is not a test in the repo. No real wait of 480 s ran anywhere.
 - [x] Both bulk buttons stop at most three Containers at once. Barriers show that two stop processes for different targets are inside their work before the first is released, the upper bound, more targets than workers and a completion out of order.
   With threads in `test_stopping.py` and with three real CLI processes in `test_three_cli_processes_are_inside_their_work_at_once`.
 - [x] After a failure with another target still waiting, "Zastavit všechny" goes on and "Ukončit T3 a Boxy" takes no further target. Started work ends its ordinary way, no request is sent twice, a new or replaced Container is not touched, an empty list sends nothing, and the shared services get one cleanup.
 - [x] The strict checks of quit stay: working agents, Jobs, unknown Projects, PID, keep-awake, the window closed only after success. `test_exit_lab.py` changes only its assumption of a serial order of Projects.
   The fixture of `test_exit_lab.py` also got start times and patches for `targets()`, the record and the shared cleanup, approved by the orchestrator. Every other assertion stays.
 - [x] One small comparison against `ce03330` with the same fakes gives the ratio of times for one and for several confirmed Projects. It is not a measurement of a real Docker.
-- [ ] The new files reach an installation and an update, proven by reading the rules and by a test with fakes. `host-checks.md` has the later measurement from the confirmation to the result.
-  Left open: the installation is a git clone and an update a `git pull`, read only. A test imports the picker from a copied tree. Lab must be restarted after an update, no test of a real update ran.
+- [x] The new files reach an installation and an update, proven by reading the rules and by a test with fakes. `host-checks.md` has the later measurement from the confirmation to the result.
+  Until 2026-12-29 open: read only, and a test imports the picker from a copied tree. Closed by a one-off run of Codex on `4de4096`: `setup_boxa_repo` of `install.sh` for a fresh clone and for an existing one, and the `git pull --ff-only` of the old `docker-run.sh`, against a local Git origin, gave the nine files byte for byte. Not a test in the repo. The measurement is in [host-checks-result.md](../host-checks-result.md), H4c: medians from the click to the result 3.35 s without services and 4.90 s with a small stack, one healthy Project. No full installation, re-exec, build, live update or restart of Lab ran. Lab must be restarted after an update.
 
 ## Blocked by
 
@@ -355,3 +355,26 @@ probe, a real Boxa Job, the running Lab, the e2e of the T3 client, more than two
 targets for the limit of three probes (it comes from `stopping.each`), macOS, H4c.
 
 The status stays `in-progress` until the final check by Codex.
+
+## Closed on 2026-12-29 in the scope of the evidence
+
+The owner agreed to close this issue after the host trial of `4de4096`. The three
+criteria that were open are checked above, each with where its proof is and what it
+does not cover. Two kinds of evidence are kept apart:
+
+- **Fakes.** The suites of the repo, and one-off runs of Codex on `4de4096` that are
+  not tests in the repo (`.scratch/tmp/handoffs/memory-p0-11-10-final-4de4096.md`, local
+  and ignored): seven targets with at most three Job probes at once in each phase, the
+  simulated clock of 480 s, two HTTP clients, the delivery of the files.
+- **Host.** H4c in [host-checks-result.md](../host-checks-result.md), WSL, one disposable
+  Project, real T3 0.1.18, real Boxa Jobs, two real pages in an isolated Chromium:
+  identity and progress, a changed `StartedAt` needs a new confirmation, a Job that
+  begins after the confirmation and one before the preview, restart with a second
+  window, a lost request. Twelve timed stops, all under the goal of 30 s. H4c asked for
+  no change of the panel.
+
+Not verified, and `done` does not claim it: a live bulk stop, the quit, the embedded
+RC1 window, Windows Chrome, a real update, a real wait of 480 s, more than one Project
+on a host, macOS and native Linux. The known limits stay: the Job check is yes or no,
+the window between the last check and the start of the CLI, and the identity of a
+restart with the same ID in Docker. The release stays open, see the dashboard.
