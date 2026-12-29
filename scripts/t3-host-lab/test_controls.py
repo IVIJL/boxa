@@ -543,7 +543,7 @@ class Controls(unittest.TestCase):
         with patch.object(t3,"lock",return_value=contextlib.nullcontext()), \
                 patch.object(t3,"project_names",return_value=("boxa-my-app","volume")), \
                 patch.object(t3,"inspect_container",return_value=("other",True,{})):
-            gate=stopping.Gate(lambda *_: True,False)
+            gate=stopping.Turn(stopping.Gate(lambda *_: True,False),self.a,self.live[self.a],False)
             with self.assertRaises(controls.ControlError):
                 controls.stop_box(self.a,self.live[self.a],gate)
             self.run.assert_not_called()

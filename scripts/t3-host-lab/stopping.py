@@ -139,14 +139,18 @@ class Record:
     the catalog and verified IDs. It never waits for the operation itself.
 
     The stops settle their rows. `done` and `ok` come only from the end of the
-    whole action, so a restart or a quit is not over with its last stop."""
+    whole action, so a restart or a quit is not over with its last stop.
+
+    A write to a row names its `owner`, the Gate of the operation that it was made for.
+    A worker can outlive its operation, and the next one can have the same Container, so
+    neither the name nor the ID of a Container says whose write it is."""
 
     def __init__(self):
         self.changed = threading.Condition()
         self.version = 0
         self.id = secrets.token_hex(8)  # also voids a confirmation given before
         self.data = None
-        self.gate = None                # takes the decisions while an operation runs
+        self.gate = None                # owns the rows and takes the decisions while an operation runs
         self.left = {}                  # an open access that nobody has acknowledged, by Project
         self.file = None
 
@@ -156,7 +160,7 @@ class Record:
             self.version += 1
             self.changed.notify_all()
 
-    def begin(self, action, targets, operation=None, gate=None):
+    def begin(self, action, targets, operation, gate):
         def change():
             self.id, self.gate = operation or secrets.token_hex(8), gate
             self.data = {"action": action, "done": None, "ok": False, "note": "", "rows": {
@@ -166,16 +170,20 @@ class Record:
                 for root, (name, cid, _) in targets}}
         self._update(change)
 
-    def row(self, name, **values):
+    def _row(self, name, owner):
+        """The row while the operation of `owner` runs, else None. Only under `changed`."""
+        return self.data["rows"].get(name) if self.data and self.data["done"] is None and self.gate is owner else None
+
+    def row(self, name, owner, **values):
         with self.changed:
             # A worker that a cancel left behind can still be here after the end of its row
             # or of the action. It brings nothing back, only what a stop has left counts.
-            row = self.data and self.data["done"] is None and self.data["rows"].get(name)
+            row = self._row(name, owner)
             if row and (row["state"] in OPEN or values.keys() == {"warnings"}):
                 self._update(lambda: row.update(values))
 
-    def running(self, name, text):
-        self.row(name, state="working", text=text)
+    def running(self, name, owner, text):
+        self.row(name, owner, state="working", text=text)
 
     def touch(self):
         self._update(lambda: None)
@@ -199,8 +207,9 @@ class Record:
                 part.write_text(json.dumps(self.left, sort_keys=True))
                 part.replace(self.file)
 
-    def warn(self, name, kinds):
-        self.row(name, warnings=list(kinds))
+    def warn(self, name, owner, kinds):
+        self.row(name, owner, warnings=list(kinds))
+        # Not bound to the operation: a late run can have left an open access too.
         if not FILES_ONLY.issuperset(kinds):
             def change():
                 self.left[name.removeprefix("boxa-")] = {"id": secrets.token_hex(8), "kinds": list(kinds)}
@@ -243,14 +252,17 @@ class Record:
         gate.cancel() if choice == "cancel" else gate.choose(body["window"], choice)
         return self.view()
 
-    def settle(self, name, state, text):
+    def settle(self, name, owner, state, text):
         with self.changed:
-            row = self.data["rows"][name]
+            row = self._row(name, owner)
+            if not row:
+                return
             start, cid = row["from"], row["container"]
-        # With its window: the worker takes it away too, but maybe later.
-        self.row(name, state=state, text=text, seconds=start and round(time.monotonic() - start), window=None,
-                 check=f"docker inspect -f '{{{{.State.Status}}}}' {cid}"
-                 if state in (RUNNING, UNVERIFIED) else "")
+            # With its window: the worker takes it away too, but maybe later.
+            self.row(name, owner, state=state, text=text, window=None,
+                     seconds=start and round(time.monotonic() - start),
+                     check=f"docker inspect -f '{{{{.State.Status}}}}' {cid}"
+                     if state in (RUNNING, UNVERIFIED) else "")
 
     def note(self, text):
         self._update(lambda: self.data.update(note=f"{self.data['note']} {text}".strip()))
@@ -400,12 +412,13 @@ def _run(args, line, limit, start=nullcontext, abort=None):
 
 
 class Report:
-    """What one CLI run says. One unexpected line makes all of it worthless. With
-    `recovery` it can have the lines of the recovery too. `turn` is the target of an
-    operation that has one, for a run that may stop something."""
+    """What one CLI run says. One unexpected line makes all of it worthless. `owner` is
+    the Gate of its operation, see Record. With `recovery` it can have the lines of the
+    recovery too. `turn` is the target of an operation that has one, for a run that may
+    stop something."""
 
-    def __init__(self, name, cid, recovery=False, turn=None):
-        self.name, self.cid, self.recovery, self.turn = name, cid, recovery, turn
+    def __init__(self, name, cid, owner, recovery=False, turn=None):
+        self.name, self.cid, self.owner, self.recovery, self.turn = name, cid, owner, recovery, turn
         self.word, self.valid, self.warnings = None, True, []
         self.stall, self.said, self.longest, self.sent = None, None, 0, False
 
@@ -420,16 +433,17 @@ class Report:
                 self.turn.step = match[2]
             if match[2] in ("outer", "remove"):
                 self._sent()
-            RECORD.running(self.name, STEPS[match[2]] + "…")
+            RECORD.running(self.name, self.owner, STEPS[match[2]] + "…")
         elif match[3]:
             self.longest = int(match[3])
-            RECORD.row(self.name, long=f"Zastavení může trvat až {self.longest} s, z toho vnitřní služby až "
+            RECORD.row(self.name, self.owner,
+                       long=f"Zastavení může trvat až {self.longest} s, z toho vnitřní služby až "
                        f"{int(match[4])} s. " + ("T3 Lab na ně počká." if self.recovery
                                                  else f"T3 Lab čeká nejvýš {LIMIT} s."))
         elif match[5]:
             if match[5] not in self.warnings:
                 self.warnings.append(match[5])
-                RECORD.warn(self.name, self.warnings)
+                RECORD.warn(self.name, self.owner, self.warnings)
         else:
             self.word = match[6]
 
@@ -453,15 +467,14 @@ class Report:
         self.sent = True
         if self.turn:
             self.turn.sent = True
-            RECORD.row(self.name, sent=True)
+            RECORD.row(self.name, self.owner, sent=True)
 
 
-def run_cli(name, cid, started, limit=None, start=nullcontext, report=None, more=(), abort=None):
+def run_cli(name, cid, started, limit, start, report, more=(), abort=None):
     """One verified stop. Returns the word of the result line and the exit
     status. The word is None without exactly one valid result as the last line."""
-    report = report or Report(name, cid)
     status = _run([name.removeprefix("boxa-"), "--expect-id", cid, "--expect-started", started, *more],
-                  report.line, LIMIT if limit is None else limit, start, abort)
+                  report.line, limit, start, abort)
     return (report.word if report.valid else None), status
 
 
@@ -499,13 +512,13 @@ def judge(name, cid, word, status):
     return UNVERIFIED, TEXTS[UNVERIFIED]
 
 
-def stop(name, cid, started, start=nullcontext, turn=None):
-    """One ordinary stop. With `turn` it can raise a Stall instead of a result."""
-    RECORD.running(name, STEPS["check"] + "…")
-    if turn:
+def stop(name, cid, started, start=nullcontext, *, turn):
+    """One ordinary stop. When `turn` has a recovery it can raise a Stall instead of a result."""
+    RECORD.running(name, turn.gate, STEPS["check"] + "…")
+    if turn.fallback:
         return _recoverable(turn, "--report-stalls")
     try:
-        return judge(name, cid, *run_cli(name, cid, started, start=start))
+        return judge(name, cid, *run_cli(name, cid, started, LIMIT, start, Report(name, cid, turn.gate)))
     except Problem:
         raise
     except Exception:
@@ -517,7 +530,7 @@ def _recoverable(turn, *more):
     """The ordinary stop, or the rest of it after a window. A stall counts only when it
     is certain that no outer stop was sent."""
     name, cid, started = turn.expected
-    report = Report(name, cid, recovery=True, turn=turn)
+    report = Report(name, cid, turn.gate, recovery=True, turn=turn)
     try:
         # A run that says that it needs longer has its own limits, so it is not cut. That
         # would hide the end of a cleanup and lead to a window that is not needed.
@@ -567,7 +580,7 @@ def forced(turn, place):
     """Send the one emergency stop. Returns the state and its text, or None when the
     Boxa had ended by itself before. Nothing is ever sent again."""
     name, cid, started = turn.expected
-    report = Report(name, cid, recovery=True, turn=turn)
+    report = Report(name, cid, turn.gate, recovery=True, turn=turn)
     try:
         run_cli(name, cid, started, STEP_LIMIT, turn.start, report, ("--recovery-emergency", place), turn.aborted)
     except Problem:
@@ -812,7 +825,7 @@ class Probe(threading.Thread):
 
     def cli(self, *more):
         name, cid, started = self.turn.expected
-        report = Report(name, cid, recovery=True)
+        report = Report(name, cid, self.turn.gate, recovery=True)
         with suppress(Problem):
             run_cli(name, cid, started, STEP_LIMIT, nullcontext, report, more,
                     lambda: self.abandoned or self.turn.gate.closed)
@@ -830,7 +843,7 @@ def wait_for_a_decision(turn, stall, left, look):
     gate, window, probe = turn.gate, Window(stall, left), None
     with gate.cond:
         gate.windows[window.id] = window
-    RECORD.row(turn.expected[0], window=window, state="working", text="Řádné zastavení nepokračuje.")
+    RECORD.row(turn.expected[0], gate, window=window, state="working", text="Řádné zastavení nepokračuje.")
     try:
         while True:
             with gate.cond:
@@ -868,7 +881,7 @@ def wait_for_a_decision(turn, stall, left, look):
             gate.windows.pop(window.id, None)
         if probe:
             probe.abandoned = True
-        RECORD.row(turn.expected[0], window=None)
+        RECORD.row(turn.expected[0], gate, window=None)
 
 
 def recover(turn, stall, stop_one, rescue, look):
@@ -887,13 +900,13 @@ def recover(turn, stall, stop_one, rescue, look):
         early = stall.reason in ("inside", "job")
         if early and what == "resume":
             return KEPT, TEXTS[KEPT]    # it ended before its identity was verified inside
-        RECORD.running(name, f"Čeká se na volné místo, najednou běží nejvýš {AT_ONCE} zastavení…")
+        RECORD.running(name, turn.gate, f"Čeká se na volné místo, najednou běží nejvýš {AT_ONCE} zastavení…")
         if not turn.gate.take(turn, urgent=True):
             raise Problem(*turn.refused())
         try:
             if what == "again":
                 return stop_one(turn.root, turn.expected, turn), None
-            RECORD.running(name, "Znovu se ověřuje Boxa a práce v T3…")
+            RECORD.running(name, turn.gate, "Znovu se ověřuje Boxa a práce v T3…")
             with rescue(turn.root, turn.expected, turn):
                 if what == "force":
                     result = forced(turn, value)
@@ -954,7 +967,7 @@ def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, f
             if root in states:
                 return      # a cancel did not wait for its worker
             states[root], texts[root] = state, text or TEXTS[state]
-            RECORD.settle(name, state, texts[root])
+            RECORD.settle(name, gate, state, texts[root])
             gate.cond.notify_all()
 
     def problem(target, exc):
@@ -971,8 +984,8 @@ def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, f
     def work(target):
         turn, text = turns[target[0]], None
         try:
-            RECORD.row(target[1][0], **{"from": time.monotonic()})
-            RECORD.running(target[1][0], STEPS["check"] + "…")
+            RECORD.row(target[1][0], gate, **{"from": time.monotonic()})
+            RECORD.running(target[1][0], gate, STEPS["check"] + "…")
             try:
                 state = stop_one(*target, turn)
             except Stall as stall:

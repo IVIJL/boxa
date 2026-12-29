@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -266,8 +267,10 @@ class NoninteractiveCleanup(unittest.TestCase):
         """The same stop through the runner of T3 Lab, with its typed warnings."""
         self.sudo_calls()
         with patch.object(stopping, "RECORD", stopping.Record()) as record:
-            record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))])
-            result = stopping.run_cli("boxa-app", ID, START)
+            gate = stopping.Gate(lambda *_: True, False)
+            record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))], None, gate)
+            result = stopping.run_cli("boxa-app", ID, START, stopping.LIMIT, nullcontext,
+                                      stopping.Report("boxa-app", ID, gate))
             self.assert_never_asked(self.sudo_calls())
             return result, record.view()["operation"]["rows"][0]["warnings"]
 

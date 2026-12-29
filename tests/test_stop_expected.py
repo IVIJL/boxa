@@ -293,12 +293,14 @@ class VerifiedStop(unittest.TestCase):
     # --- The runner of the Lab against the real CLI -------------------------------
 
     def test_the_lab_reads_the_result_of_the_real_cli(self) -> None:
-        self.assertEqual(stopping.stop("boxa-app", ID, START)[0], stopping.STOPPED)
-        self.assertEqual(stopping.stop("boxa-app", ID, START)[0], stopping.GONE)
+        target = "boxa-app", ID, START
+        turn = stopping.Turn(stopping.Gate(lambda *_: True, False), Path("/p/app"), target, False)
+        self.assertEqual(stopping.stop(*target, turn=turn)[0], stopping.STOPPED)
+        self.assertEqual(stopping.stop(*target, turn=turn)[0], stopping.GONE)
         self.container("boxa-app", started=LATER)
-        self.assertEqual(stopping.stop("boxa-app", ID, START)[0], stopping.CHANGED)
+        self.assertEqual(stopping.stop(*target, turn=turn)[0], stopping.CHANGED)
         self.container("boxa-app", grace="-1")
-        self.assertEqual(stopping.stop("boxa-app", ID, START)[0], stopping.RUNNING)
+        self.assertEqual(stopping.stop(*target, turn=turn)[0], stopping.RUNNING)
         self.assertTrue(stopping.shared())
         self.assertTrue(self.exists("boxa_traefik"))
 
@@ -394,7 +396,9 @@ class VerifiedStop(unittest.TestCase):
                 patch.object(stopping, "_end", side_effect=lambda proc, end=stopping._end: (
                     end(proc), runs.append(list(stopping._session(proc.pid))))):
             start = time.monotonic()
-            state, text = stopping.stop("boxa-app", ID, START)
+            target = "boxa-app", ID, START
+            turn = stopping.Turn(stopping.Gate(lambda *_: True, False), Path("/p/app"), target, False)
+            state, text = stopping.stop(*target, turn=turn)
             self.assertLess(time.monotonic() - start, 6)
         self.assertEqual(state, stopping.UNVERIFIED)
         self.assertIn("přestal", text)

@@ -169,8 +169,7 @@ def stop_box(root, expected, gate, *, strict=False, last=None):
         ready_box(root, expected, gate, last)
         # The CLI checks the ID and the start again and keeps its inner shutdown
         # and volume handling. It never falls back to a name or a picker.
-        turn = {"turn": gate} if gate.fallback else {}
-        state, text = stopping.stop(*expected, gate.start, **turn)
+        state, text = stopping.stop(*expected, gate.start, turn=gate)
     if state not in stopping.ENDED or (strict and state not in stopping.SUCCESS):
         raise stopping.Problem(state, text)
     return state

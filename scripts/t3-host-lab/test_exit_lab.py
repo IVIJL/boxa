@@ -357,7 +357,7 @@ class Shutdown(unittest.TestCase):
     def test_an_open_access_keeps_the_window_after_a_quit(self):
         self.app.return_value = "b"*32
         def warns(root, expected, gate, *, strict):
-            stopping.RECORD.warn(expected[0], ["display-grant"])
+            stopping.RECORD.warn(expected[0], gate.gate, ["display-grant"])
             self.live.pop(root)
             return stopping.STOPPED
         self.stop.side_effect = warns

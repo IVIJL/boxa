@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+import controls
 import picker
 import stopping
 from stopping import (STOPPED, GONE, ERRORS, RUNNING, CHANGED, UNVERIFIED, SKIPPED, UNTOUCHED,
@@ -24,6 +25,7 @@ import t3_web
 ROOT = Path(__file__).resolve().parents[2]
 ID = "a"*64
 START = "2026-12-29T08:00:00.123456789Z"
+OWNER = stopping.Gate(lambda *_: True, False)   # of a record that a test fills itself
 
 
 class Cli(unittest.TestCase):
@@ -37,7 +39,8 @@ class Cli(unittest.TestCase):
         file = self.home / "docker-run.sh"
         file.write_text(f'#!/bin/bash\nr() {{ printf "boxa-stop 1 {ID} %s\\n" "$*"; }}\n{body}\n')
         file.chmod(0o755)
-        return stopping.run_cli("boxa-app", ID, START)
+        return stopping.run_cli("boxa-app", ID, START, stopping.LIMIT, contextlib.nullcontext,
+                                stopping.Report("boxa-app", ID, OWNER))
 
     def test_only_one_valid_last_result_counts(self):
         self.assertEqual(self.cli('printf "%s\\n" "$@" > "${0%/*}/args"; echo noise >&2; r step check; r result stopped'),
@@ -55,7 +58,7 @@ class Cli(unittest.TestCase):
     def test_what_is_left_of_the_browser_session_is_a_typed_warning(self):
         def run(body):
             with patch.object(stopping, "RECORD", stopping.Record()) as record:
-                record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))])
+                record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))], None, OWNER)
                 result = self.cli(body)
                 record.finish(True)
                 with patch.object(stopping, "KEEP", -1):
@@ -84,7 +87,7 @@ class Cli(unittest.TestCase):
     def test_the_warning_arrives_while_the_cli_still_works(self):
         name = "boxa-app"
         with patch.object(stopping, "RECORD", stopping.Record()) as record:
-            record.begin("stop", [(Path("/p/app"), (name, ID, START))])
+            record.begin("stop", [(Path("/p/app"), (name, ID, START))], None, OWNER)
             results = []
             work = threading.Thread(target=lambda: results.append(self.cli(
                 'echo "secret noise" >&2; r step inner; r long 757 500; '
@@ -108,7 +111,8 @@ class Cli(unittest.TestCase):
                 patch.object(stopping, "shared") as shared:
             with self.assertRaises(ControlError):
                 stopping.stop_many("stop", [(Path("/p/app"), ("boxa-app", ID, START))],
-                                   lambda root, expected, gate: stopping.stop(*expected, gate.start), lambda *_: True)
+                                   lambda root, expected, gate: stopping.stop(*expected, gate.start, turn=gate),
+                                   lambda *_: True)
             shared.assert_not_called()
             return record.view()["operation"]["rows"][0]
 
@@ -279,7 +283,7 @@ class Many(unittest.TestCase):
                 gate.check(root, expected)
             checked.set()       # every check of b has passed
             self.assertTrue(failed.wait(5))
-            return stopping.stop(*expected, gate.start)
+            return stopping.stop(*expected, gate.start, turn=gate)
         def popen(*args, **_):
             began.append(args)
             raise OSError()
@@ -334,13 +338,14 @@ class Engine:
         self.script, self.runs, self.sent, self.limits = {}, [], [], []
 
     def run(self, args, line, limit, start=contextlib.nullcontext, abort=None):
-        project, cid, step = args[0], args[2], args[5].removeprefix("--").removeprefix("recovery-")
+        project, cid = args[0], args[2]
+        step = (args[5:] or ["ordinary"])[0].removeprefix("--").removeprefix("recovery-")
         def say(*lines):
             for text in lines:
                 line(f"boxa-stop 1 {cid} {text}")
         with start():
             self.runs.append((project, step, *args[6:]))
-        result = self.script.get((project, step), getattr(self, step.replace("-", "_")))(project, say, abort)
+        result = (self.script.get((project, step)) or getattr(self, step.replace("-", "_")))(project, say, abort)
         self.limits.append(limit() if callable(limit) else limit)
         return result
 
@@ -640,12 +645,12 @@ class Recovery(unittest.TestCase):
                 self.record = self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
                 self.prepare(names)
                 held, release, through, sent, end = (threading.Event() for _ in range(5))
-                def row(name, real=self.record.row, **values):
+                def row(name, owner, real=self.record.row, **values):
                     closing = values == {"window": None}
                     if name == "boxa-a" and (closing if moment == "close" else values.get("window")):
                         held.set()
                         release.wait(5)
-                    real(name, **values)
+                    real(name, owner, **values)
                     if closing:
                         through.set()
                 def slow(project, say, _):
@@ -690,15 +695,15 @@ class Recovery(unittest.TestCase):
 
     def test_a_row_that_is_over_takes_nothing_but_a_warning(self):
         def begin():
-            self.record.begin("stop", self.targets)
-            self.record.row("boxa-a", state="working", window=shown)
+            self.record.begin("stop", self.targets, None, OWNER)
+            self.record.row("boxa-a", OWNER, state="working", window=shown)
             self.assertTrue(self.operation()["rows"][0]["recovery"])
         shown = stopping.Window(stopping.Stall("job"), 120)
         begin()
-        self.record.settle("boxa-a", stopping.CANCELLED, "x")
-        self.record.row("boxa-a", state="working", text="y", window=shown)
-        self.record.running("boxa-a", "y")
-        self.record.warn("boxa-a", ["files"])
+        self.record.settle("boxa-a", OWNER, stopping.CANCELLED, "x")
+        self.record.row("boxa-a", OWNER, state="working", text="y", window=shown)
+        self.record.running("boxa-a", OWNER, "y")
+        self.record.warn("boxa-a", OWNER, ["files"])
         row = self.operation()["rows"][0]
         self.assertEqual((row["state"], row["text"], row["recovery"], row["warnings"]),
                          (stopping.CANCELLED, "x", None, ["files"]))
@@ -717,10 +722,10 @@ class Recovery(unittest.TestCase):
                 def settle(*args, real=self.record.settle):
                     release.wait(5)
                     real(*args)
-                def row(name, real=self.record.row, **values):
+                def row(name, owner, real=self.record.row, **values):
                     if values == {"window": None}:
                         release.wait(5)
-                    real(name, **values)
+                    real(name, owner, **values)
                 self.enterContext(patch.object(self.record, "settle", settle))
                 self.enterContext(patch.object(self.record, "row", row))
                 self.start()
@@ -768,6 +773,271 @@ class Recovery(unittest.TestCase):
             gate.choose(view["window"], "now")
         with self.assertRaisesRegex(ControlError, "skončila"):
             self.record.choose({"choice": "now", "operation": ident, "window": view["window"]})
+
+    # --- Two operations one after the other on the same Boxa, a worker of the first is late ---
+
+    def first(self):
+        """A new record and one Boxa that stalls. `threads` gets every worker and every look."""
+        self.record = self.enterContext(patch.object(stopping, "RECORD", stopping.Record()))
+        self.prepare("a")
+        self.engine.script["a", "report-stalls"] = Engine.stalls()
+        threads, broken, real = [], [], threading.Thread.start
+        self.threads, self.broken = threads, broken
+        def begin(thread):
+            if thread.name in ("stop", "look"):
+                threads.append(thread)
+            real(thread)
+        self.enterContext(patch.object(threading.Thread, "start", begin))
+        self.enterContext(patch.object(threading, "excepthook", broken.append))
+
+    def hold(self, which):
+        """Hold the first write to a row whose values fit. Only the first operation gets there."""
+        held, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def row(*args, real=self.record.row, **values):
+            if not held.is_set() and which(values):
+                held.set()
+                release.wait(5)
+            real(*args, **values)
+        self.enterContext(patch.object(self.record, "row", row))
+        return held, release
+
+    def is_cancelled(self, held):
+        """Cancel the first operation while its worker is held. Returns its random numbers."""
+        old = {"operation": self.operation()["id"], "window": next(iter(self.record.gate.windows), "0"*16)}
+        self.choose("cancel")
+        self.assertTrue(held.wait(5))
+        self.finish()
+        self.assertEqual((self.operation()["done"], self.rows()), (True, {"a": self.rows()["a"]}))
+        self.assertIn(self.rows()["a"], (stopping.CANCELLED, UNTOUCHED))
+        return old
+
+    def breaks_off(self, stop, reached, **recovery):
+        """The first operation ends with an error while its only worker goes on."""
+        def begin(thread, real=threading.Thread.start):
+            real(thread)
+            if thread.name == "stop":
+                self.assertTrue(reached.wait(5))
+                raise RuntimeError("broken off")
+        with patch.object(threading.Thread, "start", begin), self.assertRaisesRegex(RuntimeError, "broken off"):
+            stopping.stop_many("stop", self.targets, stop, lambda *_: True, **recovery)
+        self.assertEqual((self.operation()["done"], self.operation()["ok"]), (True, False))
+        return {"operation": self.operation()["id"], "window": "0"*16}
+
+    def second(self):
+        before = self.operation()["id"]
+        self.result.clear()
+        self.start()
+        wait_for(lambda: self.operation()["id"] != before)
+        self.addCleanup(self.record.gate.close)
+
+    def let_go(self, release, thread=None):
+        """The late thread writes what it has and comes to its end."""
+        thread = thread or self.threads[0]
+        self.assertTrue(thread.is_alive())
+        release.set()
+        thread.join(5)
+        self.assertEqual((thread.is_alive(), self.broken), (False, []))
+
+    def waits(self, ident, left):
+        """The row of the second operation is as its own worker has left it."""
+        with self.record.gate.cond:     # not in the middle of a sample of the clock
+            operation = self.operation()
+        row, = operation["rows"]
+        seen = {key: (row["recovery"] or {}).get(key) for key in ("window", "left", "risk")}
+        seen |= {key: row[key] for key in ("state", "text", "sent", "long", "warnings")}
+        self.assertEqual(seen | {"cancel": operation["cancel"], "done": operation["done"]}, {
+            "window": ident, "left": left, "risk": stopping.RISK, "state": "working",
+            "text": "Řádné zastavení nepokračuje.", "sent": False, "long": "", "warnings": [],
+            "cancel": True, "done": False})
+
+    def goes_on(self, old, late=lambda: None, how="now"):
+        """The second operation keeps its window, before and after `late`, and ends its own way."""
+        ident = self.ident = window()["window"]
+        self.assertNotIn(ident, old.values())
+        self.now += 5
+        self.waits(ident, 115)
+        late()
+        self.waits(ident, 115)
+        self.now += 5
+        self.waits(ident, 110)
+        for choice in ("check", "now"):
+            with self.assertRaisesRegex(ControlError, "skončila"):
+                self.choose(choice, old, operation=old["operation"])
+            with self.assertRaisesRegex(ControlError, "neplatí"):
+                self.choose(choice, old)
+        self.waits(ident, 110)
+        self.assertEqual(self.engine.sent, [])
+        if how == "now":
+            self.assertEqual(window(left=110)["looks"], 1)
+            self.choose("check", {"window": ident})
+            wait_for(lambda: window(left=110)["looks"] == 2)
+            self.waits(ident, 110)
+            self.choose("now", {"window": ident})
+        elif how == "cancel":
+            self.choose("cancel")
+        else:
+            self.now += 109
+            self.waits(ident, 1)
+            self.assertEqual(self.engine.sent, [])
+            self.now += 1
+        self.finish()
+        self.assertEqual(self.engine.sent, [("force", "a")] * (how != "cancel"))
+        self.assertEqual(self.rows(), {"a": stopping.CANCELLED if how == "cancel" else stopping.KEPT})
+
+    def test_a_late_close_of_a_window_leaves_the_one_of_the_next_operation(self):
+        for how in ("now", "cancel", "expiry"):
+            with self.subTest(how):
+                self.first()
+                held, release = self.hold(lambda values: values == {"window": None})
+                self.start()
+                window()
+                old = self.is_cancelled(held)
+                self.second()
+                self.goes_on(old, lambda: self.let_go(release), how)
+
+    def test_a_late_window_never_gets_into_the_next_operation(self):
+        for moment in ("before its window", "after its window"):
+            with self.subTest(moment):
+                self.first()
+                held, release = self.hold(lambda values: values.get("window"))
+                self.start()
+                self.assertTrue(held.wait(5))
+                old = self.is_cancelled(held)
+                if moment == "after its window":
+                    self.second()
+                    self.goes_on(old, lambda: self.let_go(release))
+                    continue
+                reached, go = threading.Event(), threading.Event()
+                def slow(project, say, _):
+                    say("step prepare")
+                    reached.set()
+                    go.wait(5)
+                    return Engine.stalls()(project, say)
+                self.engine.script["a", "report-stalls"] = slow
+                self.second()
+                self.addCleanup(go.set)
+                self.assertTrue(reached.wait(5))
+                self.let_go(release)
+                row, = self.operation()["rows"]
+                self.assertEqual((row["state"], row["text"], row["recovery"], self.operation()["cancel"]),
+                                 ("working", stopping.STEPS["prepare"] + "…", None, True))
+                go.set()
+                self.goes_on(old)
+
+    def test_a_late_step_after_a_cancel_never_gets_into_the_next_operation(self):
+        # Right at its begin, or on the way from its window to the emergency stop.
+        for moment, which in (("begin", lambda values: "from" in values),
+                              ("force", lambda values: values.get("text", "").startswith("Čeká se na volné"))):
+            with self.subTest(moment):
+                self.first()
+                held, release = self.hold(which)
+                self.start()
+                if moment == "force":
+                    self.choose("now", window())
+                self.assertTrue(held.wait(5))
+                old = self.is_cancelled(held)
+                self.second()
+                self.goes_on(old, lambda: self.let_go(release))
+
+    def outlives(self, stop, step, **recovery):
+        """A run of the CLI that goes on after its action broke off. It says more, then it ends."""
+        for lines in (("long 757 500", "browser display-grant", "step outer"), ()):
+            with self.subTest(lines=lines):
+                self.first()
+                reached, go, said, end = (threading.Event() for _ in range(4))
+                def late(project, say, _):
+                    say("step prepare")
+                    reached.set()
+                    go.wait(5)
+                    say(*lines)
+                    said.set()
+                    end.wait(5)
+                    say("result refused")
+                    return 1
+                self.addCleanup(end.set)
+                self.addCleanup(go.set)
+                self.engine.script["a", step] = late
+                old = self.breaks_off(stop, reached, **recovery)
+                self.assertEqual(self.engine.runs, [("a", step)])
+                self.engine.script["a", "report-stalls"] = Engine.stalls()
+                self.second()
+                def writes():
+                    go.set()
+                    self.assertTrue(said.wait(5))
+                    self.waits(self.ident, 115)
+                    self.let_go(end)
+                self.goes_on(old, writes)
+                self.assertEqual([(entry["name"], entry["kinds"]) for entry in self.record.view().get("cleanup", [])],
+                                 [("a", ["display-grant"])] * bool(lines))
+
+    def test_a_run_that_outlives_its_action_never_gets_into_the_next_operation(self):
+        self.outlives(lambda _, expected, gate: stopping.stop(*expected, gate.start, turn=gate)[0], "report-stalls",
+                      rescue=lambda *_: contextlib.nullcontext(), look=lambda *_: None)
+
+    def test_a_stop_without_a_recovery_never_gets_into_the_next_operation(self):
+        self.enterContext(patch.object(controls, "ready_box"))
+        with patch.object(t3, "lock", lambda _: contextlib.nullcontext()):
+            self.outlives(controls.stop_box, "ordinary")
+        # The same for one that still waited for the lock of its Container.
+        self.first()
+        reached, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        @contextlib.contextmanager
+        def lock(_):
+            reached.set()
+            release.wait(5)
+            yield
+        with patch.object(t3, "lock", lock):
+            old = self.breaks_off(controls.stop_box, reached)
+        self.second()
+        self.goes_on(old, lambda: self.let_go(release))
+
+    def test_a_late_look_keeps_its_open_access_on_record_and_leaves_the_next_row(self):
+        self.first()
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder)/"left.json"
+            self.record.load(file)
+            reached, release = threading.Event(), threading.Event()
+            self.addCleanup(release.set)
+            def late(project, say, _):
+                reached.set()
+                release.wait(5)
+                say("browser display-grant", "eligible direct")
+                return 0
+            self.engine.script["a", "check"] = late
+            self.start()
+            self.assertTrue(reached.wait(5))
+            old = self.is_cancelled(reached)
+            self.engine.script.pop(("a", "check"))
+            self.second()
+            look = next(thread for thread in self.threads if thread.name == "look")
+            self.goes_on(old, lambda: self.let_go(release, look))
+            entry, = self.record.cleanup()
+            self.assertEqual((entry["name"], entry["kinds"], self.operation()["rows"][0]["warnings"]),
+                             ("a", ["display-grant"], []))
+            self.assertEqual(self.record.view()["cleanup"], [entry])
+            self.assertEqual(list(json.loads(file.read_text())), ["a"])
+
+    def test_a_late_result_for_a_boxa_that_the_next_operation_does_not_have(self):
+        self.first()
+        self.prepare("ab")
+        both, reached, release = self.targets, threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def late(project, say, _):
+            reached.set()
+            release.wait(5)
+            say("result refused")
+            return 1
+        self.engine.script["a", "report-stalls"] = late
+        self.targets = both[:1]
+        self.breaks_off(lambda _, expected, gate: stopping.stop(*expected, gate.start, turn=gate)[0], reached,
+                        rescue=lambda *_: contextlib.nullcontext(), look=lambda *_: None)
+        self.targets = both[1:]
+        self.start()
+        self.finish()
+        self.let_go(release)
+        self.assertEqual((self.rows(), self.engine.sent), ({"b": STOPPED}, [("stop", "b")]))
 
     def test_a_worker_that_hangs_before_the_cli_does_not_hold_up_a_cancel(self):
         hold = threading.Event()
@@ -881,12 +1151,12 @@ class Recovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder)/"left.json"
             self.record.load(file)
-            self.record.begin("stop", self.targets)
-            self.record.warn("boxa-a", ["files"])
+            self.record.begin("stop", self.targets, None, OWNER)
+            self.record.warn("boxa-a", OWNER, ["files"])
             self.assertNotIn("cleanup", self.record.view())
-            self.record.warn("boxa-a", ["files", "firewall-rule"])
+            self.record.warn("boxa-a", OWNER, ["files", "firewall-rule"])
             self.record.finish(True)
-            self.record.begin("stop", [(Path("/p/b"), ("boxa-b", ID, START))])      # another stop
+            self.record.begin("stop", [(Path("/p/b"), ("boxa-b", ID, START))], None, OWNER)     # another stop
             again = stopping.Record()                                               # and another start of the Lab
             again.load(file)
             entry = again.view()["cleanup"][0]
@@ -959,8 +1229,8 @@ class Progress(unittest.TestCase):
 
     def test_the_picker_answers_during_a_stop_without_docker(self):
         entered, release = threading.Event(), threading.Event()
-        def stop(name, cid, started):
-            stopping.RECORD.running(name, stopping.STEPS["inner"] + "…")
+        def stop(name, cid, started, turn):
+            stopping.RECORD.running(name, turn.gate, stopping.STEPS["inner"] + "…")
             entered.set()
             release.wait(5)
             return STOPPED
@@ -990,7 +1260,7 @@ class Progress(unittest.TestCase):
                 before = record.id
                 with control.maintenance, control.start, control.start:
                     work = threading.Thread(target=stopping.stop_many, args=(
-                        "stop", [target], lambda root, expected, gate: stop(*expected), lambda *_: True))
+                        "stop", [target], lambda root, expected, gate: stop(*expected, gate), lambda *_: True))
                     work.start()
                     self.assertTrue(entered.wait(5))
                     status, view = ask({"seen": -1})
@@ -1018,8 +1288,8 @@ class Progress(unittest.TestCase):
 
     def test_a_problem_names_the_verified_id_and_a_fixed_command(self):
         record = stopping.Record()
-        record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))])
-        record.settle("boxa-app", UNVERIFIED, "x")
+        record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))], None, OWNER)
+        record.settle("boxa-app", OWNER, UNVERIFIED, "x")
         record.finish(False)
         view = record.view()["operation"]
         self.assertEqual(view["rows"][0]["check"], "docker inspect -f '{{.State.Status}}' " + ID)
