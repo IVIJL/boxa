@@ -77,9 +77,11 @@ def one_of(*words: str) -> Callable[[Any], bool]:
 # A tuple means: this or null. Nothing else may be in the file.
 WALL = count(0, 1 << 40)
 CONTRACT = {"maxRuntime": count(*RUNTIME), "grace": count(*GRACE), "afterGrace": one_of(*AFTER)}
-STOP = {"elapsed": count(0), "at": WALL}  # nanoseconds on the clock of the supervisor, wall time in seconds
+# One stop: when its intent was made, as nanoseconds since the start of the work and as wall time in
+# seconds, and `sent`, when the signal call had returned. Without `sent` it is an intent, not a signal.
+STOP = {"elapsed": count(0), "at": WALL, "sent": (count(0),)}
 SHAPE = {
-    "version": count(1, 1), "contract": CONTRACT, "began": WALL, "graceful": (STOP,), "forced": (STOP,),
+    "version": count(2, 2), "contract": CONTRACT, "began": WALL, "graceful": (STOP,), "forced": (STOP,),
     "fault": (one_of("clock"),), "end": (count(0, 255),),
 }  # fmt: skip
 
@@ -101,10 +103,11 @@ def contradictions(contract: dict[str, Any], graceful: Any, forced: Any) -> list
     found = []
     if graceful and graceful["elapsed"] < contract["maxRuntime"] * SECOND:
         found.append("graceful.elapsed")
-    if forced and (not graceful or contract["afterGrace"] != "kill"
-                   or forced["elapsed"] - graceful["elapsed"] < contract["grace"] * SECOND):  # fmt: skip
+    if forced and (not graceful or graceful["sent"] is None or contract["afterGrace"] != "kill"
+                   or forced["elapsed"] - graceful["sent"] < contract["grace"] * SECOND):  # fmt: skip
         found.append("forced")
-    return found
+    return found + [f"{name}.sent" for name, stop in (("graceful", graceful), ("forced", forced))
+                    if stop and stop["sent"] is not None and stop["sent"] < stop["elapsed"]]  # fmt: skip
 
 
 def check(data: Any, contract: dict[str, Any]) -> dict[str, Any]:
@@ -193,17 +196,18 @@ def clean(directory: str) -> None:
 # --------------------------------------------------------------------- decision
 
 
-def decide(contract: dict[str, Any], elapsed: int, graceful: Optional[int], forced: Optional[int]) -> Optional[str]:
+def decide(contract: dict[str, Any], elapsed: int, graceful: Optional[dict[str, Any]],
+           forced: Optional[dict[str, Any]]) -> Optional[str]:  # fmt: skip
     """The stage that is due now for a child that still lives. The only source of a stop.
 
-    All three times are nanoseconds since the beginning of this supervisor. The last two
-    say when it requested a stage itself.
+    `elapsed` is nanoseconds since the start of the work. The last two are the stops that
+    this supervisor made itself. The grace needs a TERM that is known to be sent.
     """
     if graceful is None:
         return "graceful" if elapsed >= contract["maxRuntime"] * SECOND else None
-    if forced is None and contract["afterGrace"] == "kill" and elapsed - graceful >= contract["grace"] * SECOND:
-        return "forced"
-    return None
+    if graceful["sent"] is None or forced or contract["afterGrace"] != "kill":
+        return None
+    return "forced" if elapsed - graceful["sent"] >= contract["grace"] * SECOND else None
 
 
 class Supervisor:
@@ -218,12 +222,13 @@ class Supervisor:
         self.contract, self.clock, self.wall, self.child, self.report = contract, clock, wall, child, report
         self.first = self.last = 0
         self.broken = False  # a fault of the clock, it lasts for the rest of this start
+        self.behind = False  # the report does not say yet that a signal was sent
         self.data: dict[str, Any] = {}  # what this process did itself, never read back
 
     def begin(self) -> Optional[int]:
         """Runs the command, or gives NOT_RUN. No start works without a record of it."""
-        self.first = self.now()
-        self.data = {"version": 1, "contract": self.contract, "began": self.wall(), "graceful": None, "forced": None,
+        self.now()  # a clock that is faulty from the first moment is on record too
+        self.data = {"version": 2, "contract": self.contract, "began": self.wall(), "graceful": None, "forced": None,
                      "fault": "clock" if self.broken else None, "end": None}  # fmt: skip
         try:
             self.report.create(self.data)
@@ -233,24 +238,43 @@ class Supervisor:
         except OSError:
             return NOT_RUN
         self.child.start()
+        self.first = self.now()  # only now, the record may have been slow and is not runtime
         return None
 
     def step(self) -> Optional[int]:
         code = self.child.poll()
         if code is not None:  # first of all, so an ended child gets nothing
-            self.save(end=code)
-            return code
+            return self.over(code)
         now = self.now()
         if self.broken:
             if self.data["fault"] is None:
                 self.save(fault="clock")
             return None
-        sent = [self.data[stage] and self.data[stage]["elapsed"] for stage in STAGES]
-        stage = decide(self.contract, now - self.first, *sent)
+        if self.behind:
+            self.behind = not self.save()
+        stage = decide(self.contract, now - self.first, self.data["graceful"], self.data["forced"])
         # The intent is on disk before the signal. Without it nothing is signalled.
-        if stage and self.save(**{stage: {"elapsed": now - self.first, "at": self.wall()}}):
+        if not stage or not self.save(**{stage: {"elapsed": now - self.first, "at": self.wall(), "sent": None}}):
+            return None
+        self.now()  # the write may have been slow, so the clock and the child are checked again
+        code = self.child.poll()
+        if code is not None:
+            return self.over(code)
+        if self.broken:
+            return None
+        try:
             self.child.signal(STAGES[stage])
+        except OSError:
+            return None  # nobody knows whether it arrived, so it is not repeated and nothing harder follows
+        # The grace begins here. This process knows it, also when the report cannot say it yet. If the
+        # clock fails right now, this is its last good reading and no decision follows any more.
+        self.data[stage]["sent"] = self.now() - self.first
+        self.behind = not self.save()
         return None
+
+    def over(self, code: int) -> int:
+        self.save(end=code)
+        return code
 
     def now(self) -> int:
         try:

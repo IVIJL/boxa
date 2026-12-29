@@ -1,8 +1,8 @@
 """The fake `docker` of issue 08 with what issue 09 needs. Not a real engine.
 
 State file, plan, call log, gates and late effects come from `trial-08/fake_docker.py`.
-Added here: the time of creation and of every start, an `inspect` with these times, and
-the processes of one start. There is no `kill`, `stop` or any other request that ends
+Added here: the time of creation and of every start, an `inspect` with these times and
+with labels, and the processes of one start. There is no `kill`, `stop` or any other request that ends
 work, so a client that sends one gets an error.
 
 The worker of one start plays the first process of the container. When the command that
@@ -20,6 +20,7 @@ Files of the test in the directory of the fake:
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -178,7 +179,7 @@ def main():
     for field, value in (("{{.Id}}", args[-1]), ("{{.Created}}", box["created"]), ("{{.State.Status}}", box["state"]),
                          ("{{.State.StartedAt}}", box["startedAt"]), ("{{.State.ExitCode}}", str(box.get("exit", 0)))):  # fmt: skip
         out = out.replace(field, value)
-    print(out)
+    print(re.sub(r'\{\{index \.Config\.Labels "([^"]+)"\}\}', lambda match: box["labels"].get(match[1], ""), out))
     return 0
 
 

@@ -190,6 +190,11 @@ def look(cid):
     return [*old.look(cid), *facts(cid)]
 
 
+def needs(cid):
+    """The question whether this container needs a contract, for a run without one on file."""
+    return [["container", "inspect", "--format", '{{.Id}}\t{{index .Config.Labels "boxa.admit.contract"}}', cid]]
+
+
 def finish(cid):
     """The start is verified before the result is read and again before the removal."""
     return [*look(cid), ["container", "inspect", "--format", "{{.State.ExitCode}}", cid],
@@ -198,8 +203,8 @@ def finish(cid):
 
 def create(box, token):
     (*options, image, make, test), = old.create(box, token)
-    return [[*options, "--volume", f"{box.folder(token)}:/run/boxa-limit", image, "/usr/local/libexec/boxa-limit",
-             *CONTRACT, "--", make, test]]  # fmt: skip
+    return [[*options, "--label", "boxa.admit.contract=required", "--volume", f"{box.folder(token)}:/run/boxa-limit", image,
+             "/usr/local/libexec/boxa-limit", *CONTRACT, "--", make, test]]  # fmt: skip
 
 
 def to_work(box, token, cid):
@@ -291,7 +296,8 @@ class Parts:
     def write(self, data):
         if not self.writable:
             raise OSError
-        self.events.append(next((key for key in ("end", "fault", "forced", "graceful") if data[key] is not None), "begin"))
+        event = next((key for key in ("end", "fault", "forced", "graceful") if data[key] is not None), "begin")
+        self.events.append(f"{event} sent" if event in limit.STAGES and data[event]["sent"] is not None else event)
         self.data = copy.deepcopy(data)
 
     def again(self):
@@ -308,14 +314,53 @@ class Parts:
 END, LAST = 100 * SEC, 110 * SEC
 
 
+def stop(elapsed, sent=None):
+    """A stop on file, by default sent in the same moment as its intent was made."""
+    return {"elapsed": elapsed, "at": WALL, "sent": elapsed if sent is None else sent}
+
+
+class Slow(Parts):
+    """Things happen while a record is written, and it keeps the model time of every real act."""
+
+    def __init__(self, contract=TERMS, **during):
+        super().__init__(contract)
+        self.during, self.real, self.fails = during, [], None
+
+    def start(self):
+        super().start()
+        self.real.append(("start", self.time // SEC))
+
+    def signal(self, name):
+        if self.fails:
+            self.fails(self)
+        super().signal(name)
+        self.real.append((name, self.time // SEC))
+
+    def write(self, data):
+        super().write(data)
+        self.during.pop(self.events[-1], lambda part: None)(self)
+
+    def later(self, seconds):
+        self.time += seconds * SEC
+
+    def when(self, seconds, steps=0):
+        """One step at this time of the model clock, not since the beginning."""
+        self.time = seconds * SEC + steps
+        self.supervisor.step()
+        return self.real[1:]
+
+
 @case
 def decision_table_of_the_supervisor():
     leave = {**TERMS, "afterGrace": "leave"}
+    term, later, meant, kill = stop(END), stop(END, END + 1), {**stop(END), "sent": None}, stop(LAST)
     for contract, elapsed, graceful, forced, want in (
             (TERMS, 0, None, None, None), (TERMS, END - 1, None, None, None), (TERMS, END, None, None, "graceful"),
-            (TERMS, 9 * END, None, None, "graceful"), (TERMS, END, END, None, None), (TERMS, LAST - 1, END, None, None),
-            (TERMS, LAST, END, None, "forced"), (TERMS, LAST, END + 1, None, None), (TERMS, 9 * END, END, LAST, None),
-            (leave, END, None, None, "graceful"), (leave, 9 * END, END, None, None)):  # fmt: skip
+            (TERMS, 9 * END, None, None, "graceful"), (TERMS, END, term, None, None), (TERMS, LAST - 1, term, None, None),
+            (TERMS, LAST, term, None, "forced"), (TERMS, LAST, later, None, None), (TERMS, LAST + 1, later, None, "forced"),
+            (TERMS, 9 * END, meant, None, None), (TERMS, 9 * END, term, kill, None),
+            (TERMS, 9 * END, term, {**kill, "sent": None}, None),
+            (leave, END, None, None, "graceful"), (leave, 9 * END, term, None, None)):  # fmt: skip
         assert limit.decide(contract, elapsed, graceful, forced) == want, (contract, elapsed, graceful, forced)
 
 
@@ -324,15 +369,15 @@ def supervisor_records_first_and_signals_each_stage_once():
     one = Parts()
     assert one.supervisor.begin() is None and one.events == ["begin", "start"]
     assert [one.step(at) for at in (0, END - 1, END, END, LAST - 1, LAST, LAST, 9 * END)] == [
-        [], [], ["graceful", "TERM"], [], [], ["forced", "KILL"], [], []]  # fmt: skip
-    assert one.data["graceful"] == {"elapsed": END, "at": WALL} and one.data["forced"]["elapsed"] == LAST
+        [], [], ["graceful", "TERM", "graceful sent"], [], [], ["forced", "KILL", "forced sent"], [], []]  # fmt: skip
+    assert one.data["graceful"] == stop(END) and one.data["forced"] == stop(LAST)
     one.code = 137
     assert one.step(9 * END) == ["end"] and one.data["end"] == 137
     assert limit.check(one.data, TERMS) == one.data
 
     leave = Parts({**TERMS, "afterGrace": "leave"})
     leave.supervisor.begin()
-    assert [leave.step(at) for at in (END, LAST, FAR * SEC)] == [["graceful", "TERM"], [], []]
+    assert [leave.step(at) for at in (END, LAST, FAR * SEC)] == [["graceful", "TERM", "graceful sent"], [], []]
 
     ended = Parts()  # the child ended just before, only its end is recorded
     ended.supervisor.begin()
@@ -344,11 +389,90 @@ def supervisor_records_first_and_signals_each_stage_once():
     silent.writable = False
     assert silent.step(END) == [] == silent.step(9 * END)
     silent.writable = True
-    assert silent.step(9 * END + 1) == ["graceful", "TERM"] and silent.data["graceful"]["elapsed"] == 9 * END + 1
+    assert silent.step(9 * END + 1) == ["graceful", "TERM", "graceful sent"] and silent.data["graceful"]["elapsed"] == 9 * END + 1
     silent.writable = False
     assert silent.step(20 * END) == []
     silent.writable = True
-    assert silent.step(20 * END) == ["forced", "KILL"]
+    assert silent.step(20 * END) == ["forced", "KILL", "forced sent"]
+
+
+@case
+def a_slow_first_record_does_not_shorten_the_run():
+    one = Slow(begin=lambda part: part.later(103))
+    one.supervisor.begin()
+    assert one.events == ["begin", "start"] and one.real == [("start", 108)]
+    assert one.when(108) == [] == one.when(208, -1)
+    assert one.when(208) == [("TERM", 208)] and one.data["graceful"] == stop(END)
+    assert one.when(218, -1) == [("TERM", 208)] and one.when(218) == [("TERM", 208), ("KILL", 218)]
+    assert limit.check(one.data, TERMS)
+
+
+@case
+def a_slow_intent_does_not_shorten_the_grace():
+    for after in limit.AFTER:
+        contract = {**TERMS, "afterGrace": after}
+        one = Slow(contract, graceful=lambda part: part.later(12))
+        one.supervisor.begin()
+        assert one.when(105, -1) == [] and one.when(105) == [("TERM", 117)]
+        assert one.data["graceful"] == stop(END, 112 * SEC)
+        assert one.when(117) == one.when(127, -1) == [("TERM", 117)]
+        want = [("TERM", 117), ("KILL", 127)][: 2 if after == "kill" else 1]
+        assert one.when(127) == want == one.when(FAR), one.real
+        assert limit.check(one.data, contract)
+
+
+@case
+def a_child_that_ended_during_the_write_gets_no_signal():
+    def ends(part):
+        part.code = 0
+
+    one = Slow(graceful=ends)
+    one.supervisor.begin()
+    assert one.when(105) == [] and one.events == ["begin", "start", "graceful", "end"]
+    assert one.data["graceful"] == {**stop(END), "sent": None} and one.data["end"] == 0 and limit.check(one.data, TERMS)
+    two = Slow(forced=ends)
+    two.supervisor.begin()
+    assert two.when(105) == [("TERM", 105)] == two.when(115)
+    assert two.data["forced"] == {**stop(LAST), "sent": None} and two.data["end"] == 0 and limit.check(two.data, TERMS)
+
+
+@case
+def an_unclear_signal_is_never_followed_by_a_harder_one():
+    def refuse(part):
+        raise ProcessLookupError
+
+    def stop_clock(part):
+        part.time = None
+
+    def go_back(part):
+        part.later(-1)
+
+    def lock_file(part):
+        part.writable = False
+
+    for broken in (stop_clock, go_back):  # between the intent and the signal
+        one = Slow(graceful=broken)
+        one.supervisor.begin()
+        assert one.when(105) == [] == one.when(115) == one.when(FAR), one.real
+        assert one.events == ["begin", "start", "graceful", "fault"] and one.data["graceful"]["sent"] is None
+    failed = Slow()  # nobody knows whether it arrived
+    failed.fails = refuse
+    failed.supervisor.begin()
+    assert failed.when(105) == []
+    failed.fails = None
+    assert failed.when(115) == [] == failed.when(FAR) and failed.events == ["begin", "start", "graceful"]
+    after = Slow()  # sent, but the time after it is not known
+    after.supervisor.begin()
+    after.signal = lambda name: (after.events.append(name), stop_clock(after))
+    after.when(105)
+    after.when(FAR)
+    assert after.events == ["begin", "start", "graceful", "TERM", "graceful sent", "fault"]
+    unsaid = Slow()  # the file cannot say yet that TERM was sent, the memory of this start knows it
+    unsaid.fails = lock_file
+    unsaid.supervisor.begin()
+    assert unsaid.when(105) == [("TERM", 105)] == unsaid.when(115, -1) and unsaid.data["graceful"]["sent"] is None
+    unsaid.fails, unsaid.writable = None, True
+    assert unsaid.when(115) == [("TERM", 105), ("KILL", 115)] and unsaid.data["graceful"] == stop(END)
 
 
 @case
@@ -362,7 +486,7 @@ def clock_fault_ends_every_decision():
         assert one.step(9 * END) == [] and one.data["fault"] == "clock"
     back = Parts()  # lower than the reading before, although after the beginning
     back.supervisor.begin()
-    assert [back.step(at) for at in (END, LAST - 1, LAST - 2, 9 * END)] == [["graceful", "TERM"], [], ["fault"], []]
+    assert [back.step(at) for at in (END, LAST - 1, LAST - 2, 9 * END)] == [["graceful", "TERM", "graceful sent"], [], ["fault"], []]
     late = Parts()  # the fault cannot be recorded at once
     late.supervisor.begin()
     late.writable = False
@@ -444,12 +568,12 @@ def cancellation_on_the_exact_boundary_and_the_next_run():
     box.works(cid)
     box.at(100)
     client.end(88, "CANCELLED", "free", f"token={token} container={cid} stop=graceful command-exit=143", "work output",
-               "requested a graceful stop (TERM) after 100.0 s", "cannot be told whether the command had finished")  # fmt: skip
+               "sent a graceful stop (TERM) after 100.0 s", "cannot be told whether the command had finished")  # fmt: skip
     box.marks = [f"TERM-{cid}-1"]
     box.calls("A", to_work(box, token, cid), finish(cid))
     run = box.run_data()
     assert run["outcome"] == {"word": "CANCELLED", "exitCode": 143}
-    assert run["graceful"] == {"elapsed": 100 * SEC, "at": WALL + 100} and run["forced"] is None
+    assert run["graceful"] == {"elapsed": 100 * SEC, "at": WALL + 100, "sent": 100 * SEC} and run["forced"] is None
     assert not os.path.exists(box.folder(token)), "its report directory is gone after the outcome is on file"
     next_run(box)
     return box
@@ -461,7 +585,7 @@ def ignored_term_gets_one_kill_on_the_grace_boundary():
     client, token, cid = bound(box)
     box.ignore(cid)
     box.at(100)
-    until("TERM", box.signals)
+    box.judged(cid)  # with the time after TERM on record, so the clock may go on
     box.at(110, -1)
     box.judged(cid)
     assert box.signals() == [f"TERM-{cid}-1"] and box.supervisor(token)["forced"] is None
@@ -482,7 +606,7 @@ def ignored_term_is_left_to_a_person():
     box.ignore(cid)
     box.marks = [f"TERM-{cid}-1"]
     box.at(100)
-    until("TERM", box.signals)
+    box.judged(cid)  # with the time after TERM on record, so the clock may go on
     box.at(109)
     box.passes("A")
     assert client.process.poll() is None
@@ -636,13 +760,14 @@ def plain_run_of_08_is_never_stopped():
     create_call = next(args for args in box.log("A") if args[1] == "create")
     assert create_call[-3:] == ["img:1", "make", "test"] and "--volume" not in create_call
     box.at(FAR)
-    seen = box.recheck(82, "RUNNING", "held")
+    seen = box.recheck(82, "RUNNING", "held", wait="0")
     assert "contract" not in seen.text and "supervisor" not in seen.text, seen.text
     box.works(cid)
     box.start("S", "status").end(75, "BUSY", "held", "the run that holds the slot has none")
     box.finish(cid)
     box.recheck(0, "FINISHED", "free")
-    box.calls("R", old.look(cid), old.finish(cid))
+    done = old.finish(cid)
+    box.calls("R", old.look(cid), needs(cid), done[:2], needs(cid), done[2:])
     return box
 
 
@@ -955,15 +1080,15 @@ def a_forged_report_grants_no_stop():
     box.judged(cid)
     true = box.supervisor(token)
     # Valid in itself, and it claims both stages long ago. The clock says 50 s.
-    stage = {"elapsed": 100 * SEC, "at": WALL - 1000}
-    write(path, json.dumps({**true, "graceful": stage, "forced": {**stage, "elapsed": 110 * SEC}}))
+    stage = {"elapsed": 100 * SEC, "at": WALL - 1000, "sent": 100 * SEC}
+    write(path, json.dumps({**true, "graceful": stage, "forced": {**stage, "elapsed": 110 * SEC, "sent": 110 * SEC}}))
     box.recheck(82, "RUNNING", "held", "It still works, a person decides", wait="300", client="F")
     write(path, json.dumps({**true, "graceful": stage}))
     box.at(100, -1)
     box.judged(cid)
     assert box.signals() == []
     box.at(100)
-    until("TERM", box.signals)
+    box.judged(cid)  # with the time after TERM on record, so the clock may go on
     box.marks = [f"TERM-{cid}-1"]
     true = box.supervisor(token)
     # The tampering of the review: at the same time the TERM looks 12 s older.
@@ -973,9 +1098,11 @@ def a_forged_report_grants_no_stop():
     box.at(110, -1)
     box.judged(cid)
     assert box.signals() == box.marks, "12 s in a file are not a grace"
-    good, contract = {**true, "forced": {"elapsed": 110 * SEC, "at": WALL}}, true["contract"]
+    good, contract = {**true, "forced": stop(LAST)}, true["contract"]
     assert limit.check(good, contract)
     bad = [{**good, "forced": {**good["forced"], "elapsed": 110 * SEC - 1}}, {**good, "graceful": None}, {**good, "version": True},
+           {**good, "graceful": {**good["graceful"], "sent": None}}, {**good, "graceful": {**good["graceful"], "sent": 100 * SEC + 1}},
+           {**good, "graceful": {**good["graceful"], "sent": 100 * SEC - 1}}, {**good, "forced": {**good["forced"], "sent": 0}},
            {**good, "graceful": {**good["graceful"], "elapsed": 100 * SEC - 1}}, {**good, "fault": "x"}, {**good, "end": 256},
            {**good, "contract": {**contract, "grace": 9}}, {**good, "MARK": 1}, {**good, "contract": {**contract, "afterGrace": "leave"}},
            {key: value for key, value in good.items() if key != "end"}, [], None]  # fmt: skip
@@ -989,7 +1116,7 @@ def a_forged_report_grants_no_stop():
     box.touch("hung")  # the files below must stay as they are
     time.sleep(0.3)
     write(box.engine.path(f"finish-{cid}"), "")
-    for text in (json.dumps(bad[0]), json.dumps(bad[6]), '{"MARK', " " * 5000, None):
+    for text in (json.dumps(bad[0]), json.dumps(bad[10]), '{"MARK', " " * 5000, None):
         if text is None:
             os.unlink(path)
             os.mkfifo(path)
@@ -1048,7 +1175,7 @@ def container_that_vanished_has_an_unknown_result():
     box.ended(cid)
     box.marks = [f"TERM-{cid}-1"]
     box.person_removes(cid)
-    box.recheck(86, "RESULT-UNKNOWN", "free", "requested a graceful stop", "command-exit=unknown")
+    box.recheck(86, "RESULT-UNKNOWN", "free", "sent a graceful stop", "command-exit=unknown")
     box.calls("R", old.look(cid))
     assert box.run_data()["graceful"]["elapsed"] == 100 * SEC
     next_run(box)
@@ -1074,16 +1201,183 @@ def clock_fault_is_one_warning_and_no_stop():
 
 
 @case
-def a_start_that_cannot_write_its_report_does_no_work():
-    box = Box("no-record")
-    box.plan(create={"reply": "gate"})
+def work_that_returns_125_differs_from_a_start_without_a_report():
+    """The container ends with 125 both times. Only the first one ever ran its command."""
+    for name, ran in (("worked-125", True), ("never-ran", False)):
+        box = Box(name)
+        box.change(exit=125)
+        box.plan(**{"create": {"reply": "gate"}, "start": {"reply": "gate"}, "rm": {"reply": "gate"}, "X:info": {"reply": "gate"}})
+        client = box.start("A", "run", timeout=20)
+        cid = until("the container", lambda box=box: next(iter(box.own()), None))
+        token = box.run_data()["token"]
+        if not ran:
+            os.chmod(box.folder(token), 0o500)
+        box.open("create")
+        until("the start", lambda box=box: box.data()["started"])
+        box.ended(cid)
+        assert box.data()["containers"][cid]["exit"] == 125 and box.worked() == ([[cid, 1]] if ran else [])
+        late = box.start("X", "recheck", "--wait", "60", timeout=30)
+        until("the listing is done and the look is held", lambda box=box: box.log("X") == old.look(cid))
+        box.open("start")
+        until("the removal is requested", lambda box=box: "rm" in box.verbs("A"))
+        assert box.slot()["phase"] == "cleaning" and box.slot().get("exitCode") == (125 if ran else None)
+        status = box.start("S", "status").end(75, "BUSY", "held", token)
+        assert ("command-exit" in status.text) == ("command-exit=125" in status.last) == ran, status.text
+        box.open("rm")
+        word, shown, code = ("FINISHED", "125", 125) if ran else ("RESULT-UNKNOWN", "unknown", None)
+        done = client.end(125 if ran else 86, word, "free", f"container={cid} command-exit={shown}")
+        assert box.run_data()["outcome"] == {"word": word, "exitCode": code}
+        box.open("info")
+        seen = late.end(0 if ran else 86, word, "unchanged", f"container={cid} command-exit={shown}")
+        status = box.start("S", "status").end(0, "FREE", "free", f"OUTCOME run {token}: {word}, exit code {shown}")
+        for text in (done.text, seen.text, status.text):
+            assert ran or not any(part in text for part in ("FINISHED", "exit=125", "code 125", "did not run")), text
+        box.calls("A", to_work(box, token, cid), finish(cid))
+        box.checked.append("X")
+        assert not {"rm", "logs"} & set(box.verbs("X"))
+        if ran:
+            assert box.close() == set()
+    box.change(exit=0)
+    next_run(box)
+    return box
+
+
+@case
+def an_intent_alone_is_no_cancellation():
+    box = Box("intent")
+    token, cid = left(box)
+    path = os.path.join(box.folder(token), "report.json")
+    box.touch("hung")  # the files below must stay as they are
+    time.sleep(0.3)
+    meant = {**stop(END), "sent": None}
+    write(path, json.dumps({**box.supervisor(token), "graceful": meant}))
+    box.recheck(82, "RUNNING", "held", "recorded the intent of a graceful stop (TERM)", "but not that it was sent",
+                "Its end is not verified yet")  # fmt: skip
+    box.at(10)
+    seen = box.recheck(82, "RUNNING", "held", "It may not act any more, a person decides", wait="300")
+    assert "sent a" not in seen.text and "It ignored that" not in seen.text, seen.text
+    box.calls("R", look(cid))
+    os.unlink(box.engine.path("hung"))
+    box.finish(cid)
+    write(path, json.dumps({**box.supervisor(token), "graceful": meant}))
+    done = box.recheck(0, "FINISHED", "free", "but not that it was sent", "command-exit=0", client="S")
+    assert "CANCELLED" not in done.text and "sent a" not in done.text, done.text
+    box.calls("S", finish(cid))
+    assert box.run_data()["graceful"] == meant and box.run_data()["outcome"] == {"word": "FINISHED", "exitCode": 0}
+    next_run(box)
+    assert box.file_data()["lastStop"] is None
+    return box
+
+
+@case
+def a_failed_logs_call_is_no_output_of_the_run():
+    for reply, text in (("refuse", "the engine refused `logs`"), ("down", "no answer to `logs`")):
+        box = Box(f"logs-{reply}")
+        token, cid = left(box)
+        box.change(exit=7)
+        box.finish(cid)
+        box.plan(logs={"reply": reply, "text": "MARK-logs /sample/unused"})
+        done = box.recheck(0, "FINISHED", "free", text, "command-exit=7")
+        assert "MARK" not in done.text and "daemon" not in done.text and "work output" not in done.text, done.text
+        box.calls("R", finish(cid))
+        if reply == "refuse":
+            assert box.close() == set()
+    return box
+
+
+# ------------------------------------------ a missing contract, a lost `create`
+
+
+@case
+def a_missing_contract_never_means_the_rules_of_08():
+    for name in ("missing", "of-another"):
+        box = Box(f"contract-{name}")
+        token, cid = left(box)
+        box.restart(cid, plain=True)
+        until("the second start works", lambda box=box: len(box.worked()) == 2)
+        box.change(exit=29, output="SECOND-START-ONLY\n")
+        box.finish(cid)
+        if name == "missing":
+            os.unlink(box.contract_path)
+        else:
+            data = box.file_data()
+            write(box.contract_path, json.dumps({**data, "run": {**data["run"], "token": "0" * 32}}))
+        slot, folder, aside = read(box.slot_path), box.folder(token), box.file("aside")
+
+        def held(sign, code, outcome, text, verbs, box=box, slot=slot, token=token):
+            for step, verb, args in ((1, "recheck", ()), (2, "recheck", ()), (3, "withdraw", ("--token", token))):
+                client = f"{sign}-{step}"
+                done = box.start(client, verb, "--wait", "0.2", *args).end(code, outcome, "held", f"token={token}", text)
+                assert "SECOND-START-ONLY" not in done.text and "command-exit" not in done.text, done.text
+                assert set(box.verbs(client)) == verbs and read(box.slot_path) == slot, box.log(client)
+                box.checked.append(client)
+
+        lacks = f"the run in the slot was enrolled, but {box.contract_path} has no contract for it"
+        held("both", 84, "STATE", lacks, set())  # it needs no answer of the engine
+        status = box.start("status", "status").end(75, "BUSY", "held", "was enrolled, but its contract is not on file")
+        assert "nothing here ends it" not in status.text and "command-exit" not in status.text, status.text
+        os.rename(folder, aside)
+        held("label", 84, "STATE", lacks, {"ls", "info", "inspect"})
+        box.start("status", "status").end(75, "BUSY", "held", "Whether it needs one only the engine can say")
+        for reply in ("down", "refuse"):
+            box.plan(inspect={"reply": reply, "text": "MARK"})
+            held(reply, 80, "UNCERTAIN", "the engine did not say whether it needs one", {"ls", "info", "inspect"})
+        box.plan()
+        os.rename(aside, folder)
+        assert cid in box.own()
+        box.person_removes(cid)
+        held("directory", 84, "STATE", lacks, set())
+        if name == "missing":
+            assert box.close() == set()
+    return box
+
+
+@case
+def a_late_create_is_cleaned_up_by_its_verified_id():
+    box = Box("create-lost")
+    box.plan(create={"effect": "pending", "reply": "eof"})
+    client = box.start("A", "run", settle=0.1).end(80, "UNCERTAIN", "held", "a late one is possible")
+    token = box.run_data()["token"]
+    box.calls("A", old.preflight(box), create(box, token), old.search(token))
+    box.plan()
+    assert box.engine.land("create") is None
+    cid, = box.own()
+
+    def withdraw(name, *expected):
+        done = box.start(name, "withdraw", "--token", token, "--wait", "0").end(*expected)
+        assert "Traceback" not in done.text and done.text.count("admit: RESULT ") == 1, done.text
+        return done
+
+    box.label(cid, "generation", "run-9")  # not in every part the container of this run
+    withdraw("foreign", 80, "UNCERTAIN", "held", "not the recorded target")
+    box.calls("foreign", old.search(token))
+    box.label(cid, "generation", "run-1")
+    box.plan(inspect={"reply": "down"})
+    withdraw("silent", 80, "UNCERTAIN", "held", "no answer to `inspect`", f"container={cid}", f"--filter id={cid}")
+    box.calls("silent", old.search(token), facts(cid))
+    box.plan()
+    assert box.slot()["phase"] == "withdrawn" and cid in box.own()
+    withdraw("W", 0, "NOT-STARTED", "free", f"token={token} container={cid}")
+    box.calls("W", old.search(token), facts(cid), old.remove(cid), old.look(cid))
+    assert box.own() == {} and box.data()["started"] == [] and "Traceback" not in client.text
+    assert box.run_data()["outcome"] == {"word": "NOT-STARTED", "exitCode": None}
+    next_run(box)
+    return box
+
+
+@case
+def a_refused_create_that_made_its_container_is_cleaned_up():
+    box = Box("create-refused")
+    box.plan(create={"reply": "gate", "text": "fixture refusal"})
     client = box.start("A", "run")
-    until("the container", box.own)
-    os.chmod(box.folder(box.run_data()["token"]), 0o500)
+    cid = until("the container", lambda: next(iter(box.own()), None))
+    token = box.run_data()["token"]
     box.open("create")
-    client.end(125, "FINISHED", "free", "With the exit code 125 the command did not run", "command-exit=125")
-    assert box.worked() == [] and len(box.data()["started"]) == 1
-    box.checked.append("A")
+    done = client.end(83, "NOT-STARTED", "free", "fixture refusal", f"token={token} container={cid}")
+    assert "Traceback" not in done.text and done.text.count("admit: RESULT ") == 1, done.text
+    box.calls("A", old.preflight(box), create(box, token), old.listing(box), old.search(token), facts(cid), old.remove(cid),
+              old.look(cid))  # fmt: skip
+    assert box.own() == {} and box.data()["started"] == [] and not os.path.exists(box.folder(token))
     next_run(box)
     return box
 
@@ -1313,7 +1607,7 @@ def the_files_are_closed_bounded_and_without_content():
                                           "--workdir", "/MARK-workdir"), command=("MARK-command", "MARK-argument"), env=secret)  # fmt: skip
     box.ignore(cid)
     box.at(100)
-    until("TERM", box.signals)
+    box.judged(cid)  # with the time after TERM on record, so the clock may go on
     report = read(os.path.join(box.folder(token), "report.json"))
     assert os.listdir(box.folder(token)) == ["report.json"] and os.stat(box.folder(token)).st_mode & 0o777 == 0o700
     assert set(json.loads(report)) == {"version", "contract", "began", "graceful", "forced", "fault", "end"}
@@ -1329,7 +1623,7 @@ def the_files_are_closed_bounded_and_without_content():
     assert set(data["run"]) == {"token", "project", "generation", "engine", "id", "created", "contract", "startedAt", "startChanged",
                                 "graceful", "forced", "outcome"}  # fmt: skip
     box.checked.append("A")
-    box.start("S", "status").end(0, "FREE", "free", "an earlier run", "at most 100 s, then TERM", "requested a forced stop",
+    box.start("S", "status").end(0, "FREE", "free", "an earlier run", "at most 100 s, then TERM", "sent a forced stop",
                                  "CANCELLED, exit code 137")  # fmt: skip
     box.change(output="work output\n", errors="")
     for name in ("next-1", "next-2"):  # only the last stop survives, however many runs follow
@@ -1349,24 +1643,24 @@ def shapes_of_the_contract_file():
     top, word = 1 << 63, "b" * 64
     stamp = "2026-12-28T10:00:00.123456789+01:00"
     contract = {"maxRuntime": 604800, "grace": 3600, "afterGrace": "kill"}
-    graceful, forced = {"elapsed": top - 3600 * SEC, "at": 1 << 40}, {"elapsed": top, "at": 1 << 40}
+    graceful, forced = ({"elapsed": at, "at": 1 << 40, "sent": at} for at in (top - 3600 * SEC, top))
     unknown = {"word": "RESULT-UNKNOWN", "exitCode": None}
     last = {"token": "a" * 32, "contract": contract, "graceful": graceful, "forced": forced,
             "outcome": {"word": "CANCELLED", "exitCode": 255}}  # fmt: skip
     run = {**last, "project": word, "generation": word, "engine": word, "id": "c" * 64, "created": stamp, "startedAt": stamp,
            "startChanged": False}  # fmt: skip
-    largest = {"version": 2, "run": run, "lastStop": last}
+    largest = {"version": 3, "run": run, "lastStop": last}
     assert enrolled.check(copy.deepcopy(largest)) == largest
     assert len(json.dumps(largest, indent=1)) < limit.FILE_LIMIT == 4096
     bare = {**run, **dict.fromkeys(("engine", "id", "created", "startedAt", "graceful", "forced", "outcome"))}
-    small = {"version": 2, "run": bare, "lastStop": None}
+    small = {"version": 3, "run": bare, "lastStop": None}
     assert enrolled.check(small) == small
 
     def with_run(**fields):
         return {**largest, "run": {**run, **fields}}
 
     assert enrolled.check(with_run(startChanged=True, outcome=unknown))
-    bad = [None, [], "x", {}, {**largest, "version": True}, {**largest, "version": 1}, {**largest, "more": 1}, {**largest, "run": []}]
+    bad = [None, [], "x", {}, {**largest, "version": True}, {**largest, "version": 2}, {**largest, "more": 1}, {**largest, "run": []}]
     bad += [{**largest, "run": {key: value for key, value in run.items() if key != name}} for name in run]
     bad += [with_run(**fields) for fields in (
         {"command": "make"}, {"token": "A" * 32}, {"id": "c" * 12}, {"id": None}, {"engine": None}, {"startChanged": 1},
@@ -1374,6 +1668,8 @@ def shapes_of_the_contract_file():
         {"startedAt": "2026-02-31T12:00:00Z"}, {"startChanged": True}, {"contract": {**contract, "afterGrace": "leave"}},
         {"contract": {**contract, "grace": 3601}}, {"contract": {**contract, "maxRuntime": True}}, {"graceful": None},
         {"graceful": {**graceful, "elapsed": 604800 * SEC - 1}}, {"graceful": {**graceful, "elapsed": top - 3600 * SEC + 1}},
+        {"graceful": {**graceful, "sent": None}, "forced": None}, {"forced": {**forced, "sent": top - 1}},
+        {"outcome": {"word": "FINISHED", "exitCode": None}},
         {"graceful": {**graceful, "elapsed": 1.5}}, {"forced": {**forced, "error": "x"}}, {"outcome": {"word": "FINISHED"}},
         {"outcome": {"word": "STOPPED", "exitCode": 1}}, {"outcome": {"word": "FINISHED", "exitCode": 256}},
         {"outcome": {**unknown, "exitCode": 0}}, {"graceful": None, "forced": None})]  # fmt: skip
