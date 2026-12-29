@@ -6,7 +6,11 @@ A prototype under `.scratch/`. Nothing is installed or shipped, and no existing
 command, Job, service or T3 file uses it. It was tested **only against a fake
 engine**. The current design is described first. The first design, its runs and the
 review that refuted it are in [History](#history-the-first-design), the second check by Codex and what
-it changed in [Check of `b7a9ad8`](#the-check-by-codex-on-b7a9ad8).
+it changed in [Check of `b7a9ad8`](#the-check-by-codex-on-b7a9ad8), the last one in
+[Check of `2f7372c`](#the-check-by-codex-on-2f7372c).
+
+The program is that of `2f7372c`. Later commits change only this text, the issue and the dashboard. "This revision"
+below means `2f7372c`.
 
 ## Decision
 
@@ -19,7 +23,19 @@ it changed in [Check of `b7a9ad8`](#the-check-by-codex-on-b7a9ad8).
 | Can memory pressure, CPU, a lost sample, a dead launcher or an interrupted client stop work? | Not in the tested cases, and nothing of it reaches the decision function. |
 | Does it protect the memory or the machine? | No. A deadline says nothing about memory. The only enforced limit is the Memory limit of the Box. |
 
-Whether a criterion of the issue is met is not decided here.
+## How the experiment ended
+
+2026-12-29. The owner closed issue 09 as a finished experiment, like 07. `done` there means that the question is answered. It is no
+consent to production code, and nothing here may be deployed. The state of each criterion is in [the issue](../issues/09-cancel-only-enrolled-work.md).
+
+| | What |
+| --- | --- |
+| **Refuted** | A stop from outside by container ID, with two counterexamples on `90acc07`. That the client can always give the outcome again after the slot is free, see [the limit below](#the-outcome-after-the-slot-is-free). That `FINISHED` after the loss of every sign of 09 proves a result |
+| **Shown in the model only** | The supervisor bound to one start: runtime from the start of the work, TERM on the boundary, the grace from the TERM that was sent, one KILL, nothing harder after anything unclear. The client that holds the slot without a proof of the start or without the contract. Warnings only for pressure, CPU, unusable readings and interrupted clients. All of it against the fake engine, with simulated processes and signals that are files |
+| **Not verified** | Any real cancellation. A real supervisor, a real engine, H7. The check of the identity right before `rm` as airtight, [the window](#what-the-client-proves-before-it-reads-or-removes) stays. The whole suite of 52 cases on `2f7372c`. A real failure of a disk or a real kill of a client. Real T3, real pressure, macOS, native Linux |
+
+A real Box therefore has no runtime limit for a task and no protection against running out of memory from this trial. A stop that no contract
+governs is not allowed, and pressure of the whole Box alone decides nothing.
 
 ## The supervisor model
 
@@ -142,14 +158,23 @@ answer about the label, it is `UNCERTAIN slot=held`, also for a real plain run. 
 directory is there, and otherwise says that only the engine can tell. A plain run of 08 works as before, with that one more `inspect`. There
 is no built-in way out of this `STATE`, a person decides.
 
-**What cannot be told apart:** when `enrolled.json` *and* the directory were deleted by hand and the container is gone too, nothing says that the run was enrolled. By
-reading, not tested, the rules of 08 then give the slot back as `FINISHED command-exit=unknown`, or with an exit code that is already in the slot record. When only the label is left and
-the run is still in the phase `starting`, `withdraw` writes its fence before it asks. It releases nothing.
+**What cannot be told apart:** when the contract, the directory and the container are all gone, nothing says that the run was enrolled. Codex simulated that on `2f7372c`: the work
+had finished, the object vanished from the fake, the contract and the report directory were put out of sight. `recheck` followed the rules of 08 after `ls` and `info` and said
+`FINISHED slot=free command-exit=unknown`, exit 0. That is the loss of every sign of 09 at once, not the deletion of `enrolled.json` alone. **`FINISHED` is no proof of a result there.**
+
+When only the label is left and the run is still in the phase `starting`, `withdraw` writes its fence before it asks. Codex ran that too on `2f7372c`: the test launcher was ended behind the gate
+of `start`, the work ended, the contract and the directory were put away. `withdraw` really changed the phase to `withdrawn`. `withdraw` and a new `recheck` both answered `STATE slot=held` (84), each
+with `ls`, `info` and `inspect` only. No `logs`, no `rm`, no exit code taken over.
+
+Both are one-off scenarios of Codex outside the suite. The repo has no case for them.
 
 ### A lost or refused answer to `create`
 
 The slot record then has no container ID. The client works with the ID of the look, which has verified the name, all labels and the engine. The
 object must show the state `created` and no start before it is removed. `create` and `start` are never repeated, and a container that differs in one part is not touched.
+
+Codex added a failing `inspect` on `2f7372c`, outside the suite: after the lost answer to `create` the object appeared late, and `withdraw` got `UNCERTAIN slot=held` (80). When the fake
+answered again, a new `recheck` removed the right object once, verified that it was gone and stored `NOT-STARTED` with `exitCode` null. Nothing was started.
 
 ## Use
 
@@ -225,6 +250,20 @@ The output of a proven run is replayed on purpose.
 exit code with `slot=unchanged`, also when a newer run has moved it to `lastStop`. It waits up to 0.5 s for an outcome that is just being written.
 If the file has nothing for its token, it gives its own answer, which is `RESULT-UNKNOWN` when it cannot read a report with an end any more.
 
+### The outcome after the slot is free
+
+A proven limit, from two simulations of Codex on `2f7372c` outside the suite. A fixture let the model end after TERM with 143. Inside the process of the test client `recheck`, at the last
+`Contracts._store`, it was verified that the reservation was already gone, and then:
+
+| At the last write of the outcome | That client | `enrolled.json` | A later `status` and `recheck` |
+| --- | --- | --- | --- |
+| the write raised `NotWritten` | named the failed write and said `CANCELLED slot=free command-exit=143`, exit 88 | `outcome` null | only `FREE slot=free`, exit 0 |
+| the process ended itself with 79 | no RESULT line | `outcome` null | only `FREE slot=free`, exit 0 |
+
+Both left the report with its end on disk and no container of the run. No later client gave `CANCELLED` again or sent another cleanup. That the report is still there and that the
+outcome can be had again are two different things. A real version would have to store the outcome together with the release, or reconcile it afterwards. Neither exists here.
+The failures were made inside the test process. No real disk failed and no real client was killed. The earlier attempt on `b7a9ad8` stays without a result.
+
 ## Limits of a plain client of 08
 
 `admit.py recheck` knows no contract and no start identity. On an enrolled run it reads, attributes and removes after a restart, so it
@@ -246,11 +285,14 @@ lack of memory**. Each of these alone blocks a deployment:
 - **There is no supervisor.** How it would reach a start (the image, a read-only bind), an `ENTRYPOINT`, and a real process that starts, reaps and signals are all open. This trial does not design them.
 - **The window between the last check and `rm`**, described above.
 - **The original `admit.py` of 08**, which knows neither the contract nor the label.
+- **The client cannot reliably give the outcome again after the slot is free**, see [the limit above](#the-outcome-after-the-slot-is-free).
 - **Nothing ran on a real engine**, and H7 was not run.
 
-## Tests of this revision
+Nothing is decided about a bind or an image.
 
-This revision is the commit after `b7a9ad8` that contains this text. `run.sh` was used once, with 26 of the 52 cases by name: the 10 new ones and those that the change touches most directly.
+## Tests of `2f7372c`
+
+These are the runs of its author. `run.sh` was used once, with 26 of the 52 cases by name: the 10 new ones and those that the change touches most directly.
 
 ```
 RUN a_slow_first_record_does_not_shorten_the_run a_slow_intent_does_not_shorten_the_grace a_child_that_ended_during_the_write_gets_no_signal an_unclear_signal_is_never_followed_by_a_harder_one an_intent_alone_is_no_cancellation a_missing_contract_never_means_the_rules_of_08 a_late_create_is_cleaned_up_by_its_verified_id a_refused_create_that_made_its_container_is_cleaned_up work_that_returns_125_differs_from_a_start_without_a_report a_failed_logs_call_is_no_output_of_the_run decision_table_of_the_supervisor supervisor_records_first_and_signals_each_stage_once clock_fault_ends_every_decision one_report_permits_one_start cancellation_on_the_exact_boundary_and_the_next_run ignored_term_gets_one_kill_on_the_grace_boundary ignored_term_is_left_to_a_person plain_run_of_08_is_never_stopped a_forged_report_grants_no_stop container_that_vanished_has_an_unknown_result lost_removal_reply_keeps_the_proven_result a_late_client_repeats_the_outcome_on_file a_late_client_leaves_a_newer_run_alone the_files_are_closed_bounded_and_without_content shapes_of_the_contract_file no_start_without_a_stored_contract_and_a_verified_target: exit 0, wall 19.5 s
@@ -310,8 +352,9 @@ All evidence is synthetic.
 - That a real supervisor behaves like the model. There is none.
 - A second start that replaced the first one before the launcher looked, left no `again`, and whose first start wrote no exit code. The launcher would
   bind it. In the model it did no work, and without an exit code in the report the result is `RESULT-UNKNOWN`.
-- **A failed write of the final outcome, and the death of a client right after it gave the slot back, are not verified on any revision.** The program has a line for the first one, no case reaches it. The
-  second one leaves the outcome out of the file. An attempt of Codex at both was interrupted without a result, see below.
+- A failed write of the final outcome and the death of a client right after it gave the slot back, as real failures. Codex simulated both on `2f7372c` inside the test process and found
+  [a limit](#the-outcome-after-the-slot-is-free). No case of the suite reaches either, and the earlier attempt on `b7a9ad8` was interrupted without a result.
+- A real cancellation of any work, and the whole suite of 52 cases together on `2f7372c`.
 - Real T3, real memory pressure, a suspended or rebooted machine, macOS, native Linux, the real image.
 - **H7 was not run.**
 
@@ -406,3 +449,38 @@ Four findings, with the counterexamples. Contract of 1: 100 s, grace 10 s, `kill
 | 4, two meanings of 125 | A command that worked and returned 125, and a start that never ran it because the report directory was not writable, both gave `FINISHED slot=free command-exit=125`, the same outcome on file and the same `logs` | the code comes from the report. The second one is `RESULT-UNKNOWN` everywhere |
 
 It also described the case of `withdraw` and the marker in the engine text, both quoted above.
+
+## The check by Codex on `2f7372c`
+
+Independent and targeted, on that commit. `git diff --check b7a9ad8..2f7372c` is clean, the changes of the program and the cases that belong to them were read. The four fixes are
+confirmed within the bounds of this trial. No further round of code or tests of 09 follows.
+
+| Run | What | Result | Wall |
+| --- | --- | --- | --- |
+| 1 | 15 cases of `enrolled_test.py` by name | 15 of 15 | 15.65 s |
+| 2 | 7 scenarios of its own: five timings in memory and two simulated failures | all as described below | 4.16 s |
+| 3 | 3 more scenarios of its own | all as described below | 4.24 s |
+
+24.05 s in total, with the preparation and the check of the cleanup. Three one-off offline Inner containers in the running development Box, from the local `golang:1.22`, UID 65534, tmpfs,
+without a Docker CLI, a socket or a shared folder inside the test. The inputs came from `git archive 2f7372c`, no source changed. The target engine, the process of the work and the signals were
+fakes. All three containers were gone afterwards. No H7, no stress, no live stop. **The whole suite of 09 and the suite of 08 did not run on this revision.**
+
+The 15 cases cover all 10 new ones, both paths of a contract lost after a second start (also the label alone), both cases of `create`, 125 with and without a report, the outcome for a late client, the
+failed `logs`, a run of 08 and work that takes no part:
+
+```
+a_slow_first_record_does_not_shorten_the_run a_slow_intent_does_not_shorten_the_grace a_child_that_ended_during_the_write_gets_no_signal an_unclear_signal_is_never_followed_by_a_harder_one clock_fault_ends_every_decision ignored_term_is_left_to_a_person a_missing_contract_never_means_the_rules_of_08 plain_run_of_08_is_never_stopped a_late_create_is_cleaned_up_by_its_verified_id a_refused_create_that_made_its_container_is_cleaned_up work_that_returns_125_differs_from_a_start_without_a_report an_intent_alone_is_no_cancellation a_failed_logs_call_is_no_output_of_the_run a_late_client_repeats_the_outcome_on_file bystanders_survive_a_valid_cancellation
+```
+
+**Do not add the numbers up.** These 15 overlap with the 26 of the author, so the two runs are not 41 cases. The 10 scenarios of Codex are one-off scripts outside the repo. They are not
+cases of the suite, nobody can repeat them from this checkout, and they are no ten green tests of a production solution.
+
+What they showed:
+
+1. **Slow write and slow delivery together**, five variants, contract 100 s with a grace of 10 s. The work started at 108 s after 103 s of preparation. At 208 s minus 1 ns no signal. From 208 s
+   the write of the intent took 12 s and the simulated delivery 7 s more, so TERM was sent at 227 s. Just before 237 s no KILL, exactly at 237 s one KILL, with `kill` and a living child. With
+   `leave` and with a failed delivery no KILL. A child that ended during the write of the TERM intent got nothing, one that ended during the write of the KILL intent got only the earlier TERM.
+2. **The outcome after the slot is free**, two simulated failures: [the limit above](#the-outcome-after-the-slot-is-free).
+3. **Every sign of 09 lost**: `FINISHED slot=free command-exit=unknown` by the rules of 08, [described above](#a-run-whose-contract-is-missing). No proof of a result.
+4. **The label alone in the phase `starting`**: `withdraw` wrote its fence, both clients said `STATE slot=held`, [described above](#a-run-whose-contract-is-missing).
+5. **A late `create` with a failing `inspect`**: `UNCERTAIN slot=held`, later one removal and `NOT-STARTED`, [described above](#a-lost-or-refused-answer-to-create).
