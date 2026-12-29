@@ -190,3 +190,52 @@ stop, the verified stop of T3 Lab and `boxa remove` do not change.
 
 Proven only with a fake `docker`, in `tests/stop-bounds.sh` and
 `tests/test_stop_name_pty.py`.
+
+## Second amendment (2026-12-29): a removal means one name or deletes nothing
+
+`boxa remove <name>` asks for no confirmation. It treated the typed and the converted
+name as one Project. `boxa remove a_b` without volumes `boxa-a_b-*` deleted the Project
+`a-b` and never named a Container `boxa-a_b`. With such volumes it deleted them and also
+the stopped Container, the registered path, the settings and the ssh-agent of `a-b`. A
+failed volume question counted as "no such volume".
+
+Now a name has signs when one of these exists for exactly that name: a Container in any
+state, a volume with a suffix of `BOXA_PROJECT_VOLUME_SUFFIXES`, a row of
+`projects.json`, a route file, an HTTPS file. When the conversion changes the typed name:
+
+| Typed name has signs | Converted name has signs | Result of `boxa remove a_b` |
+| --- | --- | --- |
+| a Container, a volume or a file | only rows of `projects.json`, and the folder of every such row is named exactly like the typed name | one folder with old literal data: the typed name and those rows with their settings and ssh-agents, as before |
+| yes | anything else | nothing is deleted, exit status 1, no picker. Both names are printed with their signs and a way to go on for each |
+| yes | no | the typed name alone |
+| no | yes or no | the Project with the converted name, as before |
+| Docker did not answer | | nothing is deleted, exit status 1 |
+
+- The first row is the only join that stays. Boxa registers a folder under the converted
+  name of its real last component, so a row of `a-b` with the folder `a.b` is another
+  Project, and a Container, volume or file of `a-b` is a second set of data. Two folders
+  with the same last name share their data as always.
+- The refusal advises only `boxa remove a-b`, which converts to itself, and the picker.
+  Other messages about a converted name advise only the picker.
+- The check runs again under the lock, which covers both names. A different result
+  deletes nothing.
+- An entry of the picker, also with "* Remove all", is exactly that name and is never
+  converted. An entry of `projects.json` with characters that no volume or file of Boxa
+  can have stands for its path and settings only.
+- A path keeps its meaning: its name in `projects.json`, or else the converted name of the
+  folder.
+- No failed question to Docker counts as "not there", also not in the list and in the
+  question before a deletion. The volumes are now listed before the Container is removed.
+
+Agent-browser logs are no sign, because it can need `sudo` to list them. The picker does
+not offer a name that has only a Container, a route or an HTTPS file. The refusal then
+says so and lists what to look at.
+
+This supersedes, only for `boxa remove <name>`, the rule of `boxa::names_from_token` above
+that the token form always yields the same result as the path form. It also supersedes "and
+`boxa remove` do not change" at the end of the amendment before this one, and the
+sentence under "Orphan volumes" that `boxa remove` cannot find volumes with an
+un-sanitized name, for names of `A-Za-z0-9_.-`. The function itself, the names of new
+Projects and `boxa stop` do not change.
+
+Proven only with a fake `docker`, in `tests/remove.sh` and `tests/test_remove_pty.py`.

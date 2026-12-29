@@ -362,7 +362,10 @@ Project, in `lib/project-lock.sh`.
 - **The key is the sanitized name**, because that is what the data is named after. A
   hash of the path would give two directories with the same last name two locks for
   the same volumes. `boxa remove` takes the lock of every name it resolves to, in
-  sorted order. The base start needs no SHA-256 tool, so the key does not either: a
+  sorted order. Since the second amendment of 2026-12-29 of
+  [ADR 0005](0005-project-naming-from-sanitized-basename.md) the data
+  of only one name is deleted, and for a typed name that is converted it takes the locks
+  of both. The base start needs no SHA-256 tool, so the key does not either: a
   name with other characters than `A-Za-z0-9_.-` or longer than 200 is refused.
 - **An entry is a symbolic link** with the owner in its text. It is created in one
   step, so there is no lock without an owner after a crash. The lock of

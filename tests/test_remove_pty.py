@@ -16,8 +16,15 @@ from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 
 # Keeps the names of the volumes in the file $REMOVE_VOLUMES, and the Containers
 # in $REMOVE_CONTAINERS as lines of "name state". A Container holds its volumes.
+# A call that matches the regular expression $REMOVE_FAILS gets no answer, after the
+# number of matching ones in $REMOVE_ANSWERS.
 DOCKER = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$BOXA_PTY_DOCKER_LOG"
+if [ -n "${REMOVE_FAILS:-}" ] && [[ "$*" =~ $REMOVE_FAILS ]] \
+        && [ "$(grep -cE -- "$REMOVE_FAILS" "$BOXA_PTY_DOCKER_LOG")" -gt "${REMOVE_ANSWERS:-0}" ]; then
+    echo "Cannot connect to the Docker daemon" >&2
+    exit 1
+fi
 case "${1:-}" in
     ps)
         while read -r name state; do
@@ -351,6 +358,139 @@ class RemovePtyTest(BoxaPtyTestCase):
         self.assertEqual(code, 0, output)
         self.assertNotIn("ERROR", output)
 
+    # --- Two similar names ---------------------------------------------------
+
+    def test_an_entry_is_exactly_its_name(self) -> None:
+        for choice, name, other in ((b"1\n", "a-b", "a_b"), (b"2\n", "a_b", "a-b")):
+            with self.subTest(name=name):
+                self._fill_two_names()
+                code, output = self._boxa(
+                    ["remove"], choice, confirm=name.encode() + b"\n"
+                )
+                self.assertEqual(code, 0, output)
+                self.assertIn("  1) a-b\n  2) a_b\n  a) * Remove all\n", output)
+                above, _, below = output.partition(f"\nType the name of the Project ({name})")
+                above = above.partition("/q): ")[2].partition("\n\n")[2]
+                self.assertEqual(
+                    above.strip("\n").splitlines(),
+                    [
+                        f"This data of the Project {name} is deleted:",
+                        *DATA,
+                        f"  - the stopped Container boxa-{name}",
+                        f"  - agent-browser logs of boxa-{name}",
+                        f"  - the registered path /work/{name}",
+                        "  - its forge and SSH settings",
+                        "  - its ssh-agent",
+                        "The files of the Project stay.",
+                    ],
+                )
+                self.assertNotIn(other, below)
+                self.assertEqual(
+                    self._destructive_calls(),
+                    [f"rm boxa-{name}", f"volume rm boxa-{name}-history"],
+                )
+                self.assertEqual(self._containers(), [f"boxa-{other} exited"])
+                self.assertEqual(self._volumes(), [f"boxa-{other}-history"])
+                self.assertEqual(self._registered(), [f"/work/{other}"])
+                with open(os.path.join(self.config, "forge.conf"), encoding="utf-8") as fh:
+                    self.assertEqual(re.findall(r"^\[.*", fh.read(), re.M), [f"[/work/{other}]"])
+                self.assertFalse(os.path.exists(self._route(name)))
+                self.assertTrue(os.path.exists(self._route(other)))
+
+    def test_remove_all_removes_two_similar_names_separately(self) -> None:
+        self._fill_two_names()
+        code, output = self._boxa(["remove"], b"a\n", confirm=b"remove all\n")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(
+            re.findall(r"^Removing data for project: (.*)$", output, re.M),
+            ["a-b", "a_b"],
+        )
+        self.assertEqual(
+            self._destructive_calls(),
+            [
+                call
+                for name in ("a-b", "a_b")
+                for call in (f"rm boxa-{name}", f"volume rm boxa-{name}-history")
+            ],
+        )
+        self.assertEqual((self._volumes(), self._registered()), ([], []))
+
+    def test_an_entry_does_not_take_the_row_of_the_converted_name(self) -> None:
+        # The typed name `a_b` takes both, because the folder of the row is a_b.
+        self._fill_two_names()
+        self._write(self.containers, "")
+        self._write(self.volumes, "boxa-a_b-history\n")
+        self._write_projects({"/work/a_b": "a-b"})
+        self._write(os.path.join(self.config, "forge.conf"), "")
+        code, output = self._boxa(["remove"], b"2\n", confirm=b"a_b\n")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("registered path", output)
+        self.assertEqual(self._destructive_calls(), ["volume rm boxa-a_b-history"])
+        self.assertEqual(self._registered(), ["/work/a_b"])
+
+    def test_a_typed_name_that_fits_two_opens_no_picker(self) -> None:
+        self._fill_two_names()
+        # Two paths for each name would open the picker of the paths.
+        self._write_projects(
+            {f"/{top}/{n}": n for top in ("one", "two") for n in ("a-b", "a_b")}
+        )
+        for run in (self._boxa, self._boxa_without_terminal):
+            with self.subTest(run=run.__name__):
+                code, output = run(["remove", "a_b"])
+                self._assert_nothing_done(code, output)
+                self.assertTrue(
+                    output.startswith("ERROR: The name a_b fits two names, a_b and a-b, "),
+                    output,
+                )
+                self.assertNotIn("/q): ", output)
+                self.assertNotIn(" to go on: ", output)
+                self.assertEqual(len(self._containers()), 2)
+
+    def test_an_entry_of_the_settings_can_have_any_name(self) -> None:
+        # No Container, volume or file can have it, and none of `my-app` goes.
+        self._fill_two_names()
+        self._write_projects({"/work/my app": "my app"})
+        self._write(self.volumes, "boxa-my-app-history\n")
+        code, output = self._boxa(["remove"], b"3\n", confirm=b"my app\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Removed projects.json entry: /work/my app\n", output)
+        self.assertEqual(self._destructive_calls(), [])
+        self.assertEqual(self._registered(), [])
+
+    def test_no_answer_from_docker_ends_before_a_deletion(self) -> None:
+        missing = "Nothing was deleted."
+        kept = "No data of the Project was deleted."
+        for choice, fails, answers, asked, error in (
+            # The list.
+            (b"2\n", "^volume ls", "0", False,
+             f"ERROR: Docker did not list the volumes, so it is not known which Projects there are. {missing}"),
+            (b"2\n", "^ps ", "0", False,
+             f"ERROR: Docker did not list the running Containers, so it is not known which Projects there are. {missing}"),
+            # The question, for a name, a path and all.
+            (b"2\n", "^ps -a", "0", False,
+             f"ERROR: Docker did not say whether Container boxa-a_b is running. {kept}"),
+            (b"a\n", "^ps -a", "1", False,
+             f"ERROR: Docker did not say whether Container boxa-a_b is running. {kept}"),
+            (b"1\n", "^volume ls", "1", False,
+             f"ERROR: Docker did not list the volumes, so it is not known what is deleted for {ORPHAN}. {missing}"),
+            # After the answer.
+            (b"2\n", "^volume ls", "1", True,
+             f"  ERROR: Docker did not list the volumes. {kept}"),
+        ):
+            with self.subTest(fails=fails, choice=choice, answers=answers):
+                self._fill_two_names()
+                if ORPHAN in error:
+                    self._write(
+                        os.path.join(self.config, "forge.conf"), f"[{ORPHAN}]\nforge = on\n"
+                    )
+                self.env.update(REMOVE_FAILS=fails, REMOVE_ANSWERS=answers)
+                code, output = self._boxa(["remove"], choice, confirm=b"a_b\n")
+                self._assert_untouched()
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"\n{error}\n", f"\n{output}")
+                self.assertEqual(" to go on: " in output, asked, output)
+                self.assertEqual(len(self._containers()), 2)
+
     # --- Nothing is deleted --------------------------------------------------
 
     def test_a_cancelled_picker_deletes_nothing(self) -> None:
@@ -489,6 +629,23 @@ class RemovePtyTest(BoxaPtyTestCase):
                 )
                 self.agents[name] = int(started.stdout)
         self.untouched = self._state()
+
+    def _fill_two_names(self) -> None:
+        """Only `a-b` and `a_b`, each with a Container, a volume and settings."""
+        names = ("a-b", "a_b")
+        self._write(self.containers, "".join(f"boxa-{n} exited\n" for n in names))
+        self._write(self.volumes, "".join(f"boxa-{n}-history\n" for n in names))
+        self._write_projects({f"/work/{name}": name for name in names})
+        for store in STORES[1:]:
+            path = os.path.join(self.config, store)
+            if os.path.exists(path):
+                os.unlink(path)
+        self._write(
+            os.path.join(self.config, "forge.conf"),
+            "\n".join(f"[/work/{name}]\nforge = on\n" for name in names),
+        )
+        for name in names:
+            self._write(self._route(name), "")
 
     def _route(self, name: str) -> str:
         return os.path.join(self.config, "traefik", "dynamic", f"boxa-{name}-3000.yml")

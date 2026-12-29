@@ -371,7 +371,9 @@ the name after `boxa`.
 
 The lock belongs to the name that the data has. Two directories with the same
 last name share their data, so they share the lock. `boxa remove` locks every name
-that it deletes data or settings of.
+that it deletes data or settings of. For a typed name that has to be converted, it locks
+both the typed and the converted name, see
+[A name that fits two](#a-name-that-fits-two).
 
 While a command waits for a person to choose or confirm something, it holds no
 lock:
@@ -431,6 +433,42 @@ Limits:
   itself, so another Container, or another start of it, is left alone.
 - Proven with a stand-in for Docker on Linux. The checks on macOS, where `ps` and
   `sysctl` replace `/proc`, and on native Linux are deferred.
+
+### A name that fits two
+
+`boxa remove <name>` asks for no confirmation. It makes `a-b` from the folder name `a_b`
+like the other commands. It first looks what exists for exactly `a_b` and for `a-b`: a
+Container in any state, a volume, a path in `projects.json`, a route file or an HTTPS
+file. A missing Container alone does not make a name free.
+
+| `a_b` has something | `a-b` has something | `boxa remove a_b` |
+| --- | --- | --- |
+| yes | yes | deletes nothing and ends with 1, without a picker. It lists what each name has |
+| a Container, a volume or a file | only paths in `projects.json`, and each of these folders is named exactly `a_b` | removes `a_b` and these paths with their settings and ssh-agents. It is one folder whose data has the old name |
+| yes | no | removes exactly `a_b` |
+| no | yes or no | removes the Project `a-b` |
+| Docker gives no answer | | deletes nothing and ends with 1 |
+
+After a refusal:
+
+- the Project: `boxa remove a-b`,
+- the other name: `boxa remove`, and choose `a_b` in the list. The list has every name
+  with a volume or a path in `projects.json`. If `a_b` has only a Container, a route or
+  an HTTPS file, it is not there. Then look at what the message names and delete it
+  yourself.
+
+Do not repeat `boxa remove a_b` after that: when `a_b` is gone, it means the Project
+`a-b`. The check runs once more under the lock, and a result that differs deletes
+nothing.
+
+An entry of the list, also with "* Remove all", is exactly that name. It is never
+converted, so `a_b` and `a-b` are two entries and two removals. A path means the name
+that `projects.json` has for it, or else the converted name of its folder. A name that
+needs no conversion is never ambiguous.
+
+If Docker does not list the volumes or the Containers, `boxa remove` ends with 1 before
+the first deletion and says which answer is missing. Agent-browser logs do not count as
+something that a name has, because it can need `sudo` to list them.
 
 ### Outcomes
 
@@ -515,7 +553,9 @@ boxa agent-browser stop <project>
 `/var/log/boxa/agent-browser`. If you can read that directory, `sudo` is
 used only when the Project has logs there. Logs that could not be deleted, and a
 directory that could not be read, get a warning. To delete them, run
-`sudo -v && boxa remove <project>`.
+`sudo -v && boxa remove <project>`. For a name that has to be converted, such as `a_b`,
+that could mean another Project, so the warning has a command to look at the files
+instead.
 
 ## Recovery window
 

@@ -485,6 +485,12 @@ Project and then type what the picker showed, its name or its path. For
 "* Remove all" you type: remove all. Any other answer deletes nothing. It goes on
 after an error and names the Projects that failed. Without a terminal the name or
 the path is required.
+A Project can be typed as the name of its folder: a_b means the Project a-b, unless
+only a_b itself has a Container, a volume, a registered path, a route or an HTTPS
+file. When both names have something, nothing is deleted and both are listed. Only
+old data of a_b and the registered path of a folder a_b, when a-b has nothing else,
+go together. An entry of the picker is exactly that name. Without an answer from
+Docker nothing is deleted.
 EOF
             ;;
         port)           printf 'boxa port <port>               Expose port via Traefik\n' ;;
@@ -1496,6 +1502,9 @@ _boxa::remove_project_agent_browser_archives() {
     local -a lister=("${agent_run[@]}")
     if [ -r "$archive_dir" ] && [ -x "$archive_dir" ]; then lister=(env); fi
     local listing again="To delete only them, allow sudo first and run it again: sudo -v && boxa remove $project"
+    # Typed again, any other name could mean the Project that it is converted to.
+    boxa::is_project_name "$project" \
+        || again="Do not run boxa remove $project for them, that can mean another Project. Look at them yourself: sudo find $archive_dir -name '$container-*'"
     if ! listing=$(cd / && "${lister[@]}" \
         find "$archive_dir" -maxdepth 1 -type f \
              \( -name "${container}-*.netlog.json" \
@@ -9124,9 +9133,30 @@ if [ "$MODE" = "remove" ]; then
         ! grep -qxF -- "$container" <<< "$listed" || echo stopped
     }
 
-    project_has_route_yamls() {
+    # Can a Container, a volume or a file of Boxa have this name? A typed name or
+    # one of projects.json can also lead to another directory. The same characters
+    # as in boxa::project_lock_acquire.
+    is_object_name() { [[ "$1" != *[!A-Za-z0-9_.-]* ]]; }
+
+    # Set _BOXA_REMOVE_VOLUMES to the names of all volumes of Boxa. Fails when
+    # Docker does not answer, so that no missing answer looks like no volume.
+    read_removal_volumes() {
+        _BOXA_REMOVE_VOLUMES="$(docker volume ls -q --filter "name=boxa-")"
+    }
+
+    # Print the volumes of a name that are in _BOXA_REMOVE_VOLUMES.
+    project_volumes() {
+        local suffix volume
+        is_object_name "$1" || return 0
+        for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
+            volume="$(boxa::volume_name "$1" "$suffix")"
+            ! grep -qxF -- "$volume" <<< "$_BOXA_REMOVE_VOLUMES" || printf '%s\n' "$volume"
+        done
+    }
+
+    project_route_yamls() {
         local project="$1" f base suffix prefix
-        [ -d "$TRAEFIK_CONFIG_DIR" ] || return 1
+        is_object_name "$project" || return 0
         for f in "$TRAEFIK_CONFIG_DIR/boxa-${project}-"*.yml \
                 "$TRAEFIK_CONFIG_DIR/boxa-${project}-"*.yml.pre-https-backup; do
             [ -f "$f" ] || continue
@@ -9136,31 +9166,24 @@ if [ "$MODE" = "remove" ]; then
             suffix="${base##*-}"
             case "$suffix" in ''|*[!0-9]*) continue ;; esac
             prefix="${base%-*}"
-            [ "$prefix" = "boxa-${project}" ] && return 0
+            [ "$prefix" != "boxa-${project}" ] || printf '%s\n' "$f"
         done
-        return 1
     }
 
-    project_has_https_artifacts() {
+    project_https_artifacts() {
         local project="$1" artifact
+        is_object_name "$project" || return 0
         for artifact in "$BOXA_CERTS_DIR/${project}.pem" \
                 "$BOXA_CERTS_DIR/${project}.key" \
                 "$BOXA_CERTS_DIR/${project}.meta" \
                 "$BOXA_CERT_TLS_DIR/${project}-tls.yml"; do
-            [ ! -e "$artifact" ] || return 0
+            [ ! -e "$artifact" ] || printf '%s\n' "$artifact"
         done
-        return 1
     }
 
+    # Run read_removal_volumes first.
     project_has_data() {
-        local project="$1" suffix
-        for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
-            if docker volume inspect "$(boxa::volume_name "$project" "$suffix")" \
-                    >/dev/null 2>&1; then
-                return 0
-            fi
-        done
-        project_has_route_yamls "$project" || project_has_https_artifacts "$project"
+        [ -n "$(project_volumes "$1"; project_route_yamls "$1"; project_https_artifacts "$1")" ]
     }
 
     # Remove a Container that was stopped when it was checked. Never by force:
@@ -9192,21 +9215,21 @@ if [ "$MODE" = "remove" ]; then
         return 1
     }
 
+    # Delete the volumes in _BOXA_REMOVE_VOLUMES and the files of a name.
     # Fails when a volume could not be deleted, and then leaves the rest of the
     # Project as it is, so that the removal can be run again.
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_project_artifacts() {
-        local proj="$1" suffix vol volumes reason volume_count=0 archive_output
+        local proj="$1" vol reason volume_count=0 archive_output
         local volume_failed=false archive_rc
         _BOXA_REMOVE_ARTIFACT_FOUND=false
         _BOXA_REMOVE_LOGS_UNKNOWN=false
-        if ! volumes="$(docker volume ls -q --filter "name=boxa-")"; then
-            echo "  ERROR: Docker did not list the volumes. No data of the Project was deleted." >&2
-            return 1
+        if ! is_object_name "$proj"; then
+            echo "  Note: no volumes and files for $proj, they cannot have this name."
+            return 0
         fi
-        for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
-            vol="$(boxa::volume_name "$proj" "$suffix")"
-            grep -qxF -- "$vol" <<< "$volumes" || continue
+        while IFS= read -r vol; do
+            [ -n "$vol" ] || continue
             removal_goes_on || return 1
             if reason="$(docker volume rm "$vol" 2>&1)"; then
                 echo "  Removed volume: $vol"
@@ -9216,7 +9239,7 @@ if [ "$MODE" = "remove" ]; then
                 echo "  ERROR: volume $vol could not be deleted: ${reason#Error response from daemon: }" >&2
                 volume_failed=true
             fi
-        done
+        done <<< "$(project_volumes "$proj")"
         if [ "$volume_failed" = true ]; then
             echo "  The settings of the Project stay. Run the removal again when the cause is gone." >&2
             return 1
@@ -9224,7 +9247,7 @@ if [ "$MODE" = "remove" ]; then
         [ "$volume_count" -gt 0 ] \
             || echo "  Note: no volumes for project $proj."
         removal_goes_on || return 1
-        if project_has_route_yamls "$proj"; then
+        if [ -n "$(project_route_yamls "$proj")" ]; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             echo "  Removed Traefik route files"
         else
@@ -9232,7 +9255,7 @@ if [ "$MODE" = "remove" ]; then
         fi
         _boxa::remove_project_route_yamls "$proj" || true
         removal_goes_on || return 1
-        if project_has_https_artifacts "$proj"; then
+        if [ -n "$(project_https_artifacts "$proj")" ]; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             echo "  Removed HTTPS artifacts"
         else
@@ -9254,7 +9277,7 @@ if [ "$MODE" = "remove" ]; then
         esac
     }
 
-    # Find projects that have per-project volumes. Both the match and the
+    # Print the names that _BOXA_REMOVE_VOLUMES has volumes of. Both the match and the
     # suffix strip are derived from BOXA_PROJECT_VOLUME_SUFFIXES, so adding a
     # suffix (e.g. ADR 0037's `jobs`) needs no edit here.
     list_projects_with_volumes() {
@@ -9263,16 +9286,27 @@ if [ "$MODE" = "remove" ]; then
             IFS='|'
             printf '%s' "${BOXA_PROJECT_VOLUME_SUFFIXES[*]}"
         )"
-        docker volume ls -q --filter "name=boxa-" 2>/dev/null \
+        printf '%s\n' "$_BOXA_REMOVE_VOLUMES" \
             | grep -E -- "$(boxa::project_volume_regex)" \
             | sed -E "s/^boxa-//;s/-($suffix_alternation)\$//" \
             | sort -u || true
     }
 
+    # Fails when Docker does not answer: a list with a gap looks complete.
     list_removal_targets() {
-        local name path row
+        local name path row containers container what=""
         local -A registered_paths=() targets=()
 
+        if ! read_removal_volumes; then
+            what="the volumes"
+        elif ! containers="$(docker ps --filter 'name=^boxa-' --format '{{.Names}}')"; then
+            what="the running Containers"
+        fi
+        if [ -n "$what" ]; then
+            echo "ERROR: Docker did not list $what, so it is not known which Projects there are. Nothing was deleted." >&2
+            echo "  When Docker answers, run again: boxa remove" >&2
+            return 1
+        fi
         while IFS= read -r name; do
             [ -n "$name" ] && targets["$name"]=1
         done < <(list_projects_with_volumes)
@@ -9283,10 +9317,23 @@ if [ "$MODE" = "remove" ]; then
             [ -n "$name" ] && targets["$name"]=1
             [[ "$path" == /* ]] && registered_paths["$path"]=1
         done < <(_boxa::project_registry_rows)
+        while IFS= read -r container; do
+            [ -n "$container" ] || continue
+            if ! path="$(_boxa::container_project_path "$container")"; then
+                echo "ERROR: Docker did not say which Project $container belongs to. Nothing was deleted." >&2
+                echo "  When Docker answers, run again: boxa remove" >&2
+                return 1
+            fi
+            [[ "$path" != /* ]] || [ -n "${registered_paths[$path]:-}" ] || targets["$path"]=1
+        done <<< "$(filter_user_containers <<< "$containers")"
         while IFS= read -r path; do
             [[ "$path" == /* ]] || continue
             [ -n "${registered_paths[$path]:-}" ] || targets["$path"]=1
-        done < <(_boxa::forge_known_project_paths)
+        done < <(
+            # The running Containers are read above, where a missing answer counts.
+            unset -f _boxa::forge_project_targets
+            _boxa::forge_known_project_paths
+        )
         printf '%s\n' "${!targets[@]}" | sed '/^$/d' | sort
     }
 
@@ -9386,39 +9433,140 @@ if [ "$MODE" = "remove" ]; then
         esac
     }
 
-    # Find what a name or a path stands for. Sets _BOXA_REMOVE_TARGET (the name
-    # that owns the data), _BOXA_REMOVE_NAMES (that name and the one in
-    # projects.json, when it is another) and _BOXA_REMOVE_PATHS. Deletes nothing.
-    resolve_removal_target() {
-        local requested="$1" target mapping_name="" legacy_match=false
-        local suffix path_token
-        local -a paths=() path_tokens=()
+    # Set _BOXA_REMOVE_SIGNS to what exists for exactly this name, one item each,
+    # _BOXA_REMOVE_ROWS to the registered paths among it, _BOXA_REMOVE_HAS_DATA to true
+    # when there is anything else, and _BOXA_REMOVE_LISTED to true when the list of
+    # `boxa remove` has the name.
+    # Agent-browser logs do not count: to list them can need sudo. Fails with a
+    # message when Docker does not answer.
+    # Usage: find_removal_signs <name> <what was typed>
+    find_removal_signs() {
+        local name="$1" state item unanswered=""
+        _BOXA_REMOVE_SIGNS=()
+        _BOXA_REMOVE_ROWS=()
+        _BOXA_REMOVE_LISTED=false
+        if is_object_name "$name"; then
+            if ! state="$(project_container_state "$name")"; then
+                unanswered=Containers
+            elif ! read_removal_volumes; then
+                unanswered=volumes
+            fi
+            if [ -n "$unanswered" ]; then
+                echo "ERROR: Docker did not say which $unanswered exist for $name, so it is not known what the name $2 stands for. Nothing was deleted." >&2
+                echo "  When Docker answers, run the same command again." >&2
+                return 1
+            fi
+            [ -z "$state" ] || _BOXA_REMOVE_SIGNS+=("the Container boxa-$name")
+            while IFS= read -r item; do
+                [ -n "$item" ] || continue
+                _BOXA_REMOVE_SIGNS+=("the volume $item")
+                _BOXA_REMOVE_LISTED=true
+            done <<< "$(project_volumes "$name")"
+        fi
+        while IFS= read -r item; do
+            [ -z "$item" ] || _BOXA_REMOVE_SIGNS+=("the route file $item")
+        done <<< "$(project_route_yamls "$name")"
+        while IFS= read -r item; do
+            [ -z "$item" ] || _BOXA_REMOVE_SIGNS+=("the HTTPS file $item")
+        done <<< "$(project_https_artifacts "$name")"
+        _BOXA_REMOVE_HAS_DATA=false
+        [ "${#_BOXA_REMOVE_SIGNS[@]}" -eq 0 ] || _BOXA_REMOVE_HAS_DATA=true
+        while IFS= read -r item; do
+            _boxa::decode_project_registry_path_token "$item" || return 1
+            _BOXA_REMOVE_ROWS+=("$_BOXA_PROJECT_REGISTRY_PATH")
+            _BOXA_REMOVE_SIGNS+=("the registered path $(printable_path "$_BOXA_PROJECT_REGISTRY_PATH")")
+            _BOXA_REMOVE_LISTED=true
+        done < <(registry_path_tokens_for_name "$name")
+    }
 
+    # `boxa remove a_b` can mean the Project a-b, whose folder is a_b, or old data
+    # that has exactly the typed name. Set _BOXA_REMOVE_TARGET to the only one that
+    # has something, or to the Project when the typed name has nothing. Fails with
+    # a message when both have something or Docker does not answer.
+    #
+    # One case is not two owners: a folder a_b whose data has the old name, while
+    # the later start registered the folder as a-b. Then _BOXA_REMOVE_SAME_FOLDER is
+    # true and the target is the typed name. The proof is that a-b has nothing but
+    # rows of projects.json and the folder of each is named exactly a_b.
+    # Usage: resolve_converted_name <typed name> <converted name>
+    resolve_converted_name() {
+        local given="$1" converted="$2" listed same_folder path
+        local -a typed_signs=()
+
+        _BOXA_REMOVE_TARGET="$converted"
+        _BOXA_REMOVE_SAME_FOLDER=false
+        find_removal_signs "$given" "$given" || return 1
+        [ "${#_BOXA_REMOVE_SIGNS[@]}" -gt 0 ] || return 0
+        typed_signs=("${_BOXA_REMOVE_SIGNS[@]}")
+        listed="$_BOXA_REMOVE_LISTED"
+        same_folder="$_BOXA_REMOVE_HAS_DATA"
+        find_removal_signs "$converted" "$given" || return 1
+        if [ "${#_BOXA_REMOVE_SIGNS[@]}" -eq 0 ]; then
+            _BOXA_REMOVE_TARGET="$given"
+            return 0
+        fi
+        [ "$_BOXA_REMOVE_HAS_DATA" = false ] || same_folder=false
+        for path in "${_BOXA_REMOVE_ROWS[@]}"; do
+            [ "${path##*/}" = "$given" ] || same_folder=false
+        done
+        if [ "$same_folder" = true ]; then
+            _BOXA_REMOVE_TARGET="$given"
+            _BOXA_REMOVE_SAME_FOLDER=true
+            return 0
+        fi
+        {
+            echo "ERROR: The name $given fits two names, $given and $converted, and both have something to delete. Nothing was deleted."
+            echo "  $given, exactly as typed, has:"
+            printf '    - %s\n' "${typed_signs[@]}"
+            echo "  $converted, the name of the Project in a folder $given, has:"
+            printf '    - %s\n' "${_BOXA_REMOVE_SIGNS[@]}"
+            echo "  To remove the Project $converted: boxa remove $converted"
+            if [ "$listed" = true ]; then
+                echo "  To remove only $given: boxa remove, and choose $given in the list"
+            else
+                echo "  The list of boxa remove does not have $given, because it has no volume and no registered path."
+                echo "  To remove only $given: look at what is named above for it and delete that yourself."
+            fi
+        } >&2
+        return 1
+    }
+
+    # Find what a name or a path stands for. Sets _BOXA_REMOVE_TARGET (the name
+    # that owns the data), _BOXA_REMOVE_NAMES (the names that the lock covers: that
+    # one, or the typed and the converted name), _BOXA_REMOVE_PATHS and
+    # _BOXA_REMOVE_AGAIN (the command to repeat). Only a typed name is converted. An
+    # entry of the list is exactly that name. Deletes nothing.
+    resolve_removal_target() {
+        local requested="$1" target path_token
+        local -a names=() paths=() path_tokens=()
+
+        _BOXA_REMOVE_AGAIN=(boxa remove "$requested")
+        _BOXA_REMOVE_SAME_FOLDER=false
         if [[ "$requested" == /* ]]; then
             target="$(registry_name_for_path "$requested" 2>/dev/null || true)"
             if [ -z "$target" ]; then
                 boxa::names_from_path "$requested"
                 target="$BOXA_PROJECT_NAME"
             fi
+            names=("$target")
             paths=("$requested")
         else
-            target="$requested"
-            for suffix in "${BOXA_PROJECT_VOLUME_SUFFIXES[@]}"; do
-                if docker volume inspect "boxa-${requested}-${suffix}" \
-                        >/dev/null 2>&1; then
-                    legacy_match=true
-                    break
-                fi
-            done
             boxa::names_from_token "$requested"
-            mapping_name="$BOXA_PROJECT_NAME"
-            if [ "$legacy_match" = false ]; then
-                target="$mapping_name"
+            target="$requested"
+            names=("$requested")
+            if [ "$BOXA_PROJECT_NAME" != "$requested" ]; then
+                # Typed again, it could be converted to another target by then.
+                _BOXA_REMOVE_AGAIN=(boxa remove)
+                if [ "$removal_from_list" = false ]; then
+                    names+=("$BOXA_PROJECT_NAME")
+                    resolve_converted_name "$requested" "$BOXA_PROJECT_NAME" || return 1
+                    target="$_BOXA_REMOVE_TARGET"
+                fi
             fi
             mapfile -t path_tokens < <(
-                registry_path_tokens_for_name "$mapping_name"
-                [ "$mapping_name" = "$target" ] \
-                    || registry_path_tokens_for_name "$target"
+                [ "$_BOXA_REMOVE_SAME_FOLDER" = false ] \
+                    || registry_path_tokens_for_name "$BOXA_PROJECT_NAME"
+                registry_path_tokens_for_name "$target"
             )
             for path_token in "${path_tokens[@]}"; do
                 _boxa::decode_project_registry_path_token "$path_token" \
@@ -9427,28 +9575,26 @@ if [ "$MODE" = "remove" ]; then
             done
         fi
         _BOXA_REMOVE_TARGET="$target"
-        _BOXA_REMOVE_NAMES=("$target")
-        [ -z "$mapping_name" ] || [ "$mapping_name" = "$target" ] \
-            || _BOXA_REMOVE_NAMES+=("$mapping_name")
+        _BOXA_REMOVE_NAMES=("${names[@]}")
         _BOXA_REMOVE_PATHS=("${paths[@]}")
     }
 
-    # Look up the Container under every name of the resolved Project. Sets
-    # _BOXA_REMOVE_RUNNING and _BOXA_REMOVE_STOPPED to the Containers found.
+    # Look up the Container of the resolved Project. Sets _BOXA_REMOVE_RUNNING or
+    # _BOXA_REMOVE_STOPPED to it, when there is one.
     find_removal_containers() {
-        local name state
+        local name="$_BOXA_REMOVE_TARGET" state
         _BOXA_REMOVE_RUNNING=()
         _BOXA_REMOVE_STOPPED=()
-        for name in "${_BOXA_REMOVE_NAMES[@]}"; do
-            if ! state="$(project_container_state "$name")"; then
-                echo "ERROR: Docker did not say whether Container boxa-$name is running. No data of the Project was deleted." >&2
-                return 1
-            fi
-            case "$state" in
-                running) _BOXA_REMOVE_RUNNING+=("boxa-$name") ;;
-                stopped) _BOXA_REMOVE_STOPPED+=("boxa-$name") ;;
-            esac
-        done
+        # No Container can have such a name.
+        is_object_name "$name" || return 0
+        if ! state="$(project_container_state "$name")"; then
+            echo "ERROR: Docker did not say whether Container boxa-$name is running. No data of the Project was deleted." >&2
+            return 1
+        fi
+        case "$state" in
+            running) _BOXA_REMOVE_RUNNING=("boxa-$name") ;;
+            stopped) _BOXA_REMOVE_STOPPED=("boxa-$name") ;;
+        esac
     }
 
     # Resolve a name or a path and set _BOXA_REMOVE_SNAPSHOT to all it stands for
@@ -9493,6 +9639,9 @@ if [ "$MODE" = "remove" ]; then
         if [[ "$entry" != /* ]]; then
             echo "This data of the Project $entry is deleted:"
             project_data_list
+        elif ! read_removal_volumes; then
+            echo "ERROR: Docker did not list the volumes, so it is not known what is deleted for $(printable_path "$entry"). Nothing was deleted." >&2
+            return 1
         elif project_has_data "$_BOXA_REMOVE_TARGET"; then
             # Data is kept by name, so another path can have the same.
             echo "This is deleted for $entry, with the data of the Project $_BOXA_REMOVE_TARGET:"
@@ -9559,7 +9708,8 @@ if [ "$MODE" = "remove" ]; then
 
     # Take the lock of the Project, so that no start and no `boxa stop --clean` of
     # it runs meanwhile, and delete what choose_removal chose. The lock covers
-    # every name whose data or settings are deleted.
+    # every name whose data or settings are deleted, and for a name that was typed
+    # and converted both names.
     #
     # Returns 2 when there is nothing to remove, 1 for every other failure.
     # `set -e` is off in here, because the callers look at the result: every
@@ -9567,15 +9717,20 @@ if [ "$MODE" = "remove" ]; then
     # Usage: remove_chosen <name or path>
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_chosen() {
-        local requested="$1" path status=0
-        local -a lock_names=("${_BOXA_REMOVE_NAMES[@]}")
+        local requested="$1" name path status=0
+        local -a lock_names=()
 
+        for name in "${_BOXA_REMOVE_NAMES[@]}"; do
+            # Only settings can have another name, and a start never locks it.
+            is_object_name "$name" || name="$(boxa::sanitize "$name")"
+            lock_names+=("$name")
+        done
         for path in "${_BOXA_REMOVE_CHOSEN[@]}"; do
             lock_names+=("$(boxa::sanitize "$(basename -- "$path")")")
         done
         removal_goes_on || return 1
         if ! boxa::project_lock_acquire remove "${lock_names[@]}"; then
-            boxa::project_lock_explain "Nothing was deleted." boxa remove "$requested"
+            boxa::project_lock_explain "Nothing was deleted." "${_BOXA_REMOVE_AGAIN[@]}"
             return 1
         fi
         remove_locked_target "$requested" "$_BOXA_REMOVE_CONFIRMED" "${_BOXA_REMOVE_CHOSEN[@]}" \
@@ -9642,13 +9797,13 @@ if [ "$MODE" = "remove" ]; then
         done
         if ! removal_confirmed "$confirmed"; then
             echo "ERROR: $(printable_path "$requested") stands for another Container, name or path than before. Nothing was deleted." >&2
-            echo "  Look at it and run again: boxa remove$(printf ' %q' "$requested")" >&2
+            echo "  Look at it and run again:$(printf ' %q' "${_BOXA_REMOVE_AGAIN[@]}")" >&2
             return 1
         fi
         # The same names and paths can have new data by now.
         if ! boxa::project_lock_unchanged; then
             echo "ERROR: another boxa command worked with $(printable_path "$requested") after you chose it, so its data can be new. Nothing was deleted." >&2
-            echo "  Look at it and choose again: boxa remove$(printf ' %q' "$requested")" >&2
+            echo "  Look at it and choose again:$(printf ' %q' "${_BOXA_REMOVE_AGAIN[@]}")" >&2
             return 1
         fi
         for path in "${paths[@]}"; do
@@ -9658,6 +9813,10 @@ if [ "$MODE" = "remove" ]; then
             fi
         done
         echo "Removing data for project: $target"
+        if ! read_removal_volumes; then
+            echo "  ERROR: Docker did not list the volumes. No data of the Project was deleted." >&2
+            return 1
+        fi
         # The Container holds the volumes, so it goes first.
         for container in "${_BOXA_REMOVE_STOPPED[@]}"; do
             remove_stopped_container "$container" || return 1
@@ -9696,13 +9855,16 @@ if [ "$MODE" = "remove" ]; then
     # Before anything is looked up: see remove_locked_target.
     boxa::project_lock_look
 
+    # A name of the list below is never converted.
+    removal_from_list=false
     if [ -n "$PROJECT_FILTER" ]; then
         choose_removal "$PROJECT_FILTER" || exit 1
         remove_guarded remove_chosen "$PROJECT_FILTER"
     fi
 
     # Interactive: union volume-backed Projects with every path-keyed store.
-    removal_targets=$(list_removal_targets)
+    removal_from_list=true
+    removal_targets=$(list_removal_targets) || exit 1
     if [ -z "$removal_targets" ]; then
         echo "No boxa project data."
         exit 0
@@ -9732,12 +9894,12 @@ if [ "$MODE" = "remove" ]; then
         removal_header+=$'\n'"  - its ssh-agent"
         removal_header+=$'\n'"The files of the Projects stay."
         # What each of them stands for now, so that nothing else is deleted after
-        # the answer. One that cannot be resolved is reported when its turn comes.
+        # the answer.
         declare -A removal_snapshots=()
         mapfile -t removal_target_list <<< "$removal_targets"
         for proj in "${removal_target_list[@]}"; do
-            read_removal "$proj" 2>/dev/null || true
-            removal_snapshots["$proj"]="${_BOXA_REMOVE_SNAPSHOT:-unresolved}"
+            read_removal "$proj" || exit 1
+            removal_snapshots["$proj"]="$_BOXA_REMOVE_SNAPSHOT"
         done
     else
         removal_answer="$selected"

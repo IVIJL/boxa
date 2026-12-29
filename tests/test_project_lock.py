@@ -514,8 +514,13 @@ class ProjectLockTest(BoxaPtyTestCase):
                 self.assertEqual(self._refused(args)[0], 1)
                 self._go_on(start)
                 self._forget("my-app")
-        # The old data alone, without a path, is another lock.
+        # The old data alone, without a path and without files of my-app, is
+        # another lock.
         self._register({})
+        for directory in (self.dynamic, self.certs):
+            for name in os.listdir(directory):
+                if "my-app" in name:
+                    os.unlink(os.path.join(directory, name))
         start = self._held(r"^run -d --name boxa-other ", [self._project("other")])
         code, output = self._run(["remove", "my_app"])
         self.assertEqual(code, 0, output)
@@ -653,7 +658,7 @@ class ProjectLockTest(BoxaPtyTestCase):
         project = self._project("app")
         self._data("app", project)
         self._container("boxa-app", "exited", project)
-        remove = self._held(r"^volume ls", ["remove", "app"])
+        remove = self._held(r"^volume rm boxa-app-docker", ["remove", "app"])
         # The Container is gone by now, so make the race: it is back.
         self._container("boxa-app", "exited", project)
         self.assertEqual(self._refused(["app"])[0], 1)
@@ -1008,7 +1013,7 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")
         self._container("boxa_traefik")
 
         self._container("boxa-app", "exited", project)
-        remove = self._held(r"^volume ls", ["remove", "app"])
+        remove = self._held(r"^volume rm boxa-app-docker", ["remove", "app"])
         self._container("boxa-app", "exited", project)
         code, output = self._refused(install)
         self.assertEqual(code, 1, output)

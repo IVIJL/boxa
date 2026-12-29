@@ -1,6 +1,7 @@
 #!/bin/bash
 # Plain-bash integration assertions for `boxa remove` Project-state cleanup.
-# Usage: bash tests/remove.sh
+# Usage: bash tests/remove.sh [names]
+# `names` runs only the section "Two similar names".
 # The picker of `boxa remove` without a name needs a terminal, see
 # tests/test_remove_pty.py.
 
@@ -22,6 +23,11 @@ cp -R "$SCRIPT_DIR/../config" "$TEST_BOXA_DIR/config"
 
 cat > "$_TMPROOT/bin/docker" <<'STUB'
 #!/bin/bash
+# A regular expression for the questions that get no answer.
+if [ -n "${BOXA_REMOVE_TEST_FAILS:-}" ] && [[ "$*" =~ $BOXA_REMOVE_TEST_FAILS ]]; then
+    echo "Cannot connect to the Docker daemon" >&2
+    exit 1
+fi
 case "${1:-}" in
     volume)
         case "${2:-}" in
@@ -53,9 +59,12 @@ case "${1:-}" in
             echo "Cannot connect to the Docker daemon" >&2
             exit 1
         fi
-        # Lines of "name state". Without -a Docker leaves out the stopped ones.
+        # Lines of "name state". Without -a Docker leaves out the stopped ones. The
+        # filter is a regular expression.
+        [[ "$*" =~ name=([^ ]*) ]] || exit 0
+        pattern="${BASH_REMATCH[1]}"
         while read -r name state; do
-            [[ " $* " == *" name=^$name$ "* ]] || continue
+            [[ "$name" =~ $pattern ]] || continue
             case "$state" in
                 exited|created) [[ " $* " == *" -a "* ]] || continue ;;
             esac
@@ -97,6 +106,17 @@ if [ "$1" = find ] && [ -n "$(find . -prune ! -perm -001)" ]; then
 fi
 STUB
 
+# The entry of a lock is a link, so this is the time between the first look and the
+# lock: a name in $BOXA_REMOVE_TEST_RACE gets a volume.
+cat > "$_TMPROOT/bin/ln" <<'STUB'
+#!/bin/bash
+if [ -s "$BOXA_REMOVE_TEST_RACE" ] && [[ "$*" == *project-locks* ]]; then
+    echo "boxa-$(cat "$BOXA_REMOVE_TEST_RACE")-history" >> "$BOXA_REMOVE_TEST_VOLUMES"
+    : > "$BOXA_REMOVE_TEST_RACE"
+fi
+exec /bin/ln "$@"
+STUB
+
 cat > "$_TMPROOT/bin/flock" <<'STUB'
 #!/bin/bash
 if [ -d "$BOXA_REMOVE_TEST_FORGE_LOCK" ] \
@@ -113,12 +133,13 @@ if [ -n "${BOXA_REMOVE_TEST_REGISTER_ON_LOCK:-}" ]; then
 fi
 STUB
 chmod +x "$TEST_BOXA_DIR/docker-run.sh" "$_TMPROOT/bin/docker" \
-    "$_TMPROOT/bin/flock" "$_TMPROOT/bin/sudo"
+    "$_TMPROOT/bin/flock" "$_TMPROOT/bin/sudo" "$_TMPROOT/bin/ln"
 
 export BOXA_REMOVE_TEST_VOLUMES="$_TMPROOT/volumes"
 export BOXA_REMOVE_TEST_REMOVED_VOLUMES="$_TMPROOT/removed-volumes"
 export BOXA_REMOVE_TEST_CONTAINERS="$_TMPROOT/containers"
 export BOXA_REMOVE_TEST_ORDER="$_TMPROOT/order"
+export BOXA_REMOVE_TEST_RACE="$_TMPROOT/race"
 export BOXA_REMOVE_TEST_FORGE_LOCK="$TEST_CONFIG/forge.conf.lock"
 export BOXA_REMOVE_TEST_SSH_LOCK="$TEST_CONFIG/ssh-key-registry.lock"
 export BOXA_REMOVE_TEST_PROJECT_LOCK_ORDER="$_TMPROOT/project-lock-order"
@@ -172,6 +193,8 @@ reset_stores() {
     : > "$BOXA_REMOVE_TEST_PROJECT_LOCK_ORDER"
     : > "$BOXA_REMOVE_TEST_CONTAINERS"
     : > "$BOXA_REMOVE_TEST_ORDER"
+    : > "$BOXA_REMOVE_TEST_RACE"
+    unset BOXA_REMOVE_TEST_FAILS
     unset BOXA_REMOVE_TEST_RM BOXA_REMOVE_TEST_HELD_VOLUME
     unset BOXA_REMOVE_TEST_DOCKER_DOWN
     unset BOXA_REMOVE_TEST_REGISTER_ON_LOCK
@@ -182,6 +205,357 @@ write_projects() {
     printf '{"version":1,"projects":%s}\n' "$body" \
         > "$TEST_CONFIG/projects.json"
 }
+
+finish() {
+    if [ "$fail_count" -gt 0 ]; then
+        printf '\n%d test(s) failed.\n' "$fail_count"
+        exit 1
+    fi
+    printf '\nAll remove tests passed.\n'
+    exit 0
+}
+
+# === Two similar names =======================================================
+# A typed name that is converted, such as `a_b`, can mean the Project a-b or data
+# with exactly the typed name. The list without a name needs a terminal, see
+# tests/test_remove_pty.py.
+
+ROUTES="$TEST_CONFIG/traefik/dynamic"
+CERTS="$TEST_CONFIG/certs"
+LOCKS="$TEST_HOME/.local/state/boxa/project-locks"
+name_pids=()
+trap 'kill ${name_pids[@]+"${name_pids[@]}"} 2>/dev/null; rm -rf "$_TMPROOT"' EXIT
+
+reset_names() {
+    reset_stores
+    rm -rf "$LOCKS"
+    mkdir -p "$ROUTES" "$CERTS"
+    write_projects '{}'
+}
+
+# Register a path. Usage: register <path> <name>
+register() {
+    jq --arg path "$1" --arg name "$2" '.projects[$path] = {name: $name, lastSeen: "now"}' \
+        "$TEST_CONFIG/projects.json" > "$_TMPROOT/projects"
+    cp "$_TMPROOT/projects" "$TEST_CONFIG/projects.json"
+}
+
+# Give a name something of each kind. Usage: give <name> <kind>...
+give() {
+    local name="$1" kind
+    shift
+    for kind in "$@"; do
+        case "$kind" in
+            container) echo "boxa-$name exited" >> "$BOXA_REMOVE_TEST_CONTAINERS" ;;
+            volumes) printf '%s\n' "boxa-$name-history" "boxa-$name-docker" >> "$BOXA_REMOVE_TEST_VOLUMES" ;;
+            row) register "/work/$name" "$name" ;;
+            route) echo route > "$ROUTES/boxa-$name-3000.yml" ;;
+            https) echo cert > "$CERTS/$name.pem" ;;
+            settings)
+                printf '[/work/%s]\nforge = on\n' "$name" >> "$TEST_CONFIG/forge.conf"
+                printf '[/work/%s]\ngate = on\n' "$name" >> "$TEST_CONFIG/ssh.conf"
+                printf '[/work/%s]\nkey = /keys/one\n' "$name" >> "$TEST_CONFIG/ssh-key-registry"
+                ;;
+        esac
+    done
+}
+
+# The Containers, the volumes and every file below the home directory, also the
+# locks and the ssh-agents, with inode, time, target of a link and contents. Without
+# the shared configuration, which every command of boxa prepares first.
+names_state() {
+    cat "$BOXA_REMOVE_TEST_CONTAINERS" "$BOXA_REMOVE_TEST_VOLUMES"
+    find "$TEST_HOME" -path "$TEST_CONFIG/shared" -prune -o ! -type d -printf '%p %y %i %T@ %l\n' | sort
+    find "$TEST_HOME" -path "$TEST_CONFIG/shared" -prune -o -type f -exec cksum {} + | sort
+}
+
+# Sets $output and $rc.
+remove_name() {
+    output="$(run_boxa remove "$@" 2>&1 </dev/null)"
+    rc=$?
+}
+removals() { tr '\n' '|' < "$BOXA_REMOVE_TEST_ORDER"; }
+
+assert_nothing_done() {
+    local label="$1" before="$2"
+    assert_eq "$label: exit status" 1 "$rc"
+    assert_eq "$label: Docker is not asked to remove anything" "" "$(removals)"
+    assert_eq "$label: everything is as before" "$before" "$(names_state)"
+}
+assert_refused() {
+    local label="$1" typed="$2" before="$3" found="$4"
+    assert_nothing_done "$label" "$before"
+    assert_contains "$label: both names are named" \
+        "ERROR: The name $typed fits two names, $typed and a-b, and both have something to delete. Nothing was deleted." \
+        "$output"
+    assert_contains "$label: what the Project has" $'\n'"    - $found"$'\n' "$output"
+    assert_contains "$label: the way to the Project" \
+        $'\n'"  To remove the Project a-b: boxa remove a-b"$'\n' "$output"
+    assert_eq "$label: no picker, and no command that converts the name" "" \
+        "$(grep -F -e Cancel -e Purge -e "boxa remove $typed" <<< "$output")"
+}
+
+# One kind on the side of the Project, volumes under the typed name.
+for case in "a_b container" "a_b volumes" "a_b row" "a_b route" "a_b https" \
+        "a.b container" "a.b volumes" "a.b row"; do
+    read -r typed kind <<< "$case"
+    reset_names
+    give "$typed" volumes
+    give a-b "$kind"
+    case "$kind" in
+        container) found="the Container boxa-a-b" ;;
+        volumes) found="the volume boxa-a-b-docker" ;;
+        row) found="the registered path /work/a-b" ;;
+        route) found="the route file $ROUTES/boxa-a-b-3000.yml" ;;
+        https) found="the HTTPS file $CERTS/a-b.pem" ;;
+    esac
+    before="$(names_state)"
+    remove_name "$typed"
+    assert_refused "$typed has volumes, a-b only $kind" "$typed" "$before" "$found"
+    assert_contains "$typed has volumes, a-b only $kind: the way to the typed name" \
+        $'\n'"  To remove only $typed: boxa remove, and choose $typed in the list" "$output"
+done
+
+# One kind under the typed name, the Project complete.
+for kind in container row route https; do
+    reset_names
+    give a_b "$kind"
+    give a-b container volumes row route https settings
+    before="$(names_state)"
+    remove_name a_b
+    assert_refused "a_b has only $kind, a-b all" a_b "$before" "the Container boxa-a-b"
+    # The list has only names with a volume or a registered path.
+    offered="$(grep -c "and choose a_b in the list" <<< "$output")"
+    missing="$(grep -c "The list of boxa remove does not have a_b" <<< "$output")"
+    [ "$kind" = row ] && expected="1 0" || expected="0 1"
+    assert_eq "a_b has only $kind, a-b all: the way to the typed name" "$expected" "$offered $missing"
+done
+
+# Everything on both sides, a living ssh-agent for each path and used locks.
+name_agent() {
+    HOME="$TEST_HOME" bash -c 'source "$1/lib/ssh.sh"; _boxa::ssh_ensure_project_agent "$2" >&2 && echo "$SSH_AGENT_PID"' \
+        _ "$TEST_BOXA_DIR" "$1" 2>/dev/null
+}
+living() {
+    local pid
+    for pid in "$@"; do ! kill -0 "$pid" 2>/dev/null || printf 'alive '; done
+}
+unset BOXA_SSH_AGENTS_DIR BOXA_AGENT_SOCKET_DIR BOXA_AGENT_SOCKET BOXA_AGENT_SSH_ENV
+reset_names
+give a_b volumes
+remove_name a_b
+: > "$BOXA_REMOVE_TEST_ORDER"
+for name in a_b a-b; do give "$name" container volumes row route https settings; done
+name_pids=("$(name_agent /work/a_b)" "$(name_agent /work/a-b)")
+before="$(names_state)"
+remove_name a_b
+assert_nothing_done "all on both sides" "$before"
+assert_eq "all on both sides: the state has the locks of both names" 2 \
+    "$(grep -cE '/p-a[-_]b/generation ' <<< "$before")"
+assert_eq "all on both sides: both ssh-agents still run" "alive alive " "$(living "${name_pids[@]}")"
+assert_eq "all on both sides: the whole refusal" \
+    "ERROR: The name a_b fits two names, a_b and a-b, and both have something to delete. Nothing was deleted.
+  a_b, exactly as typed, has:
+    - the Container boxa-a_b
+    - the volume boxa-a_b-history
+    - the volume boxa-a_b-docker
+    - the route file $ROUTES/boxa-a_b-3000.yml
+    - the HTTPS file $CERTS/a_b.pem
+    - the registered path /work/a_b
+  a-b, the name of the Project in a folder a_b, has:
+    - the Container boxa-a-b
+    - the volume boxa-a-b-history
+    - the volume boxa-a-b-docker
+    - the route file $ROUTES/boxa-a-b-3000.yml
+    - the HTTPS file $CERTS/a-b.pem
+    - the registered path /work/a-b
+  To remove the Project a-b: boxa remove a-b
+  To remove only a_b: boxa remove, and choose a_b in the list" "$output"
+
+# The way to the Project removes it alone. Then the typed name is the only one.
+remove_name a-b
+assert_eq "the exact name with both present: only its own is removed" \
+    "0 rm boxa-a-b|volume boxa-a-b-history|volume boxa-a-b-docker|" "$rc $(removals)"
+assert_eq "the exact name with both present: the other row, files and ssh-agent stay" \
+    "a_b route cert alive " "$(jq -r '.projects[].name' "$TEST_CONFIG/projects.json") $(cat \
+        "$ROUTES/boxa-a_b-3000.yml") $(cat "$CERTS/a_b.pem") $(living "${name_pids[@]}")"
+: > "$BOXA_REMOVE_TEST_ORDER"
+remove_name a_b
+assert_eq "the typed name alone is left: it is removed" \
+    "0 rm boxa-a_b|volume boxa-a_b-history|volume boxa-a_b-docker| 0 " \
+    "$rc $(removals) $(jq '.projects | length' "$TEST_CONFIG/projects.json") $(living "${name_pids[@]}")"
+
+# One folder a_b: its data has the old name, a later start registered it as a-b.
+same_folder() {
+    reset_names
+    give a_b volumes
+    register /work/a_b a-b
+    printf '[/work/a_b]\nforge = on\n' > "$TEST_CONFIG/forge.conf"
+    printf '[/work/a_b]\ngate = on\n' > "$TEST_CONFIG/ssh.conf"
+}
+same_folder
+name_pids=("$(name_agent /work/a_b)")
+remove_name a_b
+assert_eq "old data and the row of the same folder: removed as before" \
+    "0 Removing data for project: a_b
+  Removed volume: boxa-a_b-history
+  Removed volume: boxa-a_b-docker
+  Note: no Traefik route files.
+  Note: no HTTPS artifacts.
+  Note: no agent-browser archives.
+  Removed forge.conf section: /work/a_b
+  Removed ssh.conf section: /work/a_b
+  Note: no SSH key registry section for /work/a_b.
+  Removed projects.json entry: /work/a_b
+  Removed ssh-agent: /work/a_b" "$rc $output"
+assert_eq "old data and the row of the same folder: the lock covers both names" "p-a-b p-a_b " \
+    "$(find "$LOCKS" -name 'p-*' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')"
+# Less proof is a refusal: another folder with the same converted name, or a sign of
+# the converted name besides its rows.
+for more in folder container volumes route https; do
+    same_folder
+    found="the registered path /work/a_b"
+    if [ "$more" = folder ]; then
+        register /other/a.b a-b
+        found="the registered path /other/a.b"
+    else
+        give a-b "$more"
+    fi
+    before="$(names_state)"
+    remove_name a_b
+    assert_refused "old data and the row of the same folder, also $more" a_b "$before" "$found"
+done
+# A row under the typed name is no old data.
+reset_names
+register /elsewhere/a_b a_b
+register /work/a_b a-b
+before="$(names_state)"
+remove_name a_b
+assert_refused "two rows without data" a_b "$before" "the registered path /work/a_b"
+
+# Docker gives no answer.
+for question in volume ps "ps -a"; do
+    reset_names
+    [ "$question" = "ps -a" ] || give a_b volumes
+    give a-b container volumes row
+    before="$(names_state)"
+    export BOXA_REMOVE_TEST_FAILS="^$question "
+    remove_name a_b
+    assert_nothing_done "no answer to docker $question" "$before"
+    [ "$question" = volume ] && what=volumes || what=Containers
+    assert_contains "no answer to docker $question: it says which one is missing" \
+        "ERROR: Docker did not say which $what exist for a_b, so it is not known what the name a_b stands for. Nothing was deleted."$'\n'"  When Docker answers, run the same command again." \
+        "$output"
+done
+# A name without a conversion: the volumes are asked before the Container goes.
+reset_names
+give a-b container volumes row
+export BOXA_REMOVE_TEST_FAILS="^volume "
+remove_name a-b
+assert_eq "no answer about the volumes of an exact name: nothing is removed" \
+    "1  boxa-a-b exited" "$rc $(removals) $(cat "$BOXA_REMOVE_TEST_CONTAINERS")"
+assert_contains "no answer about the volumes of an exact name: it says so" \
+    "ERROR: Docker did not list the volumes. No data of the Project was deleted." "$output"
+
+# Between the first look and the lock the other name gets a volume.
+for case in "a_b a-b" "a-b a_b"; do
+    reset_names
+    give "${case% *}" volumes
+    echo "${case#* }" > "$BOXA_REMOVE_TEST_RACE"
+    remove_name a_b
+    assert_eq "${case#* } gets a volume before the lock: nothing is removed" \
+        "1  boxa-${case#* }-history" "$rc $(removals) $(tail -n 1 "$BOXA_REMOVE_TEST_VOLUMES")"
+    assert_contains "${case#* } gets a volume before the lock: refused" \
+        "ERROR: The name a_b fits two names, a_b and a-b," "$output"
+done
+reset_names
+echo a_b > "$BOXA_REMOVE_TEST_RACE"
+remove_name a_b
+assert_eq "the only volume comes before the lock: nothing is removed" "1  boxa-a_b-history" \
+    "$rc $(removals) $(cat "$BOXA_REMOVE_TEST_VOLUMES")"
+assert_eq "the only volume comes before the lock: it says so" \
+    "ERROR: a_b stands for another Container, name or path than before. Nothing was deleted.
+  Look at it and run again: boxa remove" "$output"
+
+# One name only: <what is there> <typed> <what is removed>. A similar name stays.
+for case in "a-b a-b a-b a.b" "a-b a_b a-b a.b" "a-b a.b a-b a_b" "a_b a_b a_b a.b"; do
+    read -r there typed removed similar <<< "$case"
+    reset_names
+    give "$there" container volumes row
+    give "$similar" container volumes
+    remove_name "$typed"
+    assert_eq "remove $typed with only $there" "0 Removing data for project: $removed
+  Removed Container: boxa-$removed
+  Removed volume: boxa-$removed-history
+  Removed volume: boxa-$removed-docker
+  Note: no Traefik route files.
+  Note: no HTTPS artifacts.
+  Note: no agent-browser archives.
+  Note: no forge.conf section for /work/$removed.
+  Note: no ssh.conf section for /work/$removed.
+  Note: no SSH key registry section for /work/$removed.
+  Removed projects.json entry: /work/$removed
+  Note: no ssh-agent for /work/$removed." "$rc $output"
+    assert_eq "remove $typed with only $there: $similar stays" \
+        "boxa-$similar exited|boxa-$similar-history|boxa-$similar-docker|" \
+        "$(cat "$BOXA_REMOVE_TEST_CONTAINERS" "$BOXA_REMOVE_TEST_VOLUMES" | tr '\n' '|')"
+done
+for typed in a-b a_b; do
+    reset_names
+    remove_name "$typed"
+    assert_eq "nothing at all for $typed" "1 Removing data for project: a-b
+  Note: no volumes for project a-b.
+  Note: no Traefik route files.
+  Note: no HTTPS artifacts.
+  Note: no agent-browser archives.
+  Note: no projects.json path mapping for a-b; config purge skipped.
+nothing to remove for $typed" "$rc $output"
+done
+
+# A hint to type it again would now mean the Project a-b.
+reset_names
+give a_b volumes
+mkdir -p "$TEST_ARCHIVE"
+chmod 000 "$TEST_ARCHIVE"
+mv "$_TMPROOT/bin/sudo" "$_TMPROOT/sudo"
+printf '#!/bin/bash\nexit 1\n' > "$_TMPROOT/bin/sudo"
+chmod +x "$_TMPROOT/bin/sudo"
+remove_name a_b
+mv "$_TMPROOT/sudo" "$_TMPROOT/bin/sudo"
+rmdir "$TEST_ARCHIVE"
+assert_contains "logs that cannot be read: a warning" \
+    "it is not known whether agent-browser logs of boxa-a_b remain there" "$output"
+assert_eq "logs that cannot be read: no command that means a-b" "" \
+    "$(grep "&& boxa remove" <<< "$output")"
+
+# A name that no volume or file can have never leads out of the directories of Boxa.
+for typed in "a b" "../a-b"; do
+    reset_names
+    give a-b volumes
+    echo keep > "$TEST_CONFIG/a-b.pem"
+    remove_name "$typed"
+    assert_eq "remove '$typed': the converted name, and a file elsewhere stays" \
+        "0 volume boxa-a-b-history|volume boxa-a-b-docker| keep" \
+        "$rc $(removals) $(cat "$TEST_CONFIG/a-b.pem")"
+done
+
+# A path means its Project and nothing with exactly the name of the folder.
+for registered in yes no; do
+    reset_names
+    give a_b container volumes route https
+    before="$(names_state | grep -E 'boxa-a_b|/a_b\.pem')"
+    [ "$registered" = no ] || register /work/a_b a-b
+    give a-b container volumes route https
+    remove_name /work/a_b
+    assert_eq "a path, registered: $registered: only its Project" \
+        "0 rm boxa-a-b|volume boxa-a-b-history|volume boxa-a-b-docker|" "$rc $(removals)"
+    assert_eq "a path, registered: $registered: the name of the folder keeps all" "$before" \
+        "$(names_state | grep -E 'boxa-a_b|/a_b\.pem')"
+done
+reset_names
+[ "${1:-}" != names ] || finish
+
+# === One Project ==============================================================
 
 # Config-only removal purges all four stores while preserving unrelated bytes.
 reset_stores
@@ -321,9 +695,10 @@ assert_contains "path target reports mapped Project name" \
 assert_eq "path target removes mapped-name volumes" boxa-mapped-name-history \
     "$(cat "$BOXA_REMOVE_TEST_REMOVED_VOLUMES")"
 
-# Legacy literal volume cleanup still resolves the sanitized registry name.
+# Legacy literal volume cleanup still resolves the sanitized registry name, when
+# the folder has the literal name.
 reset_stores
-write_projects '{"/work/legacy":{"name":"legacy-name","lastSeen":"now"}}'
+write_projects '{"/work/legacy.name":{"name":"legacy-name","lastSeen":"now"}}'
 printf '%s\n' boxa-legacy.name-history > "$BOXA_REMOVE_TEST_VOLUMES"
 legacy_output="$(run_boxa remove legacy.name 2>&1)"
 legacy_rc=$?
@@ -333,7 +708,19 @@ assert_contains "legacy literal volume is still removed" \
 assert_eq "legacy target also purges its sanitized registry mapping" 0 \
     "$(jq '.projects | length' "$TEST_CONFIG/projects.json")"
 
-# Every literal/sanitized name is guarded before legacy cleanup starts.
+# The row of another folder is not removed with it.
+reset_stores
+write_projects '{"/work/legacy":{"name":"legacy-name","lastSeen":"now"}}'
+printf '%s\n' boxa-legacy.name-history > "$BOXA_REMOVE_TEST_VOLUMES"
+legacy_output="$(run_boxa remove legacy.name 2>&1)"
+legacy_rc=$?
+assert_eq "a row of another folder is refused" 1 "$legacy_rc"
+assert_contains "a row of another folder: the refusal names both" \
+    "ERROR: The name legacy.name fits two names, legacy.name and legacy-name," "$legacy_output"
+assert_eq "a row of another folder: volume and row stay" "boxa-legacy.name-history 1" \
+    "$(cat "$BOXA_REMOVE_TEST_VOLUMES") $(jq '.projects | length' "$TEST_CONFIG/projects.json")"
+
+# A running Container under the sanitized name keeps everything.
 reset_stores
 write_projects '{"/work/legacy-running":{"name":"legacy-running","lastSeen":"now"}}'
 printf '%s\n' boxa-legacy.running-history > "$BOXA_REMOVE_TEST_VOLUMES"
@@ -341,8 +728,8 @@ echo "boxa-legacy-running running" > "$BOXA_REMOVE_TEST_CONTAINERS"
 running_output="$(run_boxa remove legacy.running 2>&1)"
 running_rc=$?
 assert_eq "sanitized running Container blocks legacy removal" 1 "$running_rc"
-assert_contains "running guard names the sanitized Container" \
-    "Container boxa-legacy-running is running" "$running_output"
+assert_contains "the refusal names the sanitized Container" \
+    "    - the Container boxa-legacy-running" "$running_output"
 assert_eq "blocked legacy removal preserves its volume" \
     boxa-legacy.running-history "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
 assert_eq "blocked legacy removal preserves its registry path" 1 \
@@ -392,8 +779,7 @@ for state in running paused restarting; do
         "$(cat "$BOXA_REMOVE_TEST_ORDER")"
 done
 
-# The stopped Container under the other name of a legacy Project goes too, and
-# a running one there keeps both.
+# A Container under the other name is never removed too, whatever its state is.
 for state in exited running; do
     reset_stores
     write_projects '{"/work/legacy":{"name":"legacy-name","lastSeen":"now"}}'
@@ -402,15 +788,10 @@ for state in exited running; do
         > "$BOXA_REMOVE_TEST_CONTAINERS"
     held_output="$(run_boxa remove legacy.name 2>&1)"
     held_rc=$?
-    if [ "$state" = exited ]; then
-        assert_eq "stopped Containers under both names are removed" "0 0" \
-            "$held_rc $(wc -l < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
-    else
-        assert_eq "a running Container under one name keeps the stopped one" "1 2" \
-            "$held_rc $(wc -l < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
-        assert_eq "a running Container under one name keeps the volume" \
-            boxa-legacy.name-history "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
-    fi
+    assert_eq "Containers under both names, the other one $state: both stay" "1 2" \
+        "$held_rc $(wc -l < "$BOXA_REMOVE_TEST_CONTAINERS" | tr -d ' ')"
+    assert_eq "Containers under both names, the other one $state: the volume stays" \
+        boxa-legacy.name-history "$(cat "$BOXA_REMOVE_TEST_VOLUMES")"
 done
 
 # A Container that Docker does not remove keeps all data.
@@ -717,9 +1098,4 @@ assert_eq "target absent everywhere exits non-zero" 1 "$missing_rc"
 assert_contains "absent target reports nothing to remove" \
     "nothing to remove for nowhere" "$missing_output"
 
-if [ "$fail_count" -gt 0 ]; then
-    printf '\n%d test(s) failed.\n' "$fail_count"
-    exit 1
-fi
-
-printf '\nAll remove tests passed.\n'
+finish
