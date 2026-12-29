@@ -32,7 +32,9 @@ TIMEOUT = 25
 # in the lines after it. Volumes are the files volumes/NAME with their label.
 # `barrier` holds a pattern: the first call that matches it says so in the FIFO
 # `reached` and waits for a line in the FIFO `go`. With `barrier-after` it does so
-# when its answer is ready, and gives that answer when it goes on.
+# when its answer is ready, and gives that answer when it goes on. `probe` holds an
+# exit status: the next question whether `boxa-app` runs ends with it and no answer.
+# `limits` is what Docker says about the Memory limits of every Container.
 DOCKER = r"""#!/bin/bash
 S="$LOCK_STATE"
 call="$*"
@@ -50,6 +52,10 @@ if { read -r pattern < "$S/barrier"; } 2>/dev/null && [[ "$call" =~ $pattern ]] 
         && mv "$S/barrier" "$S/barrier.used" 2>/dev/null; then
     echo "$pattern" > "$S/reached"
     read -r _ < "$S/go"
+fi
+if [ "$call" = 'ps --filter name=^boxa-app$ --format {{.ID}}' ] \
+        && mv "$S/probe" "$S/probe.used" 2>/dev/null; then
+    exit "$(cat "$S/probe.used")"
 fi
 find_target() {
     local file arg
@@ -110,6 +116,7 @@ case "$1" in
                 [ ! -s "$S/paths/$name" ] || echo "env BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name")"
                 [ ! -f "$S/binds" ] || sed 's/^/bind /' "$S/binds" ;;
             *Config.Env*) echo "BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name" 2>/dev/null)" ;;
+            *HostConfig.MemorySwap*) [ ! -f "$S/limits" ] || cat "$S/limits" ;;
             *.Mounts*Destination*) cat "$S/mounts" ;;
         esac ;;
     start)
@@ -333,20 +340,99 @@ class ProjectLockTest(BoxaPtyTestCase):
         self._assert_complete("app", app)
         self._assert_t3_opens(app, True)
 
+    def test_a_picked_container_is_refused_whatever_docker_says_about_it(self) -> None:
+        app = self._project("app")
+        self._data("app", app)
+        self._container("boxa-app", "running", app)
+        with self._terminal(["nosuch"]) as (send, wait_for):
+            wait_for("/q): ")
+            send(b"1\n")
+            output, code = wait_for(None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("SHELL", output)
+
+        stop = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
+        locks = self._lock_entries("app")
+        probe = os.path.join(self.state, "probe")
+        for name, status in (("an answer", None), ("an error", 1), ("an empty answer", 0)):
+            with self.subTest(name), self._terminal(["nosuch"]) as (send, wait_for):
+                wait_for("/q): ")
+                if status is not None:
+                    self._write(probe, f"{status}\n")
+                calls = len(self._calls())
+                send(b"1\n")
+                output, code = wait_for(None)
+                self.assertEqual(self._changes(calls), [], output)
+                self.assertEqual(code, 1, output)
+                self.assertNotIn("SHELL", output)
+                self.assertIn("is stopping the Project app and deleting its data right now", output)
+                self.assertIn("Nothing was opened.\n  When it has finished, run again: boxa nosuch\n", output)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(probe)
+            self.assertEqual(self._lock_entries("app"), locks)
+            self.assertIsNone(stop.poll())
+        self.assertIn("Stopped + data removed:boxa-app", self._go_on(stop))
+
+    def test_a_container_that_clean_shuts_down_keeps_its_memory_limit(self) -> None:
+        app, other = self._project("app"), self._project("other")
+        for name, path in (("app", app), ("other", other)):
+            self._data(name, path)
+            self._container(f"boxa-{name}", "running", path)
+        app_id, other_id = self._container_id("app"), self._container_id("other")
+        stop = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
+        locks = self._lock_entries("app")
+        note = ("Memory limits were not checked, another boxa command is deleting the data of the Project "
+                "or its lock cannot be read, the next boxa command checks again: boxa-app\n")
+        # The fake never changes its answer, so the difference is there every time.
+        self._other_limits(4 << 30)
+        for args in ([app], ["app"]):
+            with self.subTest(args=args):
+                calls = len(self._calls())
+                code, output = self._run(args)
+                self.assertEqual(code, 1, output)
+                self.assertNotIn("SHELL", output)
+                changes = self._changes(calls)
+                self.assertEqual([call for call in changes if app_id in call or "boxa-app" in call], [])
+                self.assertIn(self._limit_update(other_id), changes)
+                self.assertNotIn(note, output)
+        self._other_limits(1 << 30)
+        with self.subTest("ls"):
+            calls = len(self._calls())
+            output = self._run(["ls"])[1]
+            self.assertIn(note, output)
+            self.assertEqual([call for call in self._changes(calls) if call.startswith("update ")],
+                             [self._limit_update(other_id)])
+        with self.subTest("stop"):
+            calls = len(self._calls())
+            code, output = self._run(["stop", "other"])
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("Memory limits were not checked", output)
+            self.assertEqual([call for call in self._changes(calls) if app_id in call], [])
+        self.assertEqual(self._lock_entries("app"), locks)
+        self.assertIsNone(stop.poll())
+        self.assertIn("Stopped + data removed:boxa-app", self._go_on(stop))
+
     def test_a_running_container_is_entered_next_to_a_start_or_a_dead_clean(self) -> None:
         project = self._project("app")
         # The start still works in the Container and holds the lock.
         start = self._held(r"^exec -u node boxa-app bash -c ", [project])
         self.assertEqual(len(self._locks("app")), 1)
+        # Its Memory limit is checked as always. Only that check takes the ID.
+        self._other_limits(4 << 30)
+        update = self._limit_update(self._container_id("app"))
         for args in ([project], ["app"]):
+            calls = len(self._calls())
             self.assertIn("SHELL", self._run(args)[1])
+            self.assertIn(update, self._calls()[calls:])
         self._go_on(start)
 
         killed = self._held(r"^exec .* boxa-stop .* cleanup ", ["stop", "app", "--clean"])
         self._kill_with_children(killed)
         self.assertEqual(len(self._locks("app")), 1)
         for args in ([project], ["app"]):
+            calls = len(self._calls())
             self.assertIn("SHELL", self._run(args)[1])
+            self.assertIn(update, self._calls()[calls:])
 
     def test_a_start_is_refused_while_remove_goes_on(self) -> None:
         project = self._project("app")
@@ -999,6 +1085,18 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")
             "\n".join([f"{self.number:064d} 2026-12-29T10:00:{self.number:02d}.1Z {state}", *volumes]) + "\n",
         )
         self._write(os.path.join(self.state, "paths", name), path)
+
+    def _container_id(self, name: str) -> str:
+        return self._read(f"containers/boxa-{name}").split()[0]
+
+    def _other_limits(self, live: int) -> None:
+        """Configure 2 GiB, while Docker says that every Container has `live`."""
+        self._write(os.path.join(self.config, "resources.conf"), "memory = 2g\nmemory_swap = 2g\n")
+        self._write(os.path.join(self.state, "limits"), f"{live} {live}\n")
+
+    @staticmethod
+    def _limit_update(container: str) -> str:
+        return f"update --memory {2 << 30} --memory-swap {2 << 30} {container}"
 
     def _volumes(self, name: str) -> None:
         for suffix in SUFFIXES:

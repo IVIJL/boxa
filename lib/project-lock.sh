@@ -376,9 +376,10 @@ boxa::project_lock_release() {
 }
 
 # Is the data of this Project being deleted right now? For a new shell in a running
-# Container. Reads only: no directory, entry or mark is created or changed. Returns
-# 0 also when that cannot be verified, and boxa::project_lock_explain says why. An
-# owner that starts the Project is no reason to refuse, whatever its state is.
+# Container and for the check of its Memory limit. Reads only: no directory, entry or
+# mark is created or changed. Returns 0 also when that cannot be verified, and
+# boxa::project_lock_explain says why. An owner that starts the Project is no reason to
+# refuse, whatever its state is.
 # Usage: ! boxa::project_lock_deleting <Project name> || refuse and end
 boxa::project_lock_deleting() {
     local dir="$_BOXA_PROJECT_LOCK_ROOT/p-$1" file top owner attempt

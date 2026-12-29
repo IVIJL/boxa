@@ -4735,12 +4735,15 @@ _boxa::converge_container_resources() {
 #   _BOXA_SWEEP_UNCONFIRMED  update sent, no answer in time
 #   _BOXA_SWEEP_UNCHECKED    Docker failed to show the path or the limits
 #   _BOXA_SWEEP_FAILED       Docker failed the update
+#   _BOXA_SWEEP_DELETING     left alone, a deletion holds the Project lock or it
+#                            cannot be verified
 _boxa::reset_sweep_result() {
     _BOXA_SWEEP_LIST_RC=0
     _BOXA_SWEEP_DEFERRED=()
     _BOXA_SWEEP_UNCONFIRMED=()
     _BOXA_SWEEP_UNCHECKED=()
     _BOXA_SWEEP_FAILED=()
+    _BOXA_SWEEP_DELETING=()
 }
 _boxa::reset_sweep_result
 
@@ -4755,6 +4758,12 @@ _boxa::sweep_running_resource_limits() {
     while IFS=$'\t' read -r name id; do
         [ -n "$id" ] || continue
         [ "$name" != "$exclude" ] || continue
+        # The same look as before a new shell, see refuse_entry_during_deletion. A
+        # refused entry must not change the Container either.
+        if boxa::project_lock_deleting "${name#boxa-}"; then
+            _BOXA_SWEEP_DELETING+=("$name")
+            continue
+        fi
         _boxa::deadline_sample
         rc=0
         project_path="$(_boxa::container_project_path "$id" 2>/dev/null)" || rc=$?
@@ -4860,6 +4869,10 @@ _boxa::sweep_limits_before_list() {
     if [ "${#_BOXA_SWEEP_FAILED[@]}" -gt 0 ]; then
         _boxa::note_containers "Docker failed to update the Memory limits, the next boxa command tries again: " \
             "${_BOXA_SWEEP_FAILED[@]}"
+    fi
+    if [ "${#_BOXA_SWEEP_DELETING[@]}" -gt 0 ]; then
+        _boxa::note_containers "Memory limits were not checked, another boxa command is deleting the data of the Project or its lock cannot be read, the next boxa command checks again: " \
+            "${_BOXA_SWEEP_DELETING[@]}"
     fi
 }
 
@@ -10397,12 +10410,13 @@ else
     fi
     echo "Container $CONTAINER_NAME is not running." >&2
     selected=$(pick_container "Pick a container: ") || exit 1
+    # Before Docker is asked, a missing answer must not lead past the refusal.
+    refuse_entry_during_deletion "$selected"
     # pick_container also lists exited containers (docker ps -a); only
     # self-heal forwards when the picked container is actually running,
     # otherwise start_boxa_connections would print a misleading
     # "Failed to start connection" for a container that simply isn't up.
     if docker ps --filter "name=^${selected}$" --format '{{.ID}}' | grep -q .; then
-        refuse_entry_during_deletion "$selected"
         _boxa::converge_container_resources "$selected" "" \
             "$CLI_MEMORY" "$CLI_MEMORY_SWAP" || exit 1
         start_boxa_connections "$selected"   # self-heal forwards (idempotent)

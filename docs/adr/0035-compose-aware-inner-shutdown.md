@@ -362,7 +362,10 @@ Project, in `lib/project-lock.sh`.
   that is not understood is. The look changes nothing, also not the mark. A deletion
   that takes the lock after the look stops the Container with the new shell in it. To
   close that gap a shell would have to hold a lock for its whole life. Open shells and
-  `docker exec` without boxa are not covered.
+  `docker exec` without boxa are not covered. The list of `boxa <name>` looks right
+  after the choice, whatever Docker says about the Container. The convergence sweep of
+  the Memory limits (ADR 0020), which runs before the entry, has the same look for each
+  Container and skips it, so a refused entry does not change its limit either.
 - **The end of `boxa mcp install` uses the verified stop** of the seventh amendment,
   never one by name, and then the cleanup of Traefik and DNS.
 - **T3 creates its history volume inside the launcher**, under the lock. It was

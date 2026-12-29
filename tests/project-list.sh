@@ -430,6 +430,8 @@ source "$REPO_DIR/lib/deadline.sh"
 source "$REPO_DIR/lib/resources.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/naming.sh disable=SC1091
 source "$REPO_DIR/lib/naming.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/project-lock.sh disable=SC1091
+source "$REPO_DIR/lib/project-lock.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/https.sh disable=SC1091
 source "$REPO_DIR/lib/https.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/allowlist.sh disable=SC1091

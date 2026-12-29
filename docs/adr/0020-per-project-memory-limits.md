@@ -106,7 +106,10 @@ no daemon anywhere.
   recreate, and therefore no volume-preservation machinery. The same path
   migrates pre-feature Containers: the sweep converges *all* running
   `boxa-*` Containers to their configured values, with one printed notice
-  per change.
+  per change. It skips a Container whose data is being deleted, or whose
+  Project lock cannot be verified (ADR 0035, sixth amendment), and the next
+  ordinary `boxa` command converges it. This is one look per Container: a
+  deletion that starts after it is not excluded.
 
 ## Rationale
 

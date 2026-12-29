@@ -149,6 +149,12 @@ WARNING: boxa-media currently uses 5.6g, above its new 5g Memory limit; an immed
 This same path migrates pre-feature containers that were created without
 limits.
 
+A container is left alone while `boxa stop --clean` or `boxa remove` deletes the
+data of its Project, or when the lock of the Project cannot be read. `boxa ls` says
+so, and the next ordinary `boxa` command checks its limits again. This is one look
+before the check, so a deletion that starts after it is not excluded. See
+[A start and a deletion of the same Project](docker-in-docker.md#a-start-and-a-deletion-of-the-same-project).
+
 ## The warning that matters
 
 A Memory limit **above host RAM voids the protection entirely** — the VM will

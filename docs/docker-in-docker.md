@@ -301,9 +301,12 @@ running Container takes no lock. It only looks once, right before it, whether a
 deletion holds the lock. `boxa stop --clean` first shuts the Inner services down, and
 the Container still runs then. A new shell in it is refused with exit 1, also from the
 list of `boxa <name>`, and so is opening the Project in T3 or Lab. The same holds when
-the entry of the lock cannot be read or understood. An attach during a start works as
-before. Two starts of one Project create one Container. The later one attaches when
-the Container already runs, or is refused.
+the entry of the lock cannot be read or understood. The list looks right after the
+choice, before it asks Docker anything. The check of the
+[Memory limits](memory.md#changes-apply-live) at the start of a command looks at the
+lock in the same way and leaves such a Container alone until the next ordinary command.
+An attach during a start works as before. Two starts of one Project create one
+Container. The later one attaches when the Container already runs, or is refused.
 
 Two directories with the same last name have one Container name. A start with a
 directory, also `boxa` without an argument, first checks the Project path of an
@@ -367,7 +370,7 @@ Limits:
 - The look before an attach is one moment. A `boxa stop --clean` that takes the lock
   after it stops the Container with the new shell in it, like any stop does to an open
   shell. Shells that were opened earlier are not ended early, and no lock is held
-  while a shell is open.
+  while a shell is open. The look before the check of a Memory limit is one moment too.
 - `boxa port` and a switch of HTTPS take no lock. At the same time as a deletion
   they can leave a route or a certificate behind, but not delete one.
 - `boxa uninstall` and `scripts/migrate-from-devbox.sh` take no lock.

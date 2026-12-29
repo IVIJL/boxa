@@ -74,8 +74,9 @@ These answer the three questions above and bind the implementation.
 
 - [x] A start of a Project during the data deletion of `stop --clean` for the same Project does not end with a Container that misses a volume, a route or an HTTPS file. Proven with fakes that hold the deletion.
   Until 2026-12-29 open, because HTTPS is off in the fakes of the repo and no certificate was created in a proof. Closed by two things outside the suite: a one-off run of Codex on `4de4096` with HTTPS on and a held `volume rm` (refused start, complete repeat with a new certificate, key 0600 and the websecure route), and H4b on the host with a certificate of a private mkcert CA after the repeat through Lab. The repo still has no case with HTTPS on.
-- [x] A new shell, `boxa t3` or Lab does not enter a running Container while a living `stop --clean` or `remove` holds the lock of its data. An attach without a deletion, during a start and next to a dead owner works as before.
+- [ ] A new shell, `boxa t3` or Lab does not enter a running Container while a living `stop --clean` or `remove` holds the lock of its data. An attach without a deletion, during a start and next to a dead owner works as before.
   Added on 2026-12-29 after H4b. Proven with fakes at a barrier before the outer stop. The repeat on the host is planned in `host-checks.md` and not run.
+  Open again on 2026-12-29: the check by Codex on `60ea96c` entered through the list when the following `docker ps` failed or said nothing. Fixed, the three answers of Docker are a case in the repo now. Left open until Codex has checked the fix.
 - [x] `stop --clean` deletes no data of a Project whose start has begun, and says so with a non-zero exit.
 - [x] A start or a stop of another Project is not delayed.
 - [x] A `boxa` process that was killed while it held the lock does not block the next start or stop.
@@ -83,7 +84,8 @@ These answer the three questions above and bind the implementation.
   The existing suites pass unchanged. A comparison of 30 scenarios against `ce03330` by the coding agent showed the same output, exit status and changing Docker calls. That comparison is not a test in the repo. One visible difference only when a question is shown: it comes before the "Memory limit" line.
 - [x] `boxa remove` of a Project whose start has begun deletes nothing and exits non-zero, by name, by path and from the picker, with and without `--purge`. A start during `remove` is refused the same way.
   Proven by name and by path, a start during `remove` is refused, and after the fixes of 2026-12-29 a choice in the picker that was made before or during another command is refused. There is no `--purge` flag, the choice of all paths stands for it.
-- [x] The refused operation has no side effect: no Docker call that changes anything, no file removed, no route or registry entry changed. The message names the Project, the reason and the manual retry.
+- [ ] The refused operation has no side effect: no Docker call that changes anything, no file removed, no route or registry entry changed. The message names the Project, the reason and the manual retry.
+  Open again on 2026-12-29: the check by Codex on `60ea96c` showed that the refused entry still changed the Memory limit of the Container being deleted, through the limit check at the start of every command. Fixed, with a case in the repo. Left open until Codex has checked the fix.
 - [x] Two starts of one Project at the same time end with one Container.
 - [x] Two names or paths that map to the same data take the same lock, two Projects with different data do not. Proven with a same last name in two paths and with the alias of `resolve_removal_target`.
 - [x] The lock is free before the interactive shell is `exec`ed and during a blocked choice in a picker. The target chosen before the lock is verified again after it.
@@ -380,3 +382,72 @@ Lab, the WezTerm tab that gets the refusal itself, macOS, the repeat of the find
 the host.
 
 The status stays `in-progress` until the targeted check by Codex.
+
+## Check by Codex on `60ea96c`, the list and the limit check went past the refusal
+
+2026-12-29. Codex read `4de4096..60ea96c` and ran the commit in one-off offline
+containers with fakes. The direct paths of H4b were refused by name, by path and
+without an argument, `boxa t3 <directory> --json` ended with 1, the hidden launcher
+with 75, `wake.prepare` gave the Czech refusal without an identity exec, and the entry
+could be repeated after the clean. Two cases were reproduced, both with the lock held
+the whole time. Nothing of this is evidence from the host. The owner approved both
+fixes.
+
+- **A, the list.** After the choice in the list of `boxa <name>` the look sat inside
+  the branch "Docker says the Container runs", and the attach followed without it. A
+  `docker ps` that failed or printed nothing led to a shell during the clean. The
+  look now comes right after the choice, before Docker is asked. After the refusal
+  there is no Docker call. The advice repeats what the person typed, which leads back
+  to the list.
+- **B, the Memory limit.** The limit check at the start of every command (ADR 0020)
+  ran before the entry check. A refused `boxa <directory>` or `boxa <name>` sent one
+  `exec` and one `update` to the Container being deleted when its limit differed from
+  the config. `_boxa::sweep_running_resource_limits` now has the same look for each
+  Container, before any Docker call for it, and leaves it alone. The rule is the one
+  of the entry on purpose: a living `clean` or `remove`, or a lock that cannot be
+  verified. A living `start` or `mcp`, a dead owner and no lock do not stop the check,
+  and other Projects are checked in the same pass. Nothing waits, no lock or mark is
+  taken. `boxa ls` names the Container in one new line on stderr, `boxa stop` stays
+  silent about it, as for its other unfinished checks. The next ordinary command
+  checks the limit again.
+
+The boundary is the same one look: a deletion that takes the lock after it is not
+excluded, in the list and in the limit check. Written down in
+`docs/docker-in-docker.md`, `docs/memory.md`, ADR 0020 and ADR 0035.
+
+Known and left as it is: `boxa mem set` and `boxa mem unset` use the same pass and skip
+such a Container without a line, like their other unfinished checks. `boxa ls` still
+sends its read-only `exec` for the MEM column to a Container being deleted. With a
+lock directory that cannot be read at all, every running Container is skipped and
+only `boxa ls` says so.
+
+Proof, fakes only, offline containers, about 80 s of the 180 s for tests:
+
+| Run | Result | Time |
+| --- | --- | --- |
+| The two new cases on the unchanged code | 6 subtests failed: a shell for the failed and the empty `docker ps`, an `exec` and an `update` on the deleted Container from `boxa <directory>`, `boxa <name>`, `boxa ls` and `boxa stop other`, no line in `boxa ls` | 3.8 s |
+| The two new cases, `test_a_running_container_is_entered_next_to_a_start_or_a_dead_clean`, `test_a_container_that_clean_shuts_down_is_not_entered`, `test_ordinary_commands` on the fix | 5 of 5 | 9.8 s |
+| `tests/resource-convergence.sh` 25 and `tests/project-list.sh` 225, whole | all passed, 1 skip (`BOXA_TEST_NOEXEC_DIR` not set) | 10.1 s |
+| `shellcheck -x docker-run.sh lib/project-lock.sh`, then `tests/project-list.sh` | clean | 52.2 s, the second a few seconds, not timed |
+| Tools and the helper of the offline run | | 1.4 s |
+
+`test_a_picked_container_is_refused_whatever_docker_says_about_it` first opens a
+shell from the list without a deletion, then holds the clean at its inner cleanup and
+picks the Container three times: with an answer, with exit 1 and with an empty answer
+of the following `docker ps`. Each ends with 1, no shell and no changing Docker call
+after the choice, the entries of the lock and the clean are still there, and the clean
+ends afterwards. `test_a_container_that_clean_shuts_down_keeps_its_memory_limit` runs
+a second Project next to it, configures 2 GiB against 4 GiB and 1 GiB that Docker
+reports, and counts the calls from the barrier: none on the ID of the deleted
+Container from `boxa <directory>`, `boxa <name>`, `boxa ls` and `boxa stop other`, the
+normal `update` on the other one, the new line only in `boxa ls`. The control case
+now also asserts the `update` by ID next to a living start and next to a dead clean.
+
+Not run: the other cases of `tests/test_project_lock.py`, `tests/project-lock.sh`,
+`tests/test_t3.py`, the Lab suites, the pty suites, `stop-bounds.sh`, any wider
+regression. The lock rules did not change. No case of the limit check with a lock that
+cannot be read. No `remove` with a running Container, that state does not occur. Not
+verified: a real engine, a real Lab, macOS, anything on the host.
+
+Both criteria that this check opened again stay open, and the status stays
+`in-progress`, until Codex has checked this fix.
