@@ -289,21 +289,33 @@ and it has no batch form. The ordinary `boxa stop` does not change.
   must be a mount point in `/proc/self/mountinfo`, every entry for it must have the
   same device and the Project path as its root, and `stat` must show that it and the
   Project path are the same directory, by device and inode and without following a
-  link. The form alone, a variable or the word of the Container is no proof. Missing,
-  different or late evidence is a refusal. The proof is made before the prompt and
-  again after the second query, right before the stop, because Docker's answer does
-  not change when the mount does. It is about the target only and is not repeated
-  after the stop: the outcome comes from Docker's answer. A path that Docker gives
-  unchanged needs no proof, on every platform.
+  link. The device of `stat` must be the one in the table. Every line of the table
+  must have all its fields and its newline, so a table that was cut is no proof. The
+  form alone, a variable or the word of the Container is no proof. Missing, different
+  or late evidence is a refusal. The proof is made before the prompt and again after
+  the second query, right before the stop, because Docker's answer does not change
+  when the mount does. The second look must find the device and the inode of the
+  first one. The permission bits do not count, so a `chmod` in between changes
+  nothing. It is about the target only and is not repeated after the stop: the
+  outcome comes from Docker's answer. A path that Docker gives unchanged needs no
+  proof, on every platform.
+  - One look is one process, `lib/stop-force-proof.sh`, with one limit for all of it:
+    the check for WSL2, the mount table and `stat`. It gives one line, and anything
+    but the exact form is a refusal.
   - Refused is a Project that is not on the root file system of the calling
     distribution, for example on another mounted disk or under `/mnt/c`, because the
-    mount table then has another path.
-  - The proof is two moments. A mount that changes after the second one is not seen.
+    mount table then has another path. Refused is also a file system where `stat` gives
+    another device than the mount table, like btrfs.
+  - The last field of a line may have spaces, because 9p in WSL2 does not escape them
+    in its options. A line that was cut within that field and still has its newline is
+    not noticed.
+  - The proof is two moments. A mount that changes after the second one is not seen,
+    and neither is one that changed in between and is back at the second.
 - **Limits.** 3 s for each of the three queries, 10 s of grace and 25 s for the
   `docker stop` call, and 36 s for all of them together with 0.5 s for the end of
   each client. The time at the prompt does not count. If the total is used up
-  before the stop, no stop is sent. Each `stat` of the proof above has 0.4 s in the
-  same total.
+  before the stop, no stop is sent. Each look of the proof above has 0.4 s as a whole
+  in the same total, and also 0.5 s for its end.
 
 One query by the full ID after the stop decides:
 

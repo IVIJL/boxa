@@ -5306,6 +5306,8 @@ attach_ide() {
 #   force_path       Project path from it
 #   force_alias      where this distribution has the mount that Docker Desktop in
 #                    WSL2 made for the Project path, empty for a direct mount
+#   force_look       the directory that the first look found there, as
+#                    `<major>:<minor> <inode>`, or `direct` for a direct mount
 
 # What a query prints, one value in a line:
 #
@@ -5334,6 +5336,9 @@ _BOXA_STOP_FORCE_TEMPLATE+='{{println "hostname" (json .Config.Hostname)}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{range .Config.Env}}{{if eq (index (split . "=") 0) "BOXA_PROJECT_NAME" "BOXA_PROJECT_HOST_PATH"}}{{println "env" (json .)}}{{end}}{{end}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{range .HostConfig.Binds}}{{println "bind" (json .)}}{{end}}'
 _BOXA_STOP_FORCE_TEMPLATE+='{{println "auto" (json (index .HostConfig "AutoRemove"))}}end'
+
+# A directory as a look at the Project path gives it, `<major>:<minor> <inode>`.
+_BOXA_STOP_FORCE_DIRECTORY='[0-9]{1,10}:[0-9]{1,10} [0-9]{1,20}'
 
 # Refuse before any Docker call.
 # Usage: _boxa::stop_force_refuse <reason>
@@ -5466,69 +5471,57 @@ _boxa::stop_force_read() {
     force_reason=''
 }
 
-# Decode the octal escapes of a field of mountinfo in place. Returns 1 for any
-# other backslash.
-# Usage: _boxa::stop_force_unescape <variable>
-_boxa::stop_force_unescape() {
-    local field="${!1}" backslash=$'\\'
-    [[ "$field" == *"$backslash"* ]] || return 0
-    field=${field//"${backslash}040"/ }
-    field=${field//"${backslash}011"/$'\t'}
-    field=${field//"${backslash}012"/$'\n'}
-    [[ "${field//"${backslash}134"/}" != *"$backslash"* ]] || return 1
-    field=${field//"${backslash}134"/"$backslash"}
-    printf -v "$1" '%s' "$field"
-}
-
 # Is $force_alias a mount of the directory $force_path in this distribution?
-# Called only when the answer of Docker has the translated form. The kernel must
-# say it in the mount table, and both must be the same directory now. Returns 0,
-# or 1 with force_reason. Anything unexpected is a no.
-#
-# A Project that is not on the root of its file system, like one on another
-# mounted disk, has another path in the table and is refused.
+# Called only when the answer of Docker has the translated form. The whole look is
+# lib/stop-force-proof.sh in a process of its own, so nothing of it can wait past
+# the limit. Its output is only compared. Returns 0 with the directory in
+# force_look, or 1 with force_reason. Anything unexpected is a no.
 _boxa::stop_force_prove_alias() {
-    local LC_ALL=C line point root device found='' found_root='' stats='' rc=0
-    local entry='^[0-9]+ [0-9]+ ([0-9]+:[0-9]+) ([^ ]+) (/[^ ]*) [^ ]+ (.* )?- '
-    local directory='^4[0-9a-f]{3} [0-9]+ [0-9]+$'
-    local -a lines=()
-    force_reason="Docker gave a translated source for its Project path, and that can be verified only in WSL2"
-    [ "$(host_platform::detect)" = wsl2 ] || return 1
-
-    force_reason="the mount table of this WSL distribution is not readable or has an unexpected form"
-    { mapfile -t lines < /proc/self/mountinfo; } 2>/dev/null || return 1
-    [ "${#lines[@]}" -gt 0 ] || return 1
-    for line in "${lines[@]}"; do
-        [[ "$line" =~ $entry ]] || return 1
-        device="${BASH_REMATCH[1]}" root="${BASH_REMATCH[2]}" point="${BASH_REMATCH[3]}"
-        _boxa::stop_force_unescape point || return 1
-        [ "$point" = "$force_alias" ] || continue
-        _boxa::stop_force_unescape root || return 1
-        if [ -n "$found" ] && [ "$found $found_root" != "$device $root" ]; then
-            force_reason="this WSL distribution has different mounts at the translated source of its Project path"
-            return 1
-        fi
-        found="$device" found_root="$root"
-    done
-    force_reason="the translated source of its Project path is not a mount in this WSL distribution"
-    [ -n "$found" ] || return 1
-    force_reason="the translated source of its Project path is a mount of something else"
-    [ "$found_root" = "$force_path" ] || return 1
-
-    # Only `stat` touches the two paths, and a dead one can block it. It does not
-    # follow a link. The raw mode in hex starts with 4 for a directory.
-    stats="$(_boxa::bounded_call "$BOXA_STOP_FORCE_PROOF_LIMIT_MS" \
-        stat -c '%f %d %i' "$force_alias" "$force_path" 2>/dev/null)" || rc=$?
+    local proof='' rc=0
+    force_look=''
+    proof="$(_boxa::bounded_call "$BOXA_STOP_FORCE_PROOF_LIMIT_MS" \
+        "$BASH" "$BOXA_DIR/lib/stop-force-proof.sh" "$force_alias" "$force_path" 2>/dev/null)" || rc=$?
     if _boxa::bounded_gap "$rc"; then
         force_reason="the translated source of its Project path could not be verified in time"
         return 1
     fi
-    force_reason="the translated source of its Project path or the path itself could not be read"
-    [ "$rc" -eq 0 ] || return 1
-    force_reason="the translated source of its Project path is not the same directory as that path"
-    [[ "${stats%%$'\n'*}" =~ $directory ]] || return 1
-    [ "$stats" = "${BASH_REMATCH[0]}"$'\n'"${BASH_REMATCH[0]}" ] || return 1
-    force_reason=''
+    if [ "$rc" -eq 0 ] && [[ "$proof" =~ ^same\ ($_BOXA_STOP_FORCE_DIRECTORY)$ ]]; then
+        force_look="${BASH_REMATCH[1]}"
+        force_reason=''
+        return 0
+    fi
+    case "$rc:$proof" in
+        "0:no platform")
+            force_reason="Docker gave a translated source for its Project path, and that can be verified only in WSL2" ;;
+        "0:no table")
+            force_reason="the mount table of this WSL distribution is not readable or has an unexpected form" ;;
+        "0:no mixed")
+            force_reason="this WSL distribution has different mounts at the translated source of its Project path" ;;
+        "0:no unmounted")
+            force_reason="the translated source of its Project path is not a mount in this WSL distribution" ;;
+        "0:no other")
+            force_reason="the translated source of its Project path is a mount of something else" ;;
+        "0:no unread")
+            force_reason="the translated source of its Project path or the path itself could not be read" ;;
+        "0:no differ")
+            force_reason="the translated source of its Project path is not the same directory as that path" ;;
+        "0:no device")
+            force_reason="the translated source of its Project path is not on the device that the mount table gives for it" ;;
+        *)
+            force_reason="the check of the translated source of its Project path gave no usable answer" ;;
+    esac
+    return 1
+}
+
+# The second look: is it still the directory of the first one, in $force_look?
+# Another directory can be behind both paths by now, and Docker says the same.
+# Returns 0, or 1 with force_reason.
+_boxa::stop_force_prove_again() {
+    local first="$force_look"
+    _boxa::stop_force_prove_alias || return 1
+    [ "$force_look" != "$first" ] || return 0
+    force_reason="the translated source of its Project path is not the directory of the first look any more"
+    return 1
 }
 
 # Is <answer> the confirmed run of the confirmed Container, with nothing but its
@@ -5545,11 +5538,12 @@ _boxa::stop_force_same_run() {
     return 1
 }
 
-# The first query, by name. Prints the answer only when it is a running
-# Container that is verified as the one of the Project.
+# The first query, by name. Only when it is a running Container that is verified
+# as the one of the Project, this prints `look <force_look>` and below it the
+# answer. The first line is always ours, so no text of Docker can be taken for it.
 _boxa::stop_force_identify() {
     local answer='' rc=0 undone="No stop was sent." force_reason
-    local force_id='' force_started force_state force_path force_alias
+    local force_id='' force_started force_state force_path force_alias force_look=direct
     answer="$(_boxa::stop_force_query "$force_container")" || rc=$?
     if _boxa::bounded_gap "$rc"; then
         _boxa::stop_force_note UNKNOWN \
@@ -5568,7 +5562,7 @@ _boxa::stop_force_identify() {
         return 1
     fi
     case "$force_state" in
-        running) printf '%s\n' "$answer" ;;
+        running) printf 'look %s\n%s\n' "$force_look" "$answer" ;;
         exited|dead)
             _boxa::stop_force_note ERROR \
                 "$force_container has already ended, its state is $force_state." \
@@ -5621,9 +5615,9 @@ _boxa::stop_force_confirmed() {
             ;;
     esac
     # The answer of Docker does not show a change of the mount in this distribution.
-    # So look again at the one that was confirmed. This is only about the target
-    # of the stop. What the stop did is judged from Docker's answer alone.
-    if [ -n "$force_alias" ] && ! _boxa::stop_force_prove_alias; then
+    # So look again, it must be the directory that was confirmed. This is only about
+    # the target of the stop. What the stop did is judged from Docker's answer alone.
+    if [ -n "$force_alias" ] && ! _boxa::stop_force_prove_again; then
         _boxa::stop_force_note UNVERIFIED \
             "$force_container is not verified any more as the Container of the Project $force_project: $force_reason." "$undone"
         return 1
@@ -5747,7 +5741,7 @@ EOF
 _boxa::stop_force() {
     local arg flags=0 spent_ms shown header
     local force_project force_container force_answer force_reason
-    local force_id force_started force_state force_path force_alias
+    local force_id force_started force_state force_path force_alias force_look
     local -a typed=()
 
     for arg in "$@"; do
@@ -5785,8 +5779,25 @@ _boxa::stop_force() {
     _boxa::deadline_start "$BOXA_STOP_FORCE_TOTAL_MS"
     _boxa::capture_guarded _boxa::stop_force_identify
     [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
-    force_answer="$_BOXA_GUARDED_OUT"
-    _boxa::stop_force_read "$force_answer" || exit 1
+    # The first line is the look, the rest is the answer of Docker as it was. A
+    # translated path must come with a directory and a direct one without.
+    force_look="${_BOXA_GUARDED_OUT%%$'\n'*}"
+    force_answer="${_BOXA_GUARDED_OUT#*$'\n'}"
+    if _boxa::stop_force_read "$force_answer"; then
+        if [ -z "$force_alias" ] && [ "$force_look" = "look direct" ]; then
+            force_look=direct
+        elif [ -n "$force_alias" ] && [[ "$force_look" =~ ^look\ ($_BOXA_STOP_FORCE_DIRECTORY)$ ]]; then
+            force_look="${BASH_REMATCH[1]}"
+        else
+            force_reason="the result of the first look at its Project path is missing or has an unexpected form"
+        fi
+    fi
+    if [ -n "$force_reason" ]; then
+        _boxa::stop_force_note UNVERIFIED \
+            "$force_container is not verified as the Container of the Project $force_project: $force_reason." \
+            "No stop was sent." "$force_container"
+        exit 1
+    fi
     _boxa::deadline_sample
     spent_ms="$_BOXA_DEADLINE_ELAPSED_MS"
 

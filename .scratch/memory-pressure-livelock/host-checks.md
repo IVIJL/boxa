@@ -123,7 +123,8 @@ is the finding that the first step names. [Issue 06](issues/06-manual-emergency-
 is open again for it. The confirmation, the stop and everything after it are not run.
 
 **Repeat of H5 after the fix of the translated path.** Planned, not run. Separate
-approval by the owner and a check of the fix by Codex first. Docker Desktop in WSL2,
+approval by the owner and a check by Codex of the fix and of the three findings on
+`d44116d` first. Docker Desktop in WSL2,
 one disposable Project on the root file system of the calling distribution, nothing
 of value in it, the frame of H5 above.
 
@@ -131,7 +132,12 @@ of value in it, the frame of H5 above.
   the query, the entries of `/proc/self/mountinfo` whose mount point is the counterpart
   under `/mnt/wsl/docker-desktop-bind-mounts/`, how many there are and whether their
   device and root agree, and `stat -c '%f %d %i'` of the counterpart and of the Project
-  path. Note the time of that `stat`.
+  path. Note the time of that `stat`. After the check of `d44116d` also: whether the
+  device of that `stat` is the `major:minor` of those entries (`stat -c '%Hd:%Ld'` where
+  the tool has it), which file system the Project is on, and whether any line of the
+  table has a space after the ` - ` separator beyond its three fields, as 9p may print
+  in its options. The fix after that check takes such a line and refuses a line with a
+  missing field.
 - The command up to the prompt: the header shows the Project path, another word
   cancels, no stop is sent. Note the time to the prompt against the 0.18 s of the
   refusals on `cd287fa`.

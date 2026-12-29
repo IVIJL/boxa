@@ -59,6 +59,14 @@ printf '%s\n' "$*" >> "$FORCE_FAKE/stat.log"
 printf '41ed 2096 77\n41ed 2096 77\n'
 """
 
+# A `uname` that is slow once $FORCE_FAKE/slow exists and Docker was asked, so in
+# the check of the platform and not in the start of the CLI.
+UNAME_DELAY = 2.8
+UNAME = f"""#!/bin/bash
+[ ! -f "$FORCE_FAKE/slow" ] || [ ! -f "$BOXA_PTY_DOCKER_LOG" ] || sleep {UNAME_DELAY}
+exec /usr/bin/uname "$@"
+"""
+
 ID = "a1" * 32
 NEW_ID = "b2" * 32
 OTHER_ID = "c3" * 32
@@ -73,11 +81,13 @@ SHARED = "wsl/docker-desktop-bind-mounts"
 HEX = "0f" * 32
 SOURCE = f"/run/desktop/mnt/host/{SHARED}/Ubuntu-24.04/{HEX}"
 NOT_SAME_PATH = "the Project path is not mounted at the same path"
-# Other lines of a mount table in WSL2.
+# Other lines of a mount table in WSL2. 9p does not escape the spaces in its
+# options, as in the mount that Docker Desktop makes of its folder in Windows.
 MOUNTS = r"""60 1 8:48 / / rw,relatime shared:1 - ext4 /dev/sdd rw,discard
 61 60 0:52 / /mnt/wsl rw,relatime shared:2 - tmpfs none rw
 62 60 0:70 / /mnt/c rw,noatime - 9p C:\134 rw,aname=drvfs
 63 61 0:4 net:[4026532201] /run/my\040ns rw shared:9 - nsfs nsfs rw
+64 60 0:71 / /Docker/host rw - 9p C:\134Program\040Files rw,aname=drvfs;path=C:\Program Files\Docker;mmap
 """
 
 BY_NAME = "inspect boxa-app"
@@ -91,6 +101,7 @@ SUCCESS = "Stopped by force: boxa-app. The Container and all volumes were kept.\
 PROMPT = (
     "Type the name of the Project (app) to stop it by force. Anything else cancels: "
 )
+PROMPT_START = b"Type the name of the Project"
 CANCELLED = "Cancelled. No stop was sent.\n"
 # What only the picker or the ordinary stop prints.
 ORDINARY = ("q) Cancel", "Nothing is stopped before you choose", "Stopping container")
@@ -186,16 +197,15 @@ class StopForcePtyTest(BoxaPtyTestCase):
         cls.host = os.path.join(cls.copies.name, "host")
         cls.alias = f"{cls.host}/{SHARED}/Ubuntu-24.04/{HEX}"
         literals = {
-            "docker-run.sh": {
-                "/proc/self/mountinfo": f"{cls.host}/mountinfo",
-                '"/mnt/$shared/': f'"{cls.host}/$shared/',
-            },
+            "docker-run.sh": {'"/mnt/$shared/': f'"{cls.host}/$shared/'},
+            "lib/stop-force-proof.sh": {"/proc/self/mountinfo": f"{cls.host}/mountinfo"},
             "lib/host-platform.sh": {
                 "[ -e /proc/sys/fs/binfmt_misc/WSLInterop ]": f"[ -e {cls.host}/WSLInterop ]",
                 "' /proc/version ": f"' {cls.host}/version ",
             },
         }
         cls.wsl = cls._copy("wsl", {}, literals)
+        cls.wsl_odd = cls._copy("wsl-odd", {}, literals)
         cls.wsl_tight = cls._copy("wsl-tight", TIGHT, literals)
 
     @classmethod
@@ -352,6 +362,10 @@ class StopForcePtyTest(BoxaPtyTestCase):
                     typed = act(pid) if callable(act) else act
                     if typed:
                         os.write(fd, typed)
+                elif not steps and PROMPT_START in output:
+                    # Nobody would answer it.
+                    os.kill(pid, signal.SIGKILL)
+                    self.fail(f"boxa {args} asked:\n{output.decode(errors='replace')}")
             else:
                 os.kill(pid, signal.SIGKILL)
                 self.fail(f"boxa {args} timed out:\n{output.decode(errors='replace')}")
@@ -507,11 +521,18 @@ class StopForcePtyTest(BoxaPtyTestCase):
         self._write(f"{self.host}/version", "Linux version 6.6.87-microsoft-standard-WSL2\n")
         self._table(self._mount() if table is None else table)
 
-    def _mount(self, root: str = PATH, device: str = "8:48", point: str = "") -> str:
+    def _mount(
+        self, root: str = PATH, device: str = "8:48", point: str = "",
+        ident: int = 70, optional: str = "shared:1 ",
+    ) -> str:
         return (
-            f"70 61 {device} {root} {point or self.alias} rw,relatime shared:1"
-            " - ext4 /dev/sdd rw,discard\n"
+            f"{ident} 61 {device} {root} {point or self.alias} rw,relatime {optional}"
+            "- ext4 /dev/sdd rw,discard\n"
         )
+
+    def _stat(self, line: str) -> None:
+        """`stat` prints <line> for both paths."""
+        self._write("stat", f"echo {line}; echo {line}; exit 0\n")
 
     def _table(self, lines: str) -> None:
         self._write(f"{self.host}/mountinfo", MOUNTS + lines)
@@ -524,8 +545,8 @@ class StopForcePtyTest(BoxaPtyTestCase):
         except FileNotFoundError:
             return []
 
-    def _assert_refused(self, reason: str, looks: int = 0) -> None:
-        output = self._force([BY_NAME], cli=self.wsl)
+    def _assert_refused(self, reason: str, looks: int = 0, cli: str = "") -> None:
+        output = self._force([BY_NAME], cli=cli or self.wsl)
         self.assertIn(
             "UNVERIFIED: boxa-app is not verified as the Container of the Project app: "
             f"{reason}.\n  No stop was sent.\n{CHECK}boxa-app\n",
@@ -533,6 +554,18 @@ class StopForcePtyTest(BoxaPtyTestCase):
         )
         self.assertNotIn(INTRO, output)
         self.assertEqual(len(self._looks()), looks)
+
+    def _assert_refused_later(
+        self, reason: str, change: Callable[[], object], cli: str = ""
+    ) -> None:
+        """The first look passes, the one after <change> at the prompt does not."""
+        output = self._confirm([BY_NAME, BY_ID], change=change, cli=cli or self.wsl)
+        self.assertIn(
+            "UNVERIFIED: boxa-app is not verified any more as the Container of the"
+            f" Project app: {reason}.\n  No stop was sent.\n{CHECK}{ID}\n",
+            output,
+        )
+        self.assertNotIn(SENDING, output)
 
     def test_translated_path_is_stopped(self) -> None:
         self._wsl()
@@ -711,14 +744,160 @@ class StopForcePtyTest(BoxaPtyTestCase):
         ):
             with self.subTest(label=label):
                 self._wsl()
-                output = self._confirm([BY_NAME, BY_ID], change=change, cli=self.wsl)
-                self.assertIn(
-                    "UNVERIFIED: boxa-app is not verified any more as the Container of the"
-                    f" Project app: the translated source of its Project path {reason}.\n"
-                    f"  No stop was sent.\n{CHECK}{ID}\n",
-                    output,
+                self._assert_refused_later(
+                    f"the translated source of its Project path {reason}", change
                 )
-                self.assertNotIn(SENDING, output)
+
+    def test_second_look_must_see_the_directory_of_the_first(self) -> None:
+        """At each look both paths are one directory that fits the mount table."""
+
+        def mounted_again() -> None:
+            self._table(self._mount(ident=85))
+            self._stat("41ed 2096 99")
+
+        def other_device() -> None:
+            self._table(self._mount(device="8:64"))
+            self._stat("41ed 2112 77")
+
+        for label, change in (
+            ("inode", lambda: self._stat("41ed 2096 78")),
+            ("mount and inode", mounted_again),
+            ("device", other_device),
+        ):
+            with self.subTest(label=label):
+                self._wsl()
+                self._assert_refused_later(
+                    "the translated source of its Project path is not the directory of the"
+                    " first look any more",
+                    change,
+                )
+                self.assertEqual(len(self._looks()), 2)
+
+    def test_chmod_at_the_prompt_is_the_same_directory(self) -> None:
+        self._wsl()
+        self._confirm(
+            [BY_NAME, BY_ID, STOP, BY_ID], 0,
+            change=lambda: self._stat("41c0 2096 77"), cli=self.wsl,
+        )
+
+    def test_mount_table_and_stat_must_agree(self) -> None:
+        device = (
+            "the translated source of its Project path is not on the device that the mount"
+            " table gives for it"
+        )
+        differ = (
+            "the translated source of its Project path is not the same directory as that path"
+        )
+        for label, table, stat, reason in (
+            ("other minor", self._mount(device="8:64"), "41ed 2096 77", device),
+            ("other major", self._mount(device="9:48"), "41ed 2096 77", device),
+            # 8:300. A plain division by 256 gives 4104:44.
+            ("divided", self._mount(device="4104:44"), "41ed 1050668 77", device),
+            ("hex device", self._mount(), "41ed 0x830 77", differ),
+            ("octal device", self._mount(), "41ed 02096 77", differ),
+            # 2 ** 64 + 2096 is 2096 in the arithmetic of the shell.
+            ("long device", self._mount(), "41ed 18446744073709553712 77", differ),
+        ):
+
+            def change(table: str = table, stat: str = stat) -> None:
+                self._table(table)
+                self._stat(stat)
+
+            with self.subTest(label=label, at="first look"):
+                self._wsl()
+                change()
+                self._assert_refused(reason, 1)
+            with self.subTest(label=label, at="prompt"):
+                self._wsl()
+                self._assert_refused_later(reason, change)
+
+    def test_every_record_must_be_complete(self) -> None:
+        form = "the mount table of this WSL distribution is not readable or has an unexpected form"
+        good = self._mount()
+        for label, table in (
+            ("target cut after the separator", good.split(" - ext4")[0] + " - \n"),
+            ("target without its options", good.replace(" rw,discard", "")),
+            ("line after the target", good + "71 61 8:48 / /extra rw - \n"),
+            ("last line without its newline", good[:-1]),
+        ):
+            with self.subTest(label=label, at="first look"):
+                self._wsl(table=table)
+                self._assert_refused(form)
+            with self.subTest(label=label, at="prompt"):
+                self._wsl()
+                self._assert_refused_later(form, lambda table=table: self._table(table))
+
+    def test_valid_records_are_accepted(self) -> None:
+        for label, table, stat in (
+            ("no optional field", self._mount(optional=""), "41ed 2096 77"),
+            ("optional fields", self._mount(optional="shared:7 master:1 propagate_from:2 "),
+             "41ed 2096 77"),
+            ("large minor", self._mount(device="8:300"), "41ed 1050668 77"),
+        ):
+            with self.subTest(label=label):
+                self._wsl(table=table)
+                self._stat(stat)
+                self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl)
+
+    def test_only_the_exact_result_of_the_look_counts(self) -> None:
+        with open(
+            os.path.join(os.path.dirname(self.wsl_odd), "lib", "stop-force-proof.sh"),
+            "w", encoding="utf-8",
+        ) as fh:
+            fh.write('. "$FORCE_FAKE/proof"\n')
+        good = "echo same 8:48 77"
+        for label, proof in (
+            ("nothing", ""),
+            ("status", f"{good}; exit 1"),
+            ("second line", f"{good}; echo x"),
+            ("no inode", "echo same 8:48"),
+            ("unknown word", "echo no idea"),
+            ("refusal and result", f"echo no differ; {good}"),
+        ):
+            with self.subTest(label=label):
+                self._wsl()
+                self._write("proof", f"{proof}\n")
+                self._assert_refused(
+                    "the check of the translated source of its Project path gave no usable"
+                    " answer",
+                    cli=self.wsl_odd,
+                )
+        self._wsl()
+        self._write("proof", f"{good}\n")
+        self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl_odd)
+
+    def test_long_mount_table_fits_the_limit(self) -> None:
+        layers = ":".join(f"/var/lib/docker/overlay2/{number:064x}/diff" for number in range(12))
+        self._wsl(table="".join(
+            f"{number} 61 0:{number} / /var/lib/docker/{number}/merged rw,relatime shared:{number}"
+            f" - overlay overlay rw,lowerdir={layers}\n"
+            for number in range(100, 500)
+        ) + self._mount())
+        self._confirm([BY_NAME, BY_ID, STOP, BY_ID], 0, cli=self.wsl)
+
+    def test_slow_platform_check_is_refused_in_time(self) -> None:
+        late = "the translated source of its Project path could not be verified in time"
+        # The look has 0.4 s and 0.2 s for its end. The rest is for the CLI itself
+        # and is still well below the delay.
+        bound = 2.0
+        self.assertLess(bound, UNAME_DELAY)
+        self._write_bin(os.path.join(self.home, "bin"), "uname", UNAME)
+        started = []
+
+        def slow() -> None:
+            self._write("slow", "")
+            started.append(time.monotonic())
+
+        with self.subTest(at="first look"):
+            self._wsl()
+            slow()
+            self._assert_refused(late, cli=self.wsl_tight)
+            self.assertLess(time.monotonic() - started.pop(), bound)
+        with self.subTest(at="prompt"):
+            self._wsl()
+            self._assert_refused_later(late, slow, cli=self.wsl_tight)
+            self.assertLess(time.monotonic() - started.pop(), bound)
+            self.assertEqual(len(self._looks()), 1)
 
     def test_no_time_left_for_the_second_look(self) -> None:
         self._wsl()
@@ -881,6 +1060,7 @@ class StopForcePtyTest(BoxaPtyTestCase):
             "extra line": answer() + "id x\n",
             "extra line inside": answer().replace("hostname", "note x\nhostname"),
             "no end": answer().replace("end\n", ""),
+            "look of ours before it": f"look direct\n{answer()}",
             "empty": "",
         }.items():
             with self.subTest(label=label):

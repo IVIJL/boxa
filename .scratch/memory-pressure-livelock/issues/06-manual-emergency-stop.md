@@ -249,5 +249,91 @@ uninterruptible sleep, the 0.4 s under real pressure. The WSL2 gate runs `uname`
 `grep` on `/proc` without a limit of their own. Not run: any other suite, no wider
 regression.
 
-The status stays `in-progress` until the check by Codex and the repeat of H5 on the
-host. The plan of that repeat is in [host-checks.md](../host-checks.md) under H5a.
+### Check by Codex on `d44116d`: three findings in the proof, and their fix
+
+2026-12-29. Codex checked the diff of `d44116d` with 18 scenarios of its own outside the
+repo, on fakes in an offline inner container. Kept: a valid translated path with the
+typed name gave one stop by the full ID, a cancel gave none, and a missing mount,
+another distribution, a lost mount, different directories at the second look and
+another source in the second answer were refused. Three findings, all in the local
+proof, all approved for a fix by the owner. Nothing ran on a host.
+
+- **A. The two looks were not tied to one directory.** Each look compared the two
+  paths only with each other. With the same answer of Docker, another inode behind both
+  paths at the prompt, also with another mount ID or another device in the table and in
+  `stat`, still ended in a stop. Now the first look gives `<major>:<minor> <inode>`. It
+  crosses from the guarded process to the main shell as the first line of that output,
+  `look 8:48 77`, or `look direct` for a literal bind. The line is ours and has a fixed
+  place, so no text of Docker can be taken for it, and the answer of Docker stays as it
+  was. A translated path without a look, or a look with a direct path, is a refusal with
+  its reason. The second look must give the same device and inode, otherwise
+  "is not the directory of the first look any more" and "No stop was sent." The
+  permission bits are no identity: a `chmod` at the prompt still stops once.
+- **B. The table and `stat` could disagree, and a cut record passed.** The device of
+  `stat -c '%f %d %i'` is decoded by the layout of a device number in Linux and must be
+  the `major:minor` of the record in the mount table. A plain division by 256 would be
+  wrong, a test has 8:300. The format of `stat` did not change, so no newer coreutils is
+  needed. Every record must have all its fields after the separator too, and the last
+  line must have its newline. One exception, found by the coder and not in the brief:
+  the last field may hold spaces, because 9p in WSL2 does not escape them in its
+  options, as in `path=C:\Program Files\...` of a mount that Docker Desktop makes. With
+  a stricter pattern every valid Project would be refused there. So a line that was cut
+  inside that last field and still has its newline is not noticed.
+- **C. Part of the proof ran outside any limit.** The check for WSL2 and the read of
+  the table ran in the shell of the command. A slow `uname` held it for 2.9 s. Now one
+  look is one process, `lib/stop-force-proof.sh`, run through `_boxa::bounded_call`
+  with the 0.4 s that only `stat` had before. The platform, the table, `stat` and the
+  comparisons are all inside. It prints one line, `same <major>:<minor> <inode>` or
+  `no <word>` from a fixed list, and the command only compares it. Anything else, a
+  status, a timeout or no time left is a refusal. No function of `lib/deadline.sh` or
+  of another shared library changed.
+
+Unchanged: the literal bind and its direct way without any look or process, every mark
+of Docker, the typed name, at most three queries and one stop, zero Docker calls for an
+invalid form, the limits of Docker and the total of 36 s, two looks and none after the
+stop. No flag or variable that skips a check. The arithmetic of the time is the same,
+2 × (3000 + 400) + 25500 + 3500 = 35800 ms. In the shell of the development Boxa the
+pattern took 35 ms for a table of 400 lines and 67 ms with very long ones, measured by
+the coder outside the suite.
+
+Proof, fakes only, offline containers, about 151 s of the 180 s for tests:
+
+| Run | Result | Time |
+| --- | --- | --- |
+| New cases of A and B on the unchanged code, by the coder | the three cases of A failed and "other minor" of B at both places, the control with `chmod` passed. The run hit its limit of 40 s, because the old code reached the prompt and the test waited there, so there are marks and no texts | 41.4 s |
+| The rest on the code of `d44116d`: the cut records and the slow `uname` | 10 of 10 failed. Each cut record reached the prompt at the first look and sent the stop at the second. The slow `uname` ended after 2.90 s and 2.83 s | 8.1 s |
+| `tests/test_stop_force_pty.py` whole, once: 43 old cases and 8 new ones | 51 of 51 | 41.4 s |
+| `shellcheck -x docker-run.sh lib/stop-force-proof.sh lib/deadline.sh` | clean | 57.7 s |
+| Short `shellcheck` runs of the two small files | clean after one SC2015 was fixed | about 2.3 s |
+
+The new cases: another inode, another mount ID with another inode and another device
+in both sources at the prompt are refused with exactly two queries and no stop. A
+record with another minor or major number than `stat`, one that fits only a division
+by 256, and a device in hex, in octal or longer than 18 digits are refused before the
+prompt and at it. So are a record cut after the separator, one without its last field,
+an unfinished line after the target and a last line without a newline. Records with no
+optional field, with three of them and with the minor number 300 pass. With the file of
+the look replaced by a double, an empty output, a status, a second line, no inode, an
+unknown word and a refusal followed by a result are all refused, and the exact line
+passes. A table of 400 long lines passes within the limit. A `uname` that sleeps 2.8 s
+is refused in under 2.0 s at both places, with a total of 1.6 s in that copy. The
+double of a mount table has a 9p line with spaces in its options. A run that reaches
+the prompt when no step expects it now fails at once.
+
+Not shown red by a run of ours: the other major number, the division, the three odd
+devices, the exact form of the result and the long table. For the disagreement of the
+devices there is the reproduction of Codex.
+
+Not verified: all of the list above under "Not verified" still holds, apart from the
+WSL2 gate, which is inside the limit now. In addition: that 9p in WSL2 really prints
+spaces in its options, which comes from memory and not from a table of a host, the
+decoded device against a real `stat` on a host, and a Project on btrfs, where `stat`
+gives another device than the mount table and the stop is refused. A mount that
+changes between the looks and is back at the second one is not seen. A record with an
+empty source anywhere in the table refuses the stop. The 0.4 s now covers the start of
+a shell and the whole table, which a host under heavy pressure may not manage. The
+result is a refusal.
+
+The status stays `in-progress` until the check of this fix by Codex and the repeat of
+H5 on the host. The plan of that repeat is in [host-checks.md](../host-checks.md) under
+H5a.
