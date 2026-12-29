@@ -118,6 +118,13 @@ cleanup. The two phases of the final regression took 378.2 s. Everything else to
 4. **A page of the panel loaded before a Lab update** can confirm a stop without the text
    about the forced end. The docs ask for a reload.
 
+State on 2026-12-29, after the host check: the owner confirmed 1 and 3, see the
+[host evidence](host-check-aeddf9c.md). 2 is fixed in `6869d7e`
+([07](issues/07-ambiguous-named-stop.md)): a name that fits two Containers is refused. 4 is
+fixed in `dcda63e` ([06](issues/06-outdated-panel-confirmation.md)): a confirmation from a
+page with another dialog is refused. Both are offline with fakes, one Codex review clean,
+130.7 s of 240 s of test time. `boxa remove a_b` has a similar risk and is not changed, see 07.
+
 ## Remaining risks
 
 - Docker has no stop conditioned on the start time. A restart between the last check and

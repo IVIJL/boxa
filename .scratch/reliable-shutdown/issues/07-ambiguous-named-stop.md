@@ -100,3 +100,10 @@ deleted item. A running, paused or restarting Container of a name it resolved st
   ssh-agent. The volumes, routes and HTTPS files of `a-b` stay.
 - An error of `docker volume inspect` counts as "no such volume", so the second case can
   turn into the first one.
+
+### Review (2026-12-29)
+
+One Codex review of both commits `2b0d27a..6869d7e` (`gpt-6.1-sol`, high, read only, Job
+`20261229T211918-83aixh`, thread `01a2c3ac-053e-7a42-8312-42e8212dc692`): "No discrete
+correctness issues were identified". Committed as `6869d7e`. Not checked on a host. Nothing is
+pushed or deployed.

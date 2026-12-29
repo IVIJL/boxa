@@ -107,3 +107,10 @@ suites ran once more on that text: `final-lab`, `2b0d27a+40eba59c498c`, all pass
   its confirmation from the server of before. After a later raise of the number it would get
   the text about an old page, although the server is the old one. Nothing is stopped then.
 - The check is no proof of a person, see ADR 0039.
+
+### Review (2026-12-29)
+
+One Codex review of both commits `2b0d27a..6869d7e` (`gpt-6.1-sol`, high, read only, Job
+`20261229T211918-83aixh`, thread `01a2c3ac-053e-7a42-8312-42e8212dc692`): "No discrete
+correctness issues were identified". Committed as `dcda63e`. Not checked on a host. Nothing is
+pushed or deployed.
