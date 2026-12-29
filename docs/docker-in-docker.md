@@ -305,7 +305,9 @@ directory, also `boxa` without an argument, first checks the Project path of an
 existing Container of that name, in any state. If it belongs to another directory, or
 the path cannot be verified, the start ends with exit 1: no shell, no restart, and the
 Container is not replaced or deleted. The message says which directory it belongs to.
-`boxa <name>` opens the Container by its name, whatever its path is.
+`boxa <name>` opens the Container by its name, whatever its path is, unless the name
+is a command of boxa such as `update` or `remove`. The message therefore never puts
+the name after `boxa`.
 
 The lock belongs to the name that the data has. Two directories with the same
 last name share their data, so they share the lock. `boxa remove` locks every name

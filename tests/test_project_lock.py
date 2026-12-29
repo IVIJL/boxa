@@ -103,6 +103,7 @@ case "$1" in
             *.Id*StartedAt*) echo "$id $started" ;;
             *State.Status*) echo "$state" ;;
             *.Id*Config.Env*HostConfig.Binds*)
+                [ ! -f "$S/path-check-fails" ] || exit 1
                 echo "$id"
                 [ ! -s "$S/paths/$name" ] || echo "env BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name")"
                 [ ! -f "$S/binds" ] || sed 's/^/bind /' "$S/binds" ;;
@@ -640,6 +641,22 @@ class ProjectLockTest(BoxaPtyTestCase):
                     code, output = self._refused([one])
                     self.assertEqual(code, 1, output)
                     self.assertIn("Docker did not say which path Container boxa-app is for.", output)
+
+    def test_an_unverified_path_does_not_advise_a_command_of_boxa(self) -> None:
+        # The name of the Project is a command of boxa. The advice is only read.
+        self._write(os.path.join(self.state, "path-check-fails"), "")
+        for name in ("update", "remove", "uninstall"):
+            with self.subTest(name):
+                project = self._project(name)
+                self._container(f"boxa-{name}", "running", project)
+                code, output = self._refused([project])
+                self.assertEqual(code, 1, output)
+                self.assertIn(
+                    f"ERROR: Docker did not say which path Container boxa-{name} is for. Nothing was started.\n"
+                    "  Check that this is the directory you mean and that Docker answers.\n"
+                    f"  Then start it again from there: cd {project} && boxa\n", output)
+                self.assertNotIn("SHELL", output)
+                self.assertNotRegex(output, rf"\bboxa +{name}\b")
 
     def test_an_open_picker_of_remove_holds_no_lock(self) -> None:
         project = self._project("app")

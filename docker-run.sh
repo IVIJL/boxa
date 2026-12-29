@@ -10141,8 +10141,9 @@ check_container_path() {
         echo "  To use this one, end the work there, then run: boxa stop $BOXA_PROJECT_NAME (the data stays)" >&2
     else
         echo "ERROR: Docker did not say which path Container $CONTAINER_NAME is for. Nothing was started." >&2
-        echo "  Look at it: docker inspect $CONTAINER_NAME" >&2
-        echo "  If it is the right one, open it by its name: boxa $BOXA_PROJECT_NAME" >&2
+        # Not the name after boxa: a Project can be called update or remove.
+        echo "  Check that this is the directory you mean and that Docker answers." >&2
+        echo "  Then start it again from there:$(printf ' cd %q && boxa' "$1")" >&2
     fi
     exit 1
 }

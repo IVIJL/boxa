@@ -266,3 +266,34 @@ or Lab start. Two directories with the same last name still share their volumes
 after `boxa stop`, as before.
 
 The status stays `in-progress` until the next independent check by Codex.
+
+### Check by Codex on `419cd63`, the advice for an unverifiable path named a command
+
+Codex confirmed the refusal of another checkout on fakes, running and exited, and
+found a wrong hint (`.scratch/tmp/handoffs/memory-p0-11-10-419cd63.md`). When the path
+of the Container could not be verified, the message ended with "open it by its name:
+boxa <name>". For a directory `work/update` that is `boxa update`, the update command.
+`remove` and `uninstall` collide the same way. Codex ran none of the printed commands.
+The owner approved the fix. Coded by native Opus 5.6 high.
+
+- Only the two hint lines changed. The parser, the start, the ERROR line, the exit
+  status 1 and the branch for another path are as they were. This corrects the bullet
+  above that says the message names `boxa <name>`.
+- The new text:
+  `Check that this is the directory you mean and that Docker answers.` and
+  `Then start it again from there: cd <directory> && boxa`, the directory printed with
+  `%q`. The name of the Project never follows `boxa`.
+- `docs/docker-in-docker.md` now says that `boxa <name>` does not open a Project whose
+  name is a command of boxa.
+- Older hints of other commands that put a name after `boxa` are not part of this
+  batch, they stay for triage.
+
+Proof, fakes only, one offline container per run: the new case
+`test_an_unverified_path_does_not_advise_a_command_of_boxa` with the names `update`,
+`remove` and `uninstall` reads only the text, asserts exit 1, no changing Docker call,
+an unchanged tree and no shell. It failed against a copy with the old hint. With
+`test_a_container_without_a_recorded_path`, 2 of 2 in two runs of the coding agent,
+8.9 s. The whole suite runs once in the wider regression of this batch, see the
+comment of issue 10.
+
+The status stays `in-progress` until the final check by Codex.
