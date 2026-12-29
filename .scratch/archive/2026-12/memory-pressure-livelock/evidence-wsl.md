@@ -104,15 +104,15 @@ REPLAY
 
 ## Source checks
 
-- [Build summary](../../build.sh#L427) still requests a global disk inventory after a
+- [Build summary](../../../../build.sh#L427) still requests a global disk inventory after a
   successful build. This command hits the daemon of its calling environment, ordinarily
   the host. The earlier reproduction involved a build command invoked inside a Boxa.
-- [Rootless startup](../../scripts/start-rootless-docker.sh#L90) launches the daemon
+- [Rootless startup](../../../../scripts/start-rootless-docker.sh#L90) launches the daemon
   without an explicit Go budget. [Go GC guidance](https://go.dev/doc/gc-guide#Memory_limit)
   describes a soft runtime budget, with CPU and latency trade-offs.
-- [Hook](../../scripts/hooks/boxa-memory-context.sh) runs at SessionStart and PostToolUse.
+- [Hook](../../../../scripts/hooks/boxa-memory-context.sh) runs at SessionStart and PostToolUse.
   There may be no event during the hung command. The existing hook cannot interrupt it.
-- [RC1 test guard](../../scripts/t3-client/guard.sh) serializes cooperating steps, binds
+- [RC1 test guard](../../../../scripts/t3-client/guard.sh) serializes cooperating steps, binds
   two CPUs, sets a timeout and samples effective usage. Its fixed 8 GiB threshold already
   exceeds the August limit. The initial reading is recorded without rejecting a high
   baseline. Cleanup uses Docker calls and a disposable test user. An unavailable Docker
@@ -122,7 +122,7 @@ REPLAY
 
 ### Lock lifetime
 
-Confirmed a race using the real `guard_step` from [guard.sh](../../scripts/t3-client/guard.sh#L29)
+Confirmed a race using the real `guard_step` from [guard.sh](../../../../scripts/t3-client/guard.sh#L29)
 at `3c4e46d` in a disposable offline Inner container. The lock and all outputs lived on a
 private tmpfs. The fixture used Bash, the same Debian image as above, no project mounts,
 and no Docker socket. Replaced only the usage reader with a constant 20 MiB and the Docker
@@ -135,7 +135,7 @@ workload or other process was signalled.
    and non-zombie. The test let it finish. Fixture exit 0, no test container left.
 3. The shell opens fd 9 and closes it for the background command. A helper can briefly
    inherit it, but the worker holds no lock for its lifetime. The trap cannot cover a
-   killed shell. The [Job process tracker](../../scripts/jobs/procs.py#L17) explicitly
+   killed shell. The [Job process tracker](../../../../scripts/jobs/procs.py#L17) explicitly
    excludes daemon-started processes from its ancestry guarantee.
 
 This shows the lock alone cannot attest to completion. The test did not interrupt T3,
@@ -145,17 +145,17 @@ durable link to the specific Inner workload and its verified termination.
 
 ### Recovery path and scope
 
-- Before command parsing, the [synchronous resource sweep](../../docker-run.sh#L4033)
+- Before command parsing, the [synchronous resource sweep](../../../../docker-run.sh#L4033)
   can wait on Docker while iterating other Projects. A timeout added only to the shutdown
-  helper cannot bound the CLI. [Listing](../../docker-run.sh#L3755) reads memory using
+  helper cannot bound the CLI. [Listing](../../../../docker-run.sh#L3755) reads memory using
   one exec per running Project. Bound the total wait as well as each sample.
-- [Normal stop](../../docker-run.sh#L2918) runs network window closeout, browser closeout
-  and Compose-aware cleanup before the outer Docker stop. The [single-target caller](../../docker-run.sh#L6437)
+- [Normal stop](../../../../docker-run.sh#L2918) runs network window closeout, browser closeout
+  and Compose-aware cleanup before the outer Docker stop. The [single-target caller](../../../../docker-run.sh#L6437)
   follows this with an OOM sweep and removal even after an error. Cleanup failure, a
   confirmed stopped target and an unknown Docker result are different outcomes.
-  [ADR 0035](../../docs/adr/0035-compose-aware-inner-shutdown.md) preserves Compose grace
+  [ADR 0035](../../../../docs/adr/0035-compose-aware-inner-shutdown.md) preserves Compose grace
   periods and defines the current ordinary shutdown contract. Inspect the batched path too.
-- The [T3 caller](../../scripts/t3-host-lab/controls.py#L84) already puts a 480-second
+- The [T3 caller](../../../../scripts/t3-host-lab/controls.py#L84) already puts a 480-second
   timeout on the CLI subprocess and then inspects state. This is separate from the
   deadlines of the individual operations or the whole UI action.
 - A healthy-host read of [Docker stats](https://docs.docker.com/reference/cli/docker/container/stats/)

@@ -282,7 +282,7 @@ See the [release comparison](../t3-0.1.18-release-notes.md) and
 The collaboration stages retain the technical checks below.
 
 Track the [current Lab permission report](../../t3-lab-permissions/issues/01-honor-lower-mode-on-send.md)
-and [Inner workload memory incident](../../memory-pressure-livelock/issues/01-bound-inner-workloads.md)
+and [Inner workload memory incident](../../archive/2026-12/memory-pressure-livelock/issues/01-bound-inner-workloads.md)
 separately. Neither is assigned to the delivery experiment.
 
 ### Technical checks for implementation

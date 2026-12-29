@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 05](05-bound-normal-stop.md) · [ADR 0035](../../../docs/adr/0035-compose-aware-inner-shutdown.md)
+[P0 plan](../P0.md) · [Issue 05](05-bound-normal-stop.md) · [ADR 0035](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md)
 
 ## Problem
 

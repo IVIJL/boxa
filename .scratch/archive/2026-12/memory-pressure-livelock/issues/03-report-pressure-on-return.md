@@ -4,12 +4,12 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md)
+[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md)
 
 ## What to build
 
-Extend [the memory hook](../../../scripts/hooks/boxa-memory-context.sh)
-with a pure sample comparison and fixtures in [memory-context.sh](../../../tests/memory-context.sh).
+Extend [the memory hook](../../../../../scripts/hooks/boxa-memory-context.sh)
+with a pure sample comparison and fixtures in [memory-context.sh](../../../../../tests/memory-context.sh).
 Reuse the existing per-session state and hook delivery for Claude and Codex.
 Show a brief, deduplicated report even after usage has fallen and no process
 has died. Describe the observation interval and a safe next action. No

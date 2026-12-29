@@ -4,13 +4,13 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md)
+[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md)
 
 ## What to build
 
 Give `boxa ls` a bounded path from CLI entry. Include the
-[synchronous convergence sweep](../../../docker-run.sh#L4033),
-enumeration, inspection and [per-Project usage](../../../docker-run.sh#L3772).
+[synchronous convergence sweep](../../../../../docker-run.sh#L4033),
+enumeration, inspection and [per-Project usage](../../../../../docker-run.sh#L3772).
 Use a shared monotonic deadline including setup and bounded child cleanup.
 Keep healthy rows useful even when one probe stalls. Preserve the differences
 between a measurement failure, a stopped Container and an unavailable engine.

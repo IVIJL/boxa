@@ -4,12 +4,12 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md)
+[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md)
 
 ## What to build
 
 Remove the optional build-cache summary and its heading in
-[build.sh](../../../build.sh#L425). Timing out the CLI may leave expensive
+[build.sh](../../../../../build.sh#L425). Timing out the CLI may leave expensive
 work in the daemon. Keep the image summary and the running-Container notice.
 Do not replace the scan with another inventory operation or change the build,
 image cleanup or daemon settings.

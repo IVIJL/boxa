@@ -21,7 +21,7 @@ The hook of issue 03 stays the independent fallback. It speaks only when a tool
 returns. For a tool that never returns that time is "never".
 
 A standing poll, a host transport and any activation each need a separate owner
-decision and a review of [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md).
+decision and a review of [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md).
 Nothing here cancels work.
 
 Criterion 1 of the issue is **not met** in the part "short spikes stay quiet".

@@ -4,13 +4,13 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md) · [ADR 0035](../../../docs/adr/0035-compose-aware-inner-shutdown.md)
+[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md) · [ADR 0035](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md)
 
 ## What to build
 
 Bound the ordinary `boxa stop` path through the
-[shutdown helpers](../../../docker-run.sh#L2877) and
-[callers](../../../docker-run.sh#L6427). Keep configured Compose grace and
+[shutdown helpers](../../../../../docker-run.sh#L2877) and
+[callers](../../../../../docker-run.sh#L6427). Keep configured Compose grace and
 the existing contract for verified targets. Separate a failed Inner cleanup
 from an unknown outer stop result. Work from CLI entry, including convergence,
 browser, network and Allow-for closeout, OOM sweep and final verification.
@@ -20,7 +20,7 @@ browser, network and Allow-for closeout, OOM sweep and final verification.
 - [x] Use finite, documented budgets for probes, teardown and final checks. Respect legitimate service grace periods. Bound concurrent and sequential work, including child processes. If configured grace conflicts with an outer caller deadline, expose the mismatch without shortening it silently.
 - [x] Match the exact Project, immutable outer ID and start generation. Recheck before consequential actions. A confirmed ended target, failed Inner cleanup, missing target, paused Container, replacement and unresponsive engine have distinct tested outcomes.
 - [x] Preserve ADR 0035 for ordinary cleanup failures on a verified target. No force fallback, indiscriminate removal, volume cleanup or successful completion on an unknown result. A timeout does not imply server cancellation. Report unfinished work with a safe verification step.
-- [x] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop. Lab's boundary is proven at the CLI with a simulated timeout of the caller. What Lab shows and the identity it passes belong to [issue 10](10-lab-stop-warning-and-identity.md).
+- [x] Cover single, interactive, --all and --clean paths, existing callers and [Lab's 480 s boundary](../../../../../scripts/t3-host-lab/controls.py#L84) using fakes. A stalled item cannot prevent reporting other targets. No real Project stop. Lab's boundary is proven at the CLI with a simulated timeout of the caller. What Lab shows and the identity it passes belong to [issue 10](10-lab-stop-warning-and-identity.md).
 - [x] Document any necessary ADR change before altering established behavior. Add a separate disposable host check to the [host plan](../host-checks.md) if a branch cannot be proven with command doubles. ADR 0035 has four amendments. H4a is in the host plan and stays open before a release.
 
 ## Blocked by

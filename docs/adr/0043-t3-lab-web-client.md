@@ -149,6 +149,6 @@ points still need maintenance. Neither is needed for this experiment.
 
 The proposed approach gives us typed integration points and focused tests.
 We take on build provenance, packaging, version compatibility and ongoing
-maintenance. [Memory constraints](../../.scratch/memory-pressure-livelock/issues/01-bound-inner-workloads.md)
+maintenance. [Memory constraints](../../.scratch/archive/2026-12/memory-pressure-livelock/issues/01-bound-inner-workloads.md)
 also affect development. Run expensive checks sequentially, with bounded
 resources. A successful build alone cannot authorize rollout.

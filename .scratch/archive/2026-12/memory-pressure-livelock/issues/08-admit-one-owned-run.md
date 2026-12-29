@@ -4,7 +4,7 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md) · [ADR 0037](../../../docs/adr/0037-container-owned-jobs-replace-codex-mcp-server.md)
+[P0 plan](../P0.md) · [Issue 01](01-bound-inner-workloads.md) · [ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md) · [ADR 0037](../../../../../docs/adr/0037-container-owned-jobs-replace-codex-mcp-server.md)
 
 ## What to build
 

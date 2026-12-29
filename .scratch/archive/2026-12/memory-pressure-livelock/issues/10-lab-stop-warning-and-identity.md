@@ -4,12 +4,12 @@ Status: done
 
 ## Parent
 
-[P0 plan](../P0.md) · [Issue 05](05-bound-normal-stop.md) · [ADR 0035](../../../docs/adr/0035-compose-aware-inner-shutdown.md)
+[P0 plan](../P0.md) · [Issue 05](05-bound-normal-stop.md) · [ADR 0035](../../../../../docs/adr/0035-compose-aware-inner-shutdown.md)
 
 ## Problem
 
 Found by the independent review of issue 05 on `1bd1260`. T3 Lab stops a Project
-through [`stop_box`](../../../scripts/t3-host-lab/controls.py#L84). Two things
+through [`stop_box`](../../../../../scripts/t3-host-lab/controls.py#L84). Two things
 of `boxa stop` do not cross that boundary:
 
 - **The warning.** `boxa stop` writes to stderr when the configured stop grace

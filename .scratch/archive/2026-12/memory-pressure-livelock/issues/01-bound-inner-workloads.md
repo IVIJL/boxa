@@ -5,8 +5,8 @@ Status: done
 ## Parent
 
 [Memory-pressure livelock PRD](../PRD.md) ·
-[ADR 0020](../../../docs/adr/0020-per-project-memory-limits.md) ·
-[Issue 11 measurements](../../t3-boxa-collaboration/proof/fork-send/README.md)
+[ADR 0020](../../../../../docs/adr/0020-per-project-memory-limits.md) ·
+[Issue 11 measurements](../../../../t3-boxa-collaboration/proof/fork-send/README.md)
 
 ## What to build
 
@@ -42,7 +42,7 @@ ADR 0020 and glossary corrections during triage.
 ### Decisions and proof to prepare
 
 - Separate prevention, warning, evidence collection and recovery. Compare
-  the [bounded test runner](../../t3-boxa-collaboration/proof/fork-send/run.sh)
+  the [bounded test runner](../../../../t3-boxa-collaboration/proof/fork-send/run.sh)
   with reusable per-task limits, agent instructions and the PRD options.
   Account for the user's existing `boxa mem` settings, smaller systems
   and other running work. A fixed 8 GiB threshold is specific to the T3

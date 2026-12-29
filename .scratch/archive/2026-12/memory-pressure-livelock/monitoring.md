@@ -6,9 +6,9 @@
 
 Use the existing agent hook for evidence on the next tool return. For progress
 **during** an arbitrary command, trial an additional read in the unprivileged,
-post-drop loop of the [Boxa entrypoint](../../scripts/boxa-entrypoint.sh#L360).
+post-drop loop of the [Boxa entrypoint](../../../../scripts/boxa-entrypoint.sh#L360).
 Keep it a warning-only experiment outside the shipped entrypoint. A standing
-poll, even in an existing process, changes [ADR 0020](../../docs/adr/0020-per-project-memory-limits.md).
+poll, even in an existing process, changes [ADR 0020](../../../../docs/adr/0020-per-project-memory-limits.md).
 A separate decision is needed before enabling that. The first implementation batch
 does **not** change PID 1.
 
@@ -22,12 +22,12 @@ independent of any sensor.
 
 | Candidate | Coverage and cost | Use |
 | --- | --- | --- |
-| [Memory hook](../../scripts/hooks/boxa-memory-context.sh#L408) | SessionStart and PostToolUse. Per-session state, quiet builtin fast path, no interval while a command hangs. | First ship evidence on return. Preserve the existing OOM and 80/90 bands. |
-| [Job monitor](../../scripts/jobs/worker.py#L179) | Roughly every 2 s while a Job lives. A plain terminal or T3 tool can run without a Job. Multiple Jobs duplicate work. | Good for enrolled runs if measurements remain outside the spawn gate and heartbeat critical path. A Job tree does not establish Inner ownership. |
-| [Claude refresher](../../config/claude/hooks/agent-awake.sh#L315) and [Codex monitor](../../scripts/hooks/boxa-codex-awake.py#L49) | Session-specific, 90 s default refresh. Disabled or absent sessions and multiple agents give gaps or duplicates. | Keep sleep prevention independent. No extra tokens, model probes or lease traffic. |
-| [T3 Lab picker](../../scripts/t3-host-lab/picker.py#L200) with [awake guard](../../scripts/t3-host-lab/lab_awake.py#L93) | The guard waits 10 s between ticks. When enabled it looks for Jobs when otherwise idle, normally every 30 s, with [per-Container exec](../../scripts/t3-host-lab/lab_activity.py#L75). T3 can be off. | Optional presentation only. Never do Docker exec per second or put blocking I/O on the keep-awake thread. |
-| [Host sweeps](../../docker-run.sh#L3988) and [notification dispatcher](../../scripts/deliver-allow-for-notification.sh#L24) | Run on CLI entry, specific events or a temporary Allow-for watch. OOM archival misses both known stalls. | Reuse the host's fixed notification rendering if a safe signal reaches it. No use of the Allow-for inbox or a new writable host path. |
-| [PID 1 after privilege drop](../../scripts/boxa-entrypoint.sh#L315) | One per running Container even without a session. Already relays a Claude setup notice and waits on a 60 s sleeper. | Only general-purpose in-Container candidate found with this coverage. Failure here could interrupt shutdown or end the Container. Prove isolation before adoption. |
+| [Memory hook](../../../../scripts/hooks/boxa-memory-context.sh#L408) | SessionStart and PostToolUse. Per-session state, quiet builtin fast path, no interval while a command hangs. | First ship evidence on return. Preserve the existing OOM and 80/90 bands. |
+| [Job monitor](../../../../scripts/jobs/worker.py#L179) | Roughly every 2 s while a Job lives. A plain terminal or T3 tool can run without a Job. Multiple Jobs duplicate work. | Good for enrolled runs if measurements remain outside the spawn gate and heartbeat critical path. A Job tree does not establish Inner ownership. |
+| [Claude refresher](../../../../config/claude/hooks/agent-awake.sh#L315) and [Codex monitor](../../../../scripts/hooks/boxa-codex-awake.py#L49) | Session-specific, 90 s default refresh. Disabled or absent sessions and multiple agents give gaps or duplicates. | Keep sleep prevention independent. No extra tokens, model probes or lease traffic. |
+| [T3 Lab picker](../../../../scripts/t3-host-lab/picker.py#L200) with [awake guard](../../../../scripts/t3-host-lab/lab_awake.py#L93) | The guard waits 10 s between ticks. When enabled it looks for Jobs when otherwise idle, normally every 30 s, with [per-Container exec](../../../../scripts/t3-host-lab/lab_activity.py#L75). T3 can be off. | Optional presentation only. Never do Docker exec per second or put blocking I/O on the keep-awake thread. |
+| [Host sweeps](../../../../docker-run.sh#L3988) and [notification dispatcher](../../../../scripts/deliver-allow-for-notification.sh#L24) | Run on CLI entry, specific events or a temporary Allow-for watch. OOM archival misses both known stalls. | Reuse the host's fixed notification rendering if a safe signal reaches it. No use of the Allow-for inbox or a new writable host path. |
+| [PID 1 after privilege drop](../../../../scripts/boxa-entrypoint.sh#L315) | One per running Container even without a session. Already relays a Claude setup notice and waits on a 60 s sleeper. | Only general-purpose in-Container candidate found with this coverage. Failure here could interrupt shutdown or end the Container. Prove isolation before adoption. |
 
 The running Project had PID 1 owned by UID 1000, a single sleep child at
 inspection and the local Docker log driver. The other persistent children
@@ -69,7 +69,7 @@ Fast reads uptime, memory.current, memory.max, local max and oom_kill,
 and the two memory PSI full totals. Detail also walks memory.stat and
 MemAvailable / SwapFree from meminfo. This timed file reading and basic parsing
 only. The test read file and shmem as example detail fields. Production must
-use Boxa's [Effective memory usage](../../scripts/hooks/boxa-memory-context.sh#L139)
+use Boxa's [Effective memory usage](../../../../scripts/hooks/boxa-memory-context.sh#L139)
 calculation. No classifier, alert delivery or incident handling was timed.
 
 At 1 Hz this projects to about **0.025% of one core** per running Project

@@ -94,7 +94,7 @@ your own temporary sources, containers, archives and build outputs after
 recording results. No public fork, CI run, publishing, changes to the real
 installer, commit, push or live restart.
 
-Read [the incident](../../memory-pressure-livelock/issues/01-bound-inner-workloads.md)
+Read [the incident](../../archive/2026-12/memory-pressure-livelock/issues/01-bound-inner-workloads.md)
 and [11's runner](../proof/fork-send/run.sh). Serialize expensive work across
 the entire Project, including checks and builds. Keep the shared replay lock,
 one test worker, bounded CPU concurrency, in-container timeout and monitoring
