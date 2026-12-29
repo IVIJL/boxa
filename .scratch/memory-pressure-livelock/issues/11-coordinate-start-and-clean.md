@@ -218,11 +218,51 @@ Limits that stay:
   for its children after SIGKILL. By reading, they delete no volume, route or
   HTTPS file. No case proves that.
 - Between the path check and the shell, limits and connections still go by
-  name. An attach by name and a start that finds the running Container at once
-  do not compare the path.
+  name. An attach by name does not compare the path.
 - The `sudo` prompt before `remove` has no case.
 - A plain `boxa stop` takes no lock and changes no mark, so a choice of `remove`
   stays valid across it, as before.
 - macOS and native Linux, a real engine, H4b.
+
+### Check by Codex on `da38702`, a start with a directory took over another checkout
+
+Codex confirmed the fixes A to D and found one more case
+(`.scratch/tmp/handoffs/memory-p0-11-10-review-da38702.md`): `boxa <directory>`
+attached to a running Container of another checkout with the same last name before
+the lock, and restarted an ended one by its name. It does not claim that this batch
+introduced it. The owner approved the refusal. Coded by native Opus 5.6 high.
+
+- `check_container_path` compares the Project path of a Container of the name in any
+  state. A running one is checked as the first step of the attach, before limits and
+  connections. One that does not run is checked under the start lock, before Traefik,
+  DNS, `docker start` and `docker rm`. Without a verified ID the restart is not
+  entered, so a foreign Container is never deleted and replaced.
+- The refusal is exit 1, also for `boxa t3 <path>`, where 75 stays for a busy lock.
+  It names the other path, the command that opens it, and `boxa stop <name>` with the
+  note that the data stays. No advice leads to a deletion.
+- `boxa <name>`, the list, and the usual use of the same path are unchanged.
+- Containers without the record: `BOXA_PROJECT_HOST_PATH` and the bind of the path at
+  the same path are both in the first public release (`09eb61f`), so no published
+  boxa made a Container without them. When the record is missing, a bind of exactly
+  this directory at the same path or at `/workspace/<name>` counts, otherwise the
+  start is refused and the message names `boxa <name>`.
+- Created, dead and removing: a foreign Container was never deleted there, the start
+  prepared Traefik and DNS and then failed on the name. The same check refuses first
+  now. The own path still ends on the name conflict, as before.
+
+Proof, fakes only, offline containers without a `docker` binary:
+`test_a_start_does_not_take_over_another_checkout` (running, exited and created, all
+without the shared-config mount, so a restart would have replaced the Container) and
+`test_a_container_without_a_recorded_path`, with eleven existing cases, 13 passed in
+10 s by the coding agent. The orchestrator ran the 13 other cases with a start once,
+13 passed in 33 s, and parsed the `inspect` template with Go `text/template`
+without an engine. A first run of the orchestrator failed and cost 100 s: its copy of
+`jq` had no loader, so the fake registry could not be read. That was an error of the
+run, not of the code. `shellcheck -x`, `bash -n` and `git diff --check` are clean.
+
+Limits that stay: the `inspect` template was not read from a real engine, paused,
+restarting, dead and removing are covered by reading only, `-ef` on macOS, a real T3
+or Lab start. Two directories with the same last name still share their volumes
+after `boxa stop`, as before.
 
 The status stays `in-progress` until the next independent check by Codex.

@@ -351,8 +351,10 @@ Project, in `lib/project-lock.sh`.
   remove` notes all marks before it looks anything up, without those of commands
   that work at that moment, and compares its own under the lock. A clock or a count
   of entries would not do, because both can repeat.
-- **A start does not take over another checkout.** Under the lock it compares the
-  Project path of a running Container and opens the shell by its ID.
+- **A start with a directory does not take over another checkout.** It compares the
+  Project path of a Container of the name before it attaches, and under the lock
+  before it restarts or replaces it, and opens the shell by its ID. The name alone
+  stays enough for `boxa <name>`.
 - **The end of `boxa mcp install` uses the verified stop** of the seventh amendment,
   never one by name, and then the cleanup of Traefik and DNS.
 - **T3 creates its history volume inside the launcher**, under the lock. It was

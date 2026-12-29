@@ -143,6 +143,12 @@ real ones.
 - Only with fakes, not on the host: an old choice in the list of `remove`, SIGKILL of the
   main process during a deletion, two checkouts with the same last name, and a Container
   that is replaced while `boxa mcp install` ends.
+- Read only, on one real Container: the `inspect` template of `check_container_path`
+  gives the ID, one `env BOXA_PROJECT_HOST_PATH=` line and the `bind` line of the
+  Project path.
+- Two disposable directories with the same last name: the start of the second is
+  refused while the Container of the first runs and after it was stopped, with the
+  path of the first in the message, and the first opens as before.
 - Deferred by name: macOS (`ps`, `kern.bootsessionuuid`, a file system that ignores
   case) and native Linux / Omarchy, the same steps there.
 

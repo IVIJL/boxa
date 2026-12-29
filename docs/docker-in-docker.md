@@ -298,10 +298,14 @@ finished. Nothing waits, repeats itself or is deleted later.
 
 An attach to a running Container, `boxa stop` without `--clean` and other Projects
 are not affected. Two starts of one Project create one Container. The later one
-attaches when the Container already runs, or is refused. If a start finds only under
-the lock, for example after a question, that a Container of this name runs, it first
-checks its Project path. A Container of another directory with the same last name, or
-one whose path Docker does not say, is refused and no shell opens.
+attaches when the Container already runs, or is refused.
+
+Two directories with the same last name have one Container name. A start with a
+directory, also `boxa` without an argument, first checks the Project path of an
+existing Container of that name, in any state. If it belongs to another directory, or
+the path cannot be verified, the start ends with exit 1: no shell, no restart, and the
+Container is not replaced or deleted. The message says which directory it belongs to.
+`boxa <name>` opens the Container by its name, whatever its path is.
 
 The lock belongs to the name that the data has. Two directories with the same
 last name share their data, so they share the lock. `boxa remove` locks every name
@@ -352,8 +356,7 @@ Limits:
 - A start or a `boxa mcp install` that does not lead its own process group, for
   example one in a script, leaves no lock for its children when it is killed with
   SIGKILL. They delete no volume, route or HTTPS file.
-- An attach by name, and a start that finds the running Container at once, do not
-  compare the path.
+- An attach by name does not compare the path.
 - `boxa port` and a switch of HTTPS take no lock. At the same time as a deletion
   they can leave a route or a certificate behind, but not delete one.
 - `boxa uninstall` and `scripts/migrate-from-devbox.sh` take no lock.

@@ -102,7 +102,10 @@ case "$1" in
             *StartedAt*StopTimeout*) echo "$id /$name $started $state 45" ;;
             *.Id*StartedAt*) echo "$id $started" ;;
             *State.Status*) echo "$state" ;;
-            *.Id*Config.Env*) printf '%s\nBOXA_PROJECT_HOST_PATH=%s\n' "$id" "$(cat "$S/paths/$name")" ;;
+            *.Id*Config.Env*HostConfig.Binds*)
+                echo "$id"
+                [ ! -s "$S/paths/$name" ] || echo "env BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name")"
+                [ ! -f "$S/binds" ] || sed 's/^/bind /' "$S/binds" ;;
             *Config.Env*) echo "BOXA_PROJECT_HOST_PATH=$(cat "$S/paths/$name" 2>/dev/null)" ;;
             *.Mounts*Destination*) cat "$S/mounts" ;;
         esac ;;
@@ -591,12 +594,52 @@ class ProjectLockTest(BoxaPtyTestCase):
                 self.assertEqual(code, 1, output)
                 self.assertNotIn("SHELL", output)
                 self.assertIn("Docker did not say which path" if name == "unknown"
-                              else f"Container boxa-app runs for another path now: {two}. Nothing was started.", output)
+                              else f"Container boxa-app belongs to another path: {two}. Nothing was started.", output)
                 self.assertEqual(self._changes(calls), [])
                 if name == "held":
                     self._go_on(start)
             self._forget("app")
             os.unlink(os.path.join(self.config, "hook-mounts.conf"))
+
+    def test_a_start_does_not_take_over_another_checkout(self) -> None:
+        one, two = self._project("one/app"), self._project("two/app")
+        self._data("app", two)
+        # A restart would delete a Container without this mount and replace it.
+        self._write(os.path.join(self.state, "mounts"), "")
+        for state in ("running", "exited", "created"):
+            with self.subTest(state):
+                self._container("boxa-app", state, two)
+                before = self._read("containers/boxa-app")
+                code, output = self._refused([one])
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"Container boxa-app belongs to another path: {two}. Nothing was started.\n", output)
+                self.assertIn(f"  Open that one: boxa {two}\n", output)
+                self.assertNotIn("SHELL", output)
+                self.assertEqual(self._read("containers/boxa-app"), before)
+                self.assertEqual(self._locks("app"), [])
+        # Its name still opens it.
+        self._container("boxa-app", "running", two)
+        self.assertIn("SHELL", self._run(["app"])[1])
+
+    def test_a_container_without_a_recorded_path(self) -> None:
+        one, two = self._project("one/app"), self._project("two/app")
+        self._data("app", one)
+        binds = os.path.join(self.state, "binds")
+        for state in ("running", "exited"):
+            for bind, works in ((f"{one}:{one}", True), (f"{one}:/workspace/app:rw", True),
+                                (f"{two}:{two}", False), (f"{one}:/elsewhere", False)):
+                with self.subTest(state=state, bind=bind):
+                    self._container("boxa-app", state, one)
+                    self._write(os.path.join(self.state, "paths", "boxa-app"), "")
+                    self._write(binds, f"/other:/other\n{bind}\n")
+                    if works:
+                        code, output = self._run([one])
+                        self.assertEqual(code, 0, output)
+                        self.assertIn("SHELL", output)
+                        continue
+                    code, output = self._refused([one])
+                    self.assertEqual(code, 1, output)
+                    self.assertIn("Docker did not say which path Container boxa-app is for.", output)
 
     def test_an_open_picker_of_remove_holds_no_lock(self) -> None:
         project = self._project("app")

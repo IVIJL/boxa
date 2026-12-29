@@ -10106,33 +10106,43 @@ ask_hook_source() {
 # and the registry. It does not hold it while it waits for an answer, nor in the
 # shell of the Project. An attach to a running Container takes no lock.
 
-# Is the running Container the one of this path? The name alone does not say, two
-# checkouts can have the same last part of their path. Refuses, before anything is
-# changed or connected, another path and one that cannot be read. Sets
-# _BOXA_ATTACH_ID, so that the shell opens in this Container and in no later one.
-# Usage: check_running_path <project path>
-check_running_path() {
-    local found id='' env='' line path=''
-    if found="$(docker inspect -f '{{.Id}}{{range .Config.Env}}{{println}}{{.}}{{end}}' \
-            "$CONTAINER_NAME" 2>/dev/null)"; then
-        id="${found%%$'\n'*}"
-        env="${found#*$'\n'}"
-    fi
+# Is the Container of this name, in any state, the one of this path? The name alone
+# does not say, two checkouts can have the same last part of their path. Refuses,
+# before anything is changed or connected, another path and one that cannot be
+# verified. Sets _BOXA_ATTACH_ID, so that the shell opens in this Container and in
+# no later one.
+#
+# Every published boxa records the path in the environment and binds it at the same
+# path. The bind counts when the record is missing, also the one at /workspace/<name>
+# of the layout before ADR 0004.
+# Usage: check_container_path <project path>
+check_container_path() {
+    local found id='' line path='' bound=''
+    found="$(docker inspect -f '{{.Id}}{{range .Config.Env}}{{println}}env {{.}}{{end}}{{range .HostConfig.Binds}}{{println}}bind {{.}}{{end}}' \
+        "$CONTAINER_NAME" 2>/dev/null)" || found=''
     while IFS= read -r line; do
+        [ -n "$id" ] || id="$line"
         case "$line" in
-            BOXA_PROJECT_HOST_PATH=*) path="${line#*=}"; break ;;
+            "env BOXA_PROJECT_HOST_PATH="*) path="${path:-${line#*=}}" ;;
+            "bind $1:$1"|"bind $1:$1:"*|"bind $1:/workspace/$BOXA_PROJECT_NAME"|"bind $1:/workspace/$BOXA_PROJECT_NAME:"*)
+                bound="$1" ;;
         esac
-    done <<< "$env"
-    if [ -n "$id" ] && [ "$path" = "$1" ]; then
+    done <<< "$found"
+    path="${path:-$bound}"
+    # -ef: one directory can have two spellings where the case does not matter.
+    if [ -n "$id" ] && { [ "$path" = "$1" ] || [ "$path" -ef "$1" ]; }; then
         _BOXA_ATTACH_ID="$id"
         return 0
     fi
     if [ -n "$path" ]; then
-        echo "ERROR: Container $CONTAINER_NAME runs for another path now: $path. Nothing was started." >&2
-        echo "  Both have the name $BOXA_PROJECT_NAME, so only one of them can run. Stop it first: boxa stop $BOXA_PROJECT_NAME" >&2
+        echo "ERROR: Container $CONTAINER_NAME belongs to another path: $path. Nothing was started." >&2
+        echo "  Both directories have the name $BOXA_PROJECT_NAME, so they share one Container and its data." >&2
+        echo "  Open that one:$(printf ' %q' boxa "$path")" >&2
+        echo "  To use this one, end the work there, then run: boxa stop $BOXA_PROJECT_NAME (the data stays)" >&2
     else
-        echo "ERROR: Docker did not say which path the running Container $CONTAINER_NAME is for. Nothing was started." >&2
-        echo "  Look at it: boxa ls" >&2
+        echo "ERROR: Docker did not say which path Container $CONTAINER_NAME is for. Nothing was started." >&2
+        echo "  Look at it: docker inspect $CONTAINER_NAME" >&2
+        echo "  If it is the right one, open it by its name: boxa $BOXA_PROJECT_NAME" >&2
     fi
     exit 1
 }
@@ -10141,10 +10151,12 @@ start_container_runs() {
     docker ps --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .
 }
 
-# Attach to the running Container of this start. Does not return.
+# Attach to the running Container of this start, when it is the one of the path. Does
+# not return.
 # Usage: attach_running_start [project path]
 attach_running_start() {
     local project_path="${1:-}"
+    [ -z "$project_path" ] || check_container_path "$project_path"
     if [ -n "$project_path" ] && [ "$SSH_CONFIG_MOUNT" = true ]; then
         echo "WARNING: --ssh-config ignored — container is already running."
         echo "  To change mounts: boxa stop && boxa --ssh-config"
@@ -10170,12 +10182,10 @@ take_start_lock() {
     if boxa::project_lock_acquire start "$BOXA_PROJECT_NAME"; then
         trap boxa::project_lock_release_at_exit EXIT
         start_container_runs || return 0
-        [ "$#" -eq 0 ] || check_running_path "$1"
         release_start_lock
         attach_running_start "$@"
     elif [ "$_BOXA_PROJECT_LOCK_REASON" = busy ] \
             && [ "$_BOXA_PROJECT_LOCK_HOLDER" = start ] && start_container_runs; then
-        [ "$#" -eq 0 ] || check_running_path "$1"
         attach_running_start "$@"
     fi
     boxa::project_lock_explain "Nothing was started." "${START_COMMAND[@]}"
@@ -10274,6 +10284,7 @@ prepare_t3_history() {
 
 START_COMMAND=(boxa "$@")
 START_REPLACES=false
+_BOXA_ATTACH_ID=''
 
 # Parse optional flags before path
 while [[ "${1:-}" == --* ]]; do
@@ -10316,8 +10327,13 @@ if [ -d "${1:-.}" ]; then
     fi
     take_start_lock "$PROJECT_PATH"
 
+    # One that does not run is not restarted, replaced or deleted unverified.
+    if docker ps -a --filter "name=^${CONTAINER_NAME}$" --format '{{.ID}}' | grep -q .; then
+        check_container_path "$PROJECT_PATH"
+    fi
+
     # If container exists but is exited, restart it
-    if docker ps -a --filter "name=^${CONTAINER_NAME}$" --filter "status=exited" --format '{{.ID}}' | grep -q .; then
+    if [ -n "$_BOXA_ATTACH_ID" ] && docker ps -a --filter "name=^${CONTAINER_NAME}$" --filter "status=exited" --format '{{.ID}}' | grep -q .; then
         bootstrap_traefik
         bootstrap_dns
         if restart_exited_container "$CONTAINER_NAME" "$PROJECT_PATH" \
