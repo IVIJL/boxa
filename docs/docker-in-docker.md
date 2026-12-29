@@ -233,7 +233,9 @@ start time:
 6. the removal, which also needs the state `exited`, `created` or `dead`.
 
 Only a complete answer without an error counts. The listing for a named Project
-must be empty or have exactly one row with exactly its name. In the listing of all
+must be empty or have exactly one row with exactly its name. For a name that has to be
+converted it can also have the Container with exactly the typed name, see
+[Other names](#other-names). In the listing of all
 Projects no name and no ID may come twice, every name must begin with `boxa-`, and
 every row must be one that Docker can give. If the listing does not fit, nothing is
 done to any Container and no picker opens. One name that Boxa does not give to a
@@ -289,7 +291,18 @@ the commands to look at it and to stop or remove it yourself:
 Container with such a name, also not a proven one.
 
 `boxa stop <name>` always means a Project. It makes `a-b` from the folder name `a_b`, so
-do not use it for the Container `boxa-a_b`. Use the picker.
+it never stops the Container `boxa-a_b`. For that one use the picker. When `boxa-a_b` and
+`boxa-a-b` both exist, in any state, `boxa stop a_b` stops nothing and ends with 1, with
+and without a terminal, and with `--clean` no data is deleted either. It names both and
+how to go on:
+
+- the Project: `boxa stop a-b`,
+- the other Container: `boxa stop`, and choose `boxa-a_b`. The proof above is needed
+  there, and `--clean` cannot be used for it.
+
+Both names are asked in one question. Without a usable answer nothing is stopped. When
+only `boxa-a-b` exists, `boxa stop a_b` stops it. A name that needs no conversion is
+never ambiguous.
 
 A valid name is no proof that Boxa made the Container.
 

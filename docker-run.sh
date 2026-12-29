@@ -444,6 +444,8 @@ Stop one boxa Container, or stop every boxa Container non-interactively with
 Without a project, or when it has no Container, you pick the Container; nothing
 is stopped before you choose. Without a terminal a project that has no Container
 is an error.
+A project can be typed as the name of its folder: a_b means the Project a-b. When a
+Container boxa-a_b exists besides boxa-a-b, nothing is stopped and both are named.
 --clean also deletes the data of the Project (volumes, routes, HTTPS artifacts),
 and only of a Project named in full. `boxa stop --clean` without a project asks
 you to type the name after you pick the Container. A project that has no
@@ -3123,8 +3125,8 @@ _boxa::stop_owner_runs() {
 }
 
 # Print how to stop $stop_name again. `boxa stop <name>` makes a name of a
-# Project from what it gets, so for a legacy name it would take another
-# Container. The list of `boxa stop` has the exact names.
+# Project from what it gets, so it never stops the Container with a legacy
+# name. The list of `boxa stop` has the exact names.
 _boxa::stop_again() {
     if boxa::is_project_name "${stop_name#boxa-}"; then
         printf 'boxa stop %s' "${stop_name#boxa-}"
@@ -8657,17 +8659,23 @@ if [ "$MODE" = "stop" ]; then
         stop_untouched="Nothing was stopped."
     fi
 
-    # Print `<name><TAB><full ID>` for every user Container, or for the one
-    # with that name. Only an answered list may be empty: without one, or with
-    # anything else than what was asked for, it says so and returns 1. The list of
-    # all can have names that Boxa does not give to a Project. They stay exactly as
-    # they are: made into a valid one, it would be the name of another Project. A
-    # valid name does not prove that Boxa made the Container.
-    # Usage: list_stop_targets [name]
+    # Print `<name><TAB><full ID>` for every user Container, or for the ones
+    # with that name or those two, asked in one question. Only an answered list
+    # may be empty: without one, or with anything else than what was asked for, it
+    # says so and returns 1. The list of all can have names that Boxa does not give
+    # to a Project. They stay exactly as they are: made into a valid one, it would
+    # be the name of another Project. A valid name does not prove that Boxa made
+    # the Container.
+    # Usage: list_stop_targets [name] [other name]
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     list_stop_targets() {
         local filter="^boxa-" names="^boxa-" rc=0
-        if [ "$#" -gt 0 ]; then filter="^${1//./\\.}\$" names="^${1//./\\.}\$"; fi
+        if [ "$#" -gt 0 ]; then
+            filter="${1//./\\.}"
+            [ "$#" -eq 1 ] || filter="($filter|${2//./\\.})"
+            filter="^$filter\$"
+            names="$filter"
+        fi
         _boxa::stop_list "name=$filter" "$names" || rc=$?
         if [ "$rc" -eq "$BOXA_STOP_UNKNOWN" ]; then
             _boxa::note_engine_unavailable "$BOXA_BOUNDED_TIMED_OUT" "$stop_untouched"
@@ -8686,7 +8694,7 @@ if [ "$MODE" = "stop" ]; then
     # Container that takes over a name later is another target. In the list of
     # all, one with a name that Boxa does not give to a Project gets
     # BOXA_STOP_LEFT_ALONE, unless it is proven to be a Boxa of exactly that name.
-    # Usage: pin_stop_targets [name]
+    # Usage: pin_stop_targets [name] [other name]
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     pin_stop_targets() {
         local listing index fd record
@@ -8728,12 +8736,31 @@ if [ "$MODE" = "stop" ]; then
 
     # Set stop_records to the targets of this command, before any wait for a
     # person. Ends the command when Docker does not say which there are.
-    # Usage: pin_targets [name]
+    # Usage: pin_targets [name] [other name]
     pin_targets() {
         stop_records=()
         _boxa::capture_guarded pin_stop_targets "$@"
         [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
         [ -z "$_BOXA_GUARDED_OUT" ] || mapfile -t stop_records <<< "$_BOXA_GUARDED_OUT"
+    }
+
+    # Say that a typed name fits two Containers and how to stop each one.
+    # Usage: note_two_containers <typed name> <Container of the Project>
+    note_two_containers() {
+        local stop_name again
+        echo "ERROR: The name $1 fits two Containers, boxa-$1 and $2. $stop_untouched"
+        for stop_name in "$2" "boxa-$1"; do
+            again="$(_boxa::stop_again)"
+            if boxa::is_project_name "${stop_name#boxa-}"; then
+                [ "$CLEAN_VOLUMES" = false ] || again+=" --clean (deletes its data too)"
+                echo "  For $stop_name, the Project ${stop_name#boxa-}: $again"
+            elif [ "$CLEAN_VOLUMES" = true ]; then
+                echo "  For $stop_name, not a name of a Project, --clean cannot be used for it: $again"
+            else
+                echo "  For $stop_name, not a name of a Project: $again"
+            fi
+        done
+        echo "  The list offers a name that is not one of a Project only when all marks prove that it is a Boxa."
     }
 
     # Returns 1 when anything failed or is not verified.
@@ -8961,9 +8988,24 @@ if [ "$MODE" = "stop" ]; then
     if [ -n "$PROJECT_FILTER" ]; then
         boxa::names_from_token "$PROJECT_FILTER"
         name="$BOXA_CONTAINER_NAME"
-        pin_targets "$name"
-        if [ "${#stop_records[@]}" -gt 0 ]; then
-            run_stop stop_single_container "${stop_records[0]}" ""
+        stop_names=("$name")
+        # The conversion can hide a Container that has exactly the typed name, so ask
+        # about it too. Other characters cannot be in the name of a Container.
+        if [ "boxa-$PROJECT_FILTER" != "$name" ] && [[ "$PROJECT_FILTER" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+            stop_names+=("boxa-$PROJECT_FILTER")
+        fi
+        pin_targets "${stop_names[@]}"
+        chosen=""
+        for record in ${stop_records[@]+"${stop_records[@]}"}; do
+            IFS='|' read -r _ other _ <<< "$record"
+            [ "$other" != "$name" ] || chosen="$record"
+        done
+        if [ -n "$chosen" ]; then
+            if [ "${#stop_records[@]}" -gt 1 ]; then
+                note_two_containers "$PROJECT_FILTER" "$name" >&2
+                exit 1
+            fi
+            run_stop stop_single_container "$chosen" ""
             exit "$_BOXA_GUARDED_RC"
         fi
         # Data is deleted only for a Project named in full, so no picker here.

@@ -563,7 +563,9 @@ derived from another name, so the picker of `--clean` offers no such Container, 
 a proven one. The volumes of a proven one stay after its stop.
 
 A named stop still makes a Project from a folder name: `boxa stop a_b` is `boxa-a-b`. The
-messages for `boxa-a_b` say so and never suggest it.
+messages for `boxa-a_b` say so and never suggest it. When both Containers exist, that stop
+is refused since the amendment of 2026-12-29 of
+[ADR 0005](0005-project-naming-from-sanitized-basename.md).
 
 This replaces in the fourth amendment: "One other name makes the whole listing unusable,
 also when it is the only row: no picker, no action, exit status 1. The message names it",

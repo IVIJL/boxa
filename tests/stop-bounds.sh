@@ -1,7 +1,8 @@
 #!/bin/bash
 # Plain-bash assertions for the time limits and uncertain outcomes of
 # `boxa stop`. tests/stop-all.sh covers the paths where Docker always answers.
-# Usage: bash tests/stop-bounds.sh
+# Usage: bash tests/stop-bounds.sh [heading of one section to run alone]
+# A section that uses helpers of an earlier one cannot run alone.
 #
 # Runs without Docker, always the whole docker-run.sh in a copy of the repo. A
 # fake `docker` keeps its Containers as files and records every call. The code
@@ -17,6 +18,19 @@
 
 set -u
 set -o pipefail
+
+# One section: this file up to the cases, that section and the summary.
+if [ "$#" -gt 0 ]; then
+    one_section="$(awk -v want="# --- $1 -" '
+        BEGIN { keep = 1 }
+        /^# --- Cases -/ { cases = 1 }
+        /^# --- / { keep = !cases }
+        index($0, want) == 1 { keep = found = 1 }
+        /^printf .* passed, .* failed/ { keep = 1 }
+        keep { print }
+        END { exit !found }' "$0")" || { echo "no section: $1" >&2; exit 2; }
+    exec bash -c "$one_section" "$0"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -1734,16 +1748,6 @@ assert_contains "legacy names, unknown name with --clean: the list has the exact
   boxa-foo.bar $no_clean
   boxa-foo_bar $no_clean
 For a Project" "$ERR"
-# A named stop works as before, also with a folder name that has to be converted.
-run_stop foo_bar
-assert_eq "a folder name is still converted: only the Container of that Project is stopped" \
-    "0 helper #4; stop #4; rm #4 #2 running #3 running" \
-    "$RC $(actions) $(state_of boxa-foo.bar) $(state_of boxa-foo_bar)"
-: > "$F/calls"
-run_stop foo.bar
-assert_eq "a folder name without its Container: none of the similar ones is taken" \
-    "1  #2 running #3 running" "$RC $(actions) $(state_of boxa-foo.bar) $(state_of boxa-foo_bar)"
-assert_contains "a folder name without its Container: message" "There is no Container boxa-foo-bar." "$ERR"
 
 reset_case infra
 add 2 boxa-foo-bar
@@ -1753,6 +1757,130 @@ run_stop --all
 assert_eq "valid names, all: all are stopped, Traefik and DNS are no odd names" \
     "0  4 stop boxa_traefik; rm boxa_traefik; stop boxa_dns; rm boxa_dns" \
     "$RC $ERR $(count '^Stopped:boxa-' "$OUT") $(actions | sed 's/.*#[1-4]; //')"
+
+# --- A name that fits two Containers ----------------------------------------
+
+# The Project a-b with data, and a Container with exactly the typed name.
+two_names() {
+    reset_case
+    add 2 boxa-a-b
+    add 3 "boxa-$1" "${2:-running}"
+    touch "$F/volumes/boxa-a-b-history"
+}
+left_of_a_b() { [ ! -f "$F/volumes/boxa-a-b-history" ] || echo data; }
+listings() { grep '^ps -a ' <<< "$CALLS" | sed 's/.*--filter \([^ ]*\) .*/\1/'; }
+
+while IFS='|' read -r typed state; do
+    for mode in "" --clean; do
+        two_names "$typed" "$state"
+        run_stop "$typed" ${mode:+"$mode"}
+        label="both names, $typed $state${mode:+, clean}"
+        assert_eq "$label: exit 1, nothing is done, the data stays" "1  #2 running #3 $state data" \
+            "$RC $(actions) $(state_of boxa-a-b) $(state_of "boxa-$typed") $(left_of_a_b)"
+        if [ -z "$mode" ]; then
+            done_text="Nothing was stopped." again="boxa stop a-b" odd="not a name of a Project"
+        else
+            done_text="Nothing was stopped or deleted."
+            again="boxa stop a-b --clean (deletes its data too)"
+            odd="not a name of a Project, --clean cannot be used for it"
+        fi
+        assert_eq "$label: both are named, with the way to go on" \
+            "ERROR: The name $typed fits two Containers, boxa-$typed and boxa-a-b. $done_text
+  For boxa-a-b, the Project a-b: $again
+  For boxa-$typed, $odd: boxa stop, and choose boxa-$typed
+  The list offers a name that is not one of a Project only when all marks prove that it is a Boxa." "$ERR"
+        assert_eq "$label: no output" "" "$OUT"
+        assert_eq "$label: one question about both" "name=^(boxa-a-b|boxa-${typed//./\\.})\$" "$(listings)"
+    done
+done <<'EOT'
+a_b|running
+a.b|running
+a_b|exited
+EOT
+
+two_names a_b
+hook inspect <<< '[ "$name" != boxa-a_b ] || cost=900000'
+run_stop a_b
+assert_eq "both names, no details about the exact one: nothing is done" "1 " "$RC $(actions)"
+assert_contains "both names, no details about the exact one: message" "ERROR: The name a_b fits two" "$ERR"
+
+# Without an answer the converted name is not known to be the only one.
+while IFS='|' read -r label mode code text; do
+    two_names a_b
+    rm "$F/box/boxa-a_b"
+    hook ps <<< "[ -z \"\$all\" ] || $code"
+    run_stop a_b ${mode:+"$mode"}
+    assert_eq "converted name, $label: exit 1, nothing is done, the data stays" "1  #2 running data" \
+        "$RC $(actions) $(state_of boxa-a-b) $(left_of_a_b)"
+    assert_eq "converted name, $label: message" "$text" "$(head -n 1 <<< "$ERR")"
+done <<'EOT'
+silent listing||cost=900000|Docker did not answer in time. Nothing was stopped.
+silent listing, clean|--clean|cost=900000|Docker did not answer in time. Nothing was stopped or deleted.
+listing with an error||finish 1|Docker answered with an error or with unusable data, so it is not known which Containers there are. Nothing was stopped.
+listing with an error, clean|--clean|finish 1|Docker answered with an error or with unusable data, so it is not known which Containers there are. Nothing was stopped or deleted.
+EOT
+
+two_names a_b
+run_stop a-b
+assert_eq "both names, the Project by its exact name: only its Container is stopped" \
+    "0  helper #2; stop #2; rm #2 #3 running data" \
+    "$RC $ERR $(actions) $(state_of boxa-a_b) $(left_of_a_b)"
+assert_eq "both names, the Project by its exact name: the first question is the one of before" \
+    "name=^boxa-a-b\$" "$(listings | head -n 1)"
+assert_lacks "both names, the Project by its exact name: no question about the other" a_b "$CALLS"
+
+for mode in "" --clean; do
+    two_names a_b
+    rm "$F/box/boxa-a_b"
+    run_stop a_b ${mode:+"$mode"}
+    if [ -z "$mode" ]; then
+        expected="helper #2; stop #2; rm #2 data" result="Stopped:boxa-a-b"
+    else
+        expected="helper #2; stop #2; rm #2; volume boxa-a-b-history " result="Stopped + data removed:boxa-a-b"
+    fi
+    assert_eq "converted name alone${mode:+, clean}: its Container is stopped" "0  $expected" \
+        "$RC $ERR $(actions) $(left_of_a_b)"
+    assert_eq "converted name alone${mode:+, clean}: output" "Stopping Compose project: demo
+Stopping container boxa-a-b...
+$result" "$OUT"
+done
+
+# Similar names of which none is the typed one do not matter.
+reset_case
+add 2 boxa-foo.bar
+add 3 boxa-foo_bar
+add 4 boxa-foo-bar
+run_stop foo_bar
+assert_eq "a folder name with its own Container: that of the Project is not stopped either" \
+    "1  #2 running #3 running #4 running" \
+    "$RC $(actions) $(state_of boxa-foo.bar) $(state_of boxa-foo_bar) $(state_of boxa-foo-bar)"
+assert_lacks "a folder name with its own Container: a third similar one is no choice" boxa-foo.bar "$ERR"
+rm "$F/box/boxa-foo-bar"
+: > "$F/calls"
+run_stop foo.bar
+assert_eq "a folder name without its Container: none of the similar ones is taken" \
+    "1  #2 running #3 running" "$RC $(actions) $(state_of boxa-foo.bar) $(state_of boxa-foo_bar)"
+assert_eq "a folder name without its Container: message" \
+    "ERROR: There is no Container boxa-foo-bar. Nothing was stopped.
+List the Containers: boxa ls (running), docker ps -a --filter name=boxa- (all)" "$ERR"
+run_stop foo.bar --clean
+assert_eq "a folder name without its Container, clean: nothing is done" "1 " "$RC $(actions)"
+assert_eq "a folder name without its Container, clean: message" \
+    "ERROR: There is no Container boxa-foo-bar. Nothing was stopped or deleted.
+Existing Containers:
+  boxa-app
+  boxa-foo.bar (not a name of a Project, --clean cannot be used for it)
+  boxa-foo_bar (not a name of a Project, --clean cannot be used for it)
+For a Project without a Container: boxa remove foo-bar
+(deletes its data, and its forge and SSH settings too)" "$ERR"
+
+# A Container cannot have such a name, and it must not get into the filter.
+reset_case
+add 2 boxa-foo-bar
+run_stop 'foo|.*bar'
+assert_eq "a name that no Container can have: the Project is stopped as before" \
+    "0  helper #2; stop #2; rm #2 name=^boxa-foo-bar\$" \
+    "$RC $ERR $(actions) $(listings | head -n 1)"
 
 # --- Idle Traefik and DNS ----------------------------------------------------
 

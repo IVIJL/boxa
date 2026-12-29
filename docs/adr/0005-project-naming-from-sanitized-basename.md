@@ -160,3 +160,33 @@ rename containers + copy volumes by hand.
 > `boxa migrate-naming` command, and the runtime legacy-container/volume
 > warning were removed once every install had migrated. Fresh installs only
 > ever produce LDH-clean names; the rationale is retained here as history.
+
+## Amendment (2026-12-29): a stop refuses a converted name that fits two Containers
+
+A typed name is converted like a folder name, so `boxa stop a_b` meant only the Project
+`a-b`. With a Container `boxa-a_b` next to `boxa-a-b` it stopped `boxa-a-b`, and with
+`--clean` it deleted the data of `a-b`, without a word about the Container that has
+exactly the typed name.
+
+Now `boxa stop <name>`, with and without `--clean`, asks Docker for both names in one
+bounded question when the conversion changes the typed name:
+
+| Containers, in any state | Result of `boxa stop a_b` |
+| --- | --- |
+| `boxa-a_b` and `boxa-a-b` | nothing is stopped or deleted, no picker, exit status 1. Both are named: the Project is stopped by its exact name, the other one through the picker of `boxa stop` |
+| only `boxa-a-b` | it is stopped, as before |
+| only `boxa-a_b`, or none | there is no Container of the Project: the picker or an error, as before |
+| Docker gives no usable answer | nothing is stopped, exit status 1 |
+
+Another similar name, for example `boxa-a.b`, does not count. It is not what was typed.
+
+This supersedes, only for `boxa stop <name>`, the rule of `boxa::names_from_token` above
+that the token form always yields the same result as the path form. It also supersedes
+the sentence "A named stop still makes a Project from a folder name: `boxa stop a_b` is
+`boxa-a-b`" in the ninth amendment of
+[ADR 0035](0035-compose-aware-inner-shutdown.md) for the case that both exist. The
+function itself, the names of new Projects, `boxa stop --all`, the picker, the emergency
+stop, the verified stop of T3 Lab and `boxa remove` do not change.
+
+Proven only with a fake `docker`, in `tests/stop-bounds.sh` and
+`tests/test_stop_name_pty.py`.

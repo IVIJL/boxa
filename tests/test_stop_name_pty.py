@@ -426,6 +426,35 @@ class StopNamePtyTest(BoxaPtyTestCase):
                     [f"stop #{stopped}", f"rm #{stopped}"] if stopped else [],
                 )
 
+    def test_name_that_fits_two_containers_opens_no_picker(self) -> None:
+        self._similar_names()
+        for args, untouched in (
+            (["stop", "a_b"], "Nothing was stopped."),
+            (["stop", "a_b", "--clean"], REFUSED),
+        ):
+            with self.subTest(args=args):
+                code, output = self._boxa(args, b"1\n")
+                self.assertEqual(code, 1, output)
+                self.assertEqual(self._destructive_calls(), [])
+                self.assertIn(
+                    f"The name a_b fits two Containers, boxa-a_b and boxa-a-b. {untouched}\n",
+                    output,
+                )
+                self.assertNotIn("1) ", output)
+                self.assertNotIn("boxa-foo.bar", output)
+                # The refusal is the same without a terminal.
+                self.assertEqual((code, output), self._boxa_without_terminal(args))
+
+    def test_exact_name_without_the_project_still_opens_the_picker(self) -> None:
+        self.env["STOP_NAME_ONLY"] = self.env["STOP_NAME_MARKED"] = "boxa-a_b"
+        code, output = self._boxa(["stop", "a_b"], b"1\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn(
+            "There is no Container boxa-a-b. Nothing is stopped before you choose.",
+            output.partition("  1) boxa-a_b")[0],
+        )
+        self.assertEqual(self._destructive_calls(), ["stop #boxa-a_b", "rm #boxa-a_b"])
+
     def test_stop_all_of_the_picker_is_partial_with_an_unproven_name(self) -> None:
         self._similar_names()
         code, output = self._boxa(["stop"], b"a\n")
