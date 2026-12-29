@@ -1,6 +1,6 @@
 # 03 — Recover a stalled interactive stop after a visible 120-second countdown
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 

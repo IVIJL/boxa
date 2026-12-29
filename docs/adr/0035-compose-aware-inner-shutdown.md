@@ -519,3 +519,55 @@ This replaces every sentence of the documentation and of the amendments above by
 
 Proven only with stand-ins, in `tests/test_noninteractive_cleanup.py` and
 `scripts/t3-host-lab/test_stopping.py`. Not verified: a real `sudo`, `ufw` and browser.
+
+## Ninth amendment (2026-12-29): one other name does not discard the list
+
+The fourth amendment made the whole listing of all Containers unusable because of one
+name that Boxa does not give to a Project. So one such Container kept `boxa stop --all`
+and the picker from stopping any healthy Project. Now two things are apart:
+
+- **An unusable listing** still means no action at all, no picker and exit status 1: an
+  error, no answer, a row that Docker cannot give, a name without `boxa-`, or a name or an
+  ID that comes twice. It is never taken for an empty list.
+- **An unsupported name in a usable listing** concerns only its own row. The name stays
+  as it is, in every check and message. It is never sanitized to select a Container.
+
+**The proof.** Such a Container is a target of `--all`, "Stop all" and the picker only
+when it has all marks that Boxa gives to a Container, each with exactly that name: the
+hostname, one `BOXA_PROJECT_NAME`, one `BOXA_PROJECT_HOST_PATH` whose last directory has
+the name, this path mounted at itself, and the volume `boxa-<name>-docker` for the inner
+Docker. ID and start time must be those of the identity check of the same listing. It is
+the reader of the manual emergency stop (fifth amendment), with one difference: the
+directory is compared as it is and not after `boxa::sanitize`. The emergency stop itself
+is unchanged and still takes only names of Projects. A translated path of Docker Desktop
+in WSL2 needs the same look at the mount table, once and not again before the stop, since
+the target stays the same ID and start time. A proven Container gets the ordinary stop
+with all checks above.
+
+This is what Docker can say. No released version of Boxa makes such a Container: the
+rule of ADR 0005 is older than the first release, and the Containers of the older
+`devbox` have another prefix. The proof therefore covers a Container whose marks all
+agree, and for everything else nothing is guessed.
+
+**No proof.** The Container is left alone and named with its state, the reason and the
+commands for a person.
+
+- One that has not ended makes a batch partial: `INCOMPLETE`, exit status 1, and the
+  notification of `--reason` names it. Traefik and DNS stay, because it may be a Project.
+- One that has ended (`exited`, `created` or `dead`) is a note and changes no status.
+- The picker names it above the list and does not offer it. The result of the choice of
+  one Container and a cancel do not depend on it.
+
+**Data.** `--clean` finds volumes and files by the name of the Project. No deletion is
+derived from another name, so the picker of `--clean` offers no such Container, also not
+a proven one. The volumes of a proven one stay after its stop.
+
+A named stop still makes a Project from a folder name: `boxa stop a_b` is `boxa-a-b`. The
+messages for `boxa-a_b` say so and never suggest it.
+
+This replaces in the fourth amendment: "One other name makes the whole listing unusable,
+also when it is the only row: no picker, no action, exit status 1. The message names it",
+and in the third one "for a batch only names of Projects".
+
+Proven only with a fake `docker`, in `tests/stop-bounds.sh` and
+`tests/test_stop_name_pty.py`. Not verified: a real Container with such a name.

@@ -226,13 +226,10 @@ start time:
 
 Only a complete answer without an error counts. The listing for a named Project
 must be empty or have exactly one row with exactly its name. In the listing of all
-Projects no name and no ID may come twice, and every name must be `boxa-` and a
-name that Boxa gives to a Project: letters, digits and single dashes inside
-([ADR 0005](adr/0005-project-naming-from-sanitized-basename.md)). `boxa-foo.bar`
-is not taken for `boxa-foo-bar`. A valid name is no proof that Boxa made the
-Container. If the listing does not fit, nothing is done to any Container and no
-picker opens. The message names such a Container. One Project can still be stopped
-by its name.
+Projects no name and no ID may come twice, every name must begin with `boxa-`, and
+every row must be one that Docker can give. If the listing does not fit, nothing is
+done to any Container and no picker opens. One name that Boxa does not give to a
+Project is no such misfit, see [Other names](#other-names).
 
 The details of each listed Container are read one by one. The start time must be a
 real RFC 3339 time, the state one that Docker knows, and the stop timeout a number
@@ -253,6 +250,40 @@ check and its action stays:
 - A Container that takes over the name in that time is not stopped or removed,
   because it has another ID. If it also opens an Agent-browser session in that
   time, the host part of that session can be closed.
+
+### Other names
+
+Boxa names a Container `boxa-` and the name of the Project: letters, digits and single
+dashes inside ([ADR 0005](adr/0005-project-naming-from-sanitized-basename.md)). Docker
+allows more, for example `boxa-a_b` or `boxa-foo.bar`. Such a name concerns only that
+one Container. `boxa stop --all` and the picker stop the others as always. They never
+turn it into `boxa-a-b`, which is another Container.
+
+A Container with such a name is stopped only when all its marks prove that it is a Boxa
+of exactly that name: the hostname, one `BOXA_PROJECT_NAME`, one
+`BOXA_PROJECT_HOST_PATH` whose directory has that name, that path mounted at itself, and
+the volume `boxa-<name>-docker` for the inner Docker. The full ID and the start time
+must be the ones of the first check. Then it gets the ordinary stop, and its volumes
+stay. In WSL2 with Docker Desktop the path also needs the proof of the
+[emergency stop](#emergency-stop). No released version of Boxa makes such a Container,
+so in most cases it is one that somebody else made.
+
+Everything else is left alone and named with its exact name, its state, the reason and
+the commands to look at it and to stop or remove it yourself:
+
+| Case | Exit status |
+| --- | --- |
+| `--all` or "Stop all", and it has not ended | 1, with `INCOMPLETE` and its name. Traefik and DNS stay, because it may be a Project |
+| `--all` or "Stop all", and it has already ended | a `NOTE` only, it does not change the status |
+| the picker | it is named above the list and cannot be chosen. The choice of another one or a cancel has its usual status |
+
+`--clean` finds the data by the name of the Project, so its picker never offers a
+Container with such a name, also not a proven one.
+
+`boxa stop <name>` always means a Project. It makes `a-b` from the folder name `a_b`, so
+do not use it for the Container `boxa-a_b`. Use the picker.
+
+A valid name is no proof that Boxa made the Container.
 
 ### Data with `--clean`
 
@@ -403,7 +434,7 @@ Limits:
 | The Container was replaced or started again meanwhile | it is left alone, with an error | 1 |
 | Docker gives no answer to the first question | "Docker did not answer in time" and a command to check it, nothing is stopped | 1 |
 | Docker answers the first listing with an error or with rows that were not asked for | "Docker answered with an error or with unusable data", nothing is stopped, also no healthy Container of a batch. It does not count as "no such Container", and no picker opens | 1 |
-| The listing of all Containers has a name that Boxa does not give to a Project | the name and a command to check it, otherwise as above | 1 |
+| The listing of all Containers has a name that Boxa does not give to a Project | only that Container is left alone, unless it is proven to be a Boxa, see [Other names](#other-names) | 1, or 0 if it has ended |
 | Docker gives no answer about idle Traefik or DNS | they are left as they are and named | 1 |
 
 `UNKNOWN` does not mean that Docker cancelled anything. Check the Container with

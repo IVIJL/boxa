@@ -195,6 +195,12 @@ case "$cmd" in
     inspect)
         [ -n "$id" ] || no_such "$target"
         case "$fmt" in
+            # The marks of a Boxa, see `marks` below. Without them it is a foreign one.
+            '{{println "id" .Id}}'*)
+                printf 'id %s\nname /%s\nstarted %s\nstate %s\n' "$id" "$name" "$started" "$state"
+                cat "$F/marks/$name" 2>/dev/null \
+                    || printf '%s\n' 'hostname "0123456789ab"' 'auto false' end
+                ;;
             *StartedAt*'{{json (index .Config "StopTimeout")}}'*)
                 echo "$id /$name $started $state $timeout" ;;
             # Docker 29.10.2 answers so when no stop timeout is set.
@@ -325,6 +331,14 @@ _boxa::bounded_exec() {
 }
 STUB
 
+# The look at a translated Project path, which tests/test_stop_force_pty.py proves.
+# Here only its answer matters, from the file `proof`.
+cat > "$VIRTUAL/lib/stop-force-proof.sh" <<'FAKE'
+echo "stop-force-proof $*" >> "$BOXA_FAKE/calls"
+echo 10 > "$BOXA_FAKE_COST_FILE"
+cat "$BOXA_FAKE/proof" 2>/dev/null || echo "no platform"
+FAKE
+
 # Short limits for the copy that waits for real.
 sed -e 's/^\( *BOXA_STOP_CLEANUP_MIN_MS\)=.*/\1=1500/' \
     -e 's/^\( *BOXA_STOP_CLEANUP_MARGIN_MS\)=.*/\1=1000/' \
@@ -412,6 +426,22 @@ add() {
 }
 hook() { cat > "$F/hook.$1"; }
 
+# marks <name>: give the Container all marks of a Boxa with exactly this name.
+marks() {
+    local project="${1#boxa-}"
+    mkdir -p "$F/marks"
+    cat > "$F/marks/$1" <<EOT
+hostname "$project"
+env "BOXA_PROJECT_NAME=$project"
+env "BOXA_PROJECT_HOST_PATH=/work/$project"
+bind "boxa-$project-history:/home/node/.local/share/atuin"
+bind "boxa-$project-docker:/home/node/.local/share/docker"
+bind "/work/$project:/work/$project"
+auto false
+end
+EOT
+}
+
 # reset_case [infra]: one running boxa-app, and Traefik and DNS on request.
 reset_case() {
     rm -rf "${F:?}" "${HOME:?}/.config" "${HOME:?}/.local/state/boxa/agent-browser"
@@ -453,6 +483,7 @@ actions() {
         -e '/^\(helper\|streamed-helper\|stop\|rm\|volume\|update\|sudo\) /p' <<< "$CALLS" \
         | tr '\n' ';' | sed 's/;$//;s/;/; /g'
 }
+sorted_actions() { actions | sed 's/; /\n/g' | sort | tr '\n' ';' | sed 's/;$//;s/;/; /g'; }
 data_state() {
     local state=''
     [ -f "$ROUTE" ] && state+=route
@@ -1528,45 +1559,181 @@ listing with another name, unknown name|nosuch|Nothing was stopped.|row boxa-bet
 listing with a name twice, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-beta 2; row boxa-app 3; finish 0
 listing with an ID twice, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-beta 1; finish 0
 listing with a foreign name, all|--all|Nothing was stopped.|row boxa-app 1; row other 2; finish 0
+listing with a name that Docker cannot give, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-foo,bar 2; finish 0
+listing with a legacy name twice, all|--all|Nothing was stopped.|row boxa-app 1; row boxa-foo.bar 2; row boxa-foo.bar 3; finish 0
+listing with one ID for two similar names, all|--all|Nothing was stopped.|row boxa-foo-bar 1; row boxa-foo.bar 1; finish 0
+listing with one ID for two similar names, picker|  |Nothing was stopped.|row boxa-foo-bar 1; row boxa-foo.bar 1; finish 0
 EOT
 
 # --- Names in the listing of all ---------------------------------------------
 
-# assert_name_refused <label> <names in the message> <untouched>
-assert_name_refused() {
-    assert_eq "$1: exit status and no action" "1 " "$RC $(actions)"
-    assert_eq "$1: the message names it and a check" \
-        "Docker lists names that Boxa does not give to the Container of a Project: $2. So the list of all Containers is not used. $3
-  Check: docker ps -a --filter 'name=^boxa-'
-  Without that list one Project can still be stopped by its name: boxa stop <project>" "$ERR"
-    assert_eq "$1: no output, so no claim that there is none" "" "$OUT"
+# A name that Boxa does not give to a Project concerns only its own row. The
+# others are stopped, and that Container only when all marks prove a Boxa of
+# exactly that name.
+foreign="Boxa does not give such a name to a Project, and nothing proves that it is a Boxa"
+
+# left_alone <name> <number> <reason> [Project of the converted name]
+left_alone() {
+    printf '%s\n' "LEFT ALONE: $1, its state is running. Nothing of it was stopped: $foreign$3." \
+        "  Check: docker inspect $(container_id "$2")" \
+        "  If you know that it can go, stop it yourself: docker stop $(container_id "$2")"
+    [ -z "${4:-}" ] || echo "  Do not use its name: for boxa stop, ${1#boxa-} means the Project $4, which is another Container."
 }
-for name in boxa-foo.bar boxa-foo_bar boxa--app boxa-app- boxa-foo--bar boxa-; do
-    reset_case
+while IFS='|' read -r name other; do
+    reset_case infra
     add 2 boxa-foo-bar
     add 3 "$name"
     run_stop --all
-    assert_name_refused "name $name among valid ones, all" "$name" "Nothing was stopped."
-    assert_eq "name $name among valid ones, all: everything runs" "#1 running #2 running #3 running" \
-        "$(state_of boxa-app) $(state_of boxa-foo-bar) $(state_of "$name")"
-done
-for args in --all ""; do
+    assert_eq "name $name among valid ones, all: they are stopped, it is not, Traefik and DNS stay" \
+        "1 helper #1; helper #2; rm #1; rm #2; stop #1; stop #2 #3 running" \
+        "$RC $(sorted_actions) $(state_of "$name")"
+    reason=", because its hostname is not ${name#boxa-}"
+    [ "$name" != boxa- ] || reason=''
+    assert_eq "name $name among valid ones, all: it is named with all that is known" \
+        "$(left_alone "$name" 3 "$reason" "$other")
+INCOMPLETE: left alone and not stopped, see above: $name" "$ERR"
+done <<'EOT'
+boxa-foo.bar|foo-bar
+boxa-foo_bar|foo-bar
+boxa--app|app
+boxa-app-|app
+boxa-foo--bar|foo-bar
+boxa-|
+EOT
+
+reset_case infra
+add 2 boxa-foo.bar exited
+run_stop --all --reason presleep
+assert_eq "ended legacy name, all: a success, and it stays" \
+    "0 helper #1; rm #1; rm boxa_dns; rm boxa_traefik; stop #1; stop boxa_dns; stop boxa_traefik #2 exited" \
+    "$RC $(sorted_actions) $(state_of boxa-foo.bar)"
+assert_eq "ended legacy name, all: a note" \
+    "NOTE: boxa-foo.bar has already ended, its state is exited. It was left alone: $foreign, because its hostname is not foo.bar.
+  Check: docker inspect $ID2
+  If you know that it can go, remove it yourself: docker rm $ID2
+  Do not use its name: for boxa stop, foo.bar means the Project foo-bar, which is another Container." "$ERR"
+assert_contains "ended legacy name, all: the notification does not claim it" \
+    " Boxes app stopped before shutdown /var/log/boxa" "$CALLS"
+
+for args in "--all --reason presleep" ""; do
     reset_case
     rm "$F/box/boxa-app"
     add 2 boxa-foo.bar
-    # shellcheck disable=SC2086 # An empty mode is no argument.
+    # shellcheck disable=SC2086 # Several arguments or none.
     run_stop $args
-    assert_name_refused "name boxa-foo.bar alone, ${args:-picker}" boxa-foo.bar "Nothing was stopped."
+    assert_eq "legacy name alone, ${args:-picker}: exit status and no action" "1 " "$RC $(actions)"
+    last="INCOMPLETE: left alone and not stopped, see above: boxa-foo.bar"
+    [ -n "$args" ] || last="There is no other Container to choose. Nothing was stopped."
+    assert_eq "legacy name alone, ${args:-picker}: it is named, so no claim that there is none" \
+        "$(left_alone boxa-foo.bar 2 ", because its hostname is not foo.bar" foo-bar)
+$last" "$ERR"
+    [ -z "$args" ] || assert_contains "legacy name alone: the notification says so" \
+        " No Box was stopped; left alone: boxa-foo.bar /var/log/boxa" "$CALLS"
 done
+
+# Similar names of real Boxas: each one is its own target.
+similar() {
+    reset_case infra
+    add 2 boxa-a-b
+    add 3 boxa-a_b
+    add 4 boxa-foo.bar
+    marks boxa-a_b
+    marks boxa-foo.bar
+}
+similar
+run_stop --all
+assert_eq "proven legacy names, all: the ordinary stop by the full ID, then Traefik and DNS" \
+    "0  helper #1; helper #2; helper #3; helper #4; rm #1; rm #2; rm #3; rm #4; rm boxa_dns; rm boxa_traefik; stop #1; stop #2; stop #3; stop #4; stop boxa_dns; stop boxa_traefik" \
+    "$RC $ERR $(sorted_actions)"
+assert_eq "proven legacy names, all: the exact names are reported" \
+    "Stopped:boxa-a-b Stopped:boxa-a_b Stopped:boxa-app Stopped:boxa-foo.bar" \
+    "$(grep '^Stopped:boxa-' <<< "$OUT" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "proven legacy names, all: the browser closeout gets the exact names" 1,1 \
+    "$(count '^closeout-agent-browser-on-stop boxa-a_b$' "$CALLS"),$(count '^closeout-agent-browser-on-stop boxa-a-b$' "$CALLS")"
+
+similar
+hook exec <<< '[ "$name" != boxa-a_b ] || cost=900000'
+run_stop --all
+assert_eq "frozen proven legacy name: only this one stays" \
+    "1 helper #1; helper #2; helper #4; rm #1; rm #2; rm #4; stop #1; stop #2; stop #4 #3 running" \
+    "$RC $(sorted_actions) $(state_of boxa-a_b)"
+assert_contains "frozen proven legacy name: the advice does not convert it" \
+    "  Then run again: boxa stop, and choose boxa-a_b" "$ERR"
+
+# Another Container takes over the name after the proof.
+similar
+hook inspect <<< "[[ \"\$name \$fmt\" != 'boxa-a_b {{println'* ]] || afterwards='box boxa-a_b $ID9 $STARTED running'"
+run_stop --all
+assert_eq "proven legacy name, replaced after the proof: the other one is left alone" \
+    "1 helper #1; helper #2; helper #4; rm #1; rm #2; rm #4; stop #1; stop #2; stop #4 #9 running" \
+    "$RC $(sorted_actions) $(state_of boxa-a_b)"
+assert_contains "proven legacy name, replaced after the proof: message" \
+    "ERROR: boxa-a_b was replaced by another Container meanwhile. The other Container was left alone.
+  To stop what runs there now: boxa stop, and choose boxa-a_b" "$ERR"
+
+# A translated Project path, as Docker Desktop in WSL2 gives it, needs the look too.
+translated="docker-desktop-bind-mounts/Ubuntu/$ID9"
+for proof in "same 8:16 42" "no other" ""; do
+    similar
+    sed -i -e "s,\"/work/a_b:,\"/run/desktop/mnt/host/wsl/$translated:," "$F/marks/boxa-a_b"
+    [ -z "$proof" ] || echo "$proof" > "$F/proof"
+    run_stop --all
+    if [ "$proof" = "same 8:16 42" ]; then
+        assert_eq "legacy name, translated path with a proof: it is stopped" "0  1 none" \
+            "$RC $ERR $(count "^stop $ID3\$" "$CALLS") $(state_of boxa-a_b)"
+    else
+        assert_eq "legacy name, translated path without a proof (${proof:-no WSL2}): only this one stays" \
+            "1 INCOMPLETE: left alone and not stopped, see above: boxa-a_b 0 #3 running" \
+            "$RC $(tail -n 1 <<< "$ERR") $(count "$ID3\$" "$(grep '^\(stop\|rm\) ' <<< "$CALLS")") $(state_of boxa-a_b)"
+        assert_contains "legacy name, translated path without a proof (${proof:-no WSL2}): reason" \
+            ", because $([ -n "$proof" ] && echo "the translated source of its Project path is a mount of something else" \
+                || echo "Docker gave a translated source for its Project path, and that can be verified only in WSL2")." "$ERR"
+    fi
+    assert_eq "legacy name, translated path (${proof:-no WSL2}): the look is about its own path" \
+        "stop-force-proof /mnt/wsl/$translated /work/a_b" "$(grep ^stop-force-proof <<< "$CALLS")"
+done
+
+# One missing or contradicting mark is no proof.
+while IFS='~' read -r label edit code reason; do
+    reset_case
+    rm "$F/box/boxa-app"
+    add 2 boxa-a-b
+    add 3 boxa-a_b
+    marks boxa-a_b
+    [ -z "$edit" ] || sed -i -e "$edit" "$F/marks/boxa-a_b"
+    [ -z "$code" ] || hook inspect <<< "[[ \"\$fmt\" != '{{println'* ]] || { $code; }"
+    run_stop --all
+    assert_eq "legacy name, $label: it is left alone and its neighbour is stopped" \
+        "1 helper #2; stop #2; rm #2 #3 running" "$RC $(actions) $(state_of boxa-a_b)"
+    assert_eq "legacy name, $label: the reason" "$(left_alone boxa-a_b 3 ", because $reason" a-b)
+INCOMPLETE: left alone and not stopped, see above: boxa-a_b" "$ERR"
+done <<EOT
+hostname of the neighbour~s/^hostname .*/hostname "a-b"/~~its hostname is not a_b
+name of the neighbour~s/NAME=a_b/NAME=a-b/~~it does not have exactly one BOXA_PROJECT_NAME=a_b
+two Project names~/NAME=/p~~it does not have exactly one BOXA_PROJECT_NAME=a_b
+directory of the neighbour~s,/work/a_b,/work/a-b,g~~its Project path does not belong to the Project a_b
+Project path not mounted~/^bind "\/work/d~~the Project path is not mounted at the same path
+volume of the neighbour~s/boxa-a_b-docker/boxa-a-b-docker/~~the volume boxa-a_b-docker is not mounted for its inner Docker
+cut answer~\$d~~the answer of Docker is incomplete or has an unexpected form
+marks with an error~~finish 1~Docker answered with an error about its marks
+marks without an answer~~cost=900000~Docker did not answer in time about its marks
+started again before the marks~~box boxa-a_b $ID3 $LATER running~it was started again meanwhile
+EOT
+
 reset_case
 add 2 boxa-foo.bar
 add 3 boxa-foo_bar
 add 4 boxa-foo-bar
-run_stop --all
-assert_name_refused "two such names, all" "boxa-foo.bar, boxa-foo_bar" "Nothing was stopped."
 run_stop nosuch --clean
-assert_eq "two such names, unknown name with --clean: nothing is done and no list is shown" "1  0" \
-    "$RC $(actions) $(count '^Existing Containers:\|^There are no boxa Containers' "$ERR")"
+assert_eq "legacy names, unknown name with --clean: nothing is done" "1 " "$RC $(actions)"
+no_clean="(not a name of a Project, --clean cannot be used for it)"
+assert_contains "legacy names, unknown name with --clean: the list has the exact names" \
+    "Existing Containers:
+  boxa-app
+  boxa-foo-bar
+  boxa-foo.bar $no_clean
+  boxa-foo_bar $no_clean
+For a Project" "$ERR"
 # A named stop works as before, also with a folder name that has to be converted.
 run_stop foo_bar
 assert_eq "a folder name is still converted: only the Container of that Project is stopped" \
@@ -1621,7 +1788,6 @@ three() {
     add 2 boxa-beta
     add 3 boxa-gamma
 }
-sorted_actions() { actions | sed 's/; /\n/g' | sort | tr '\n' ';' | sed 's/;$//;s/;/; /g'; }
 
 three
 run_stop --all

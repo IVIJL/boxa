@@ -2979,13 +2979,16 @@ connection_record_local_port_conflicts() {
 # A target is one record, made by pin_stop_targets from the first listing and
 # before any wait for a person:
 #
-#   <outcome>|<name>|<full ID>|<start time>|<stop timeout in seconds>
+#   <outcome>|<name>|<full ID>|<start time>|<stop timeout in seconds>|<state>|<why>
 #
 # The stop timeout is `unlimited` for a Container that has ended and would have
-# none. It is only removed, so nothing makes a time limit from this word.
+# none. It is only removed, so nothing makes a time limit from this word. The
+# last two fields are only for BOXA_STOP_LEFT_ALONE: the state that Docker gave,
+# and why the Container is no target.
 #
 # _boxa::stop_load_target reads it into stop_outcome, stop_name, stop_id,
-# stop_started and stop_timeout. The caller declares these, and also:
+# stop_started, stop_timeout, stop_state and stop_why. The caller declares these,
+# and also:
 #   stop_clean    true when the data of the Project is deleted too
 #   stop_failed   true when the command must end with 1
 #
@@ -3003,6 +3006,7 @@ BOXA_STOP_REFUSED=76     # Docker did not stop or did not remove the Container
 BOXA_STOP_NO_GRACE=77    # no known limit for the inner cleanup
 BOXA_STOP_DATA_LEFT=78   # removed, but not all of its data was deleted
 BOXA_STOP_NO_HELPER=80   # no helper could run, so nothing was cleaned up inside
+BOXA_STOP_LEFT_ALONE=81  # a name of no Project and no proof that Boxa made it
 # Between run_inner_shutdown and prepare_container_for_stop only: the client of a
 # step ended without the acknowledgement from inside the Container.
 BOXA_STOP_NO_RESULT=79
@@ -3012,12 +3016,13 @@ _BOXA_STOP_SEEN_ID='' _BOXA_STOP_SEEN_STARTED=''
 _BOXA_STOP_SEEN_STATUS='' _BOXA_STOP_SEEN_TIMEOUT=''
 
 _boxa::stop_load_target() {
-    IFS='|' read -r stop_outcome stop_name stop_id stop_started stop_timeout <<< "$1"
+    IFS='|' read -r stop_outcome stop_name stop_id stop_started stop_timeout \
+        stop_state stop_why <<< "$1"
 }
 
 _boxa::stop_target_record() {
-    printf '%s|%s|%s|%s|%s\n' "$stop_outcome" "$stop_name" "$stop_id" \
-        "$stop_started" "$stop_timeout"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' "$stop_outcome" "$stop_name" "$stop_id" \
+        "$stop_started" "$stop_timeout" "$stop_state" "$stop_why"
 }
 
 # The one decision after a step, for a single target and for a batch. The
@@ -3032,6 +3037,10 @@ _boxa::stop_settle() {
             # One that somebody else removed is stopped too, but its data stays.
             stop_outcome="$1"
             [ "$stop_clean" != true ] || stop_failed=true
+            ;;
+        "$BOXA_STOP_LEFT_ALONE")
+            stop_outcome="$1"
+            _boxa::stop_left_ended || stop_failed=true
             ;;
         "$BOXA_STOP_UNKNOWN"|"$BOXA_STOP_CHANGED"|"$BOXA_STOP_UNVERIFIED"|"$BOXA_STOP_REFUSED"|"$BOXA_STOP_NO_GRACE"|"$BOXA_STOP_NO_HELPER"|"$BOXA_STOP_DATA_LEFT")
             stop_outcome="$1" stop_failed=true
@@ -3098,6 +3107,27 @@ _boxa::stop_owner_runs() {
     return 1
 }
 
+# Print how to stop $stop_name again. `boxa stop <name>` makes a name of a
+# Project from what it gets, so for a legacy name it would take another
+# Container. The list of `boxa stop` has the exact names.
+_boxa::stop_again() {
+    if boxa::is_project_name "${stop_name#boxa-}"; then
+        printf 'boxa stop %s' "${stop_name#boxa-}"
+    else
+        printf 'boxa stop, and choose %s' "$stop_name"
+    fi
+}
+
+# Print how to finish the cleanup of the Agent-browser session of <Container>. The
+# broker takes the exact name, `boxa agent-browser stop` converts one too.
+_boxa::stop_browser_again() {
+    if boxa::is_project_name "${1#boxa-}"; then
+        printf 'boxa agent-browser stop %s' "${1#boxa-}"
+    else
+        printf '%q stop %s' "$BOXA_DIR/scripts/agent-browser-broker.sh" "$1"
+    fi
+}
+
 # Say why nothing more is done to the target, how to check it and how to go on.
 # Usage: _boxa::stop_note <label> <reason> <what was not done> [check command]
 _boxa::stop_note() {
@@ -3108,7 +3138,7 @@ _boxa::stop_note() {
         text+=" No data of the Project $project was deleted."
     fi
     text+=$'\n'"  Check: $check"
-    text+=$'\n'"  Then run again: boxa stop $project"
+    text+=$'\n'"  Then run again: $(_boxa::stop_again)"
     if [ "$stop_clean" = true ]; then
         text+=" --clean"$'\n'"  Without a Container: boxa remove $project (deletes its forge and SSH settings too)"
     fi
@@ -3129,7 +3159,7 @@ _boxa::stop_note_changed() {
         text="ERROR: $stop_name was replaced by another Container meanwhile. The other Container was left alone."
     fi
     [ "$stop_clean" != true ] || text+=" No data of the Project $project was deleted."
-    printf '%s\n  To stop what runs there now: boxa stop %s\n' "$text" "$project" >&2
+    printf '%s\n  To stop what runs there now: %s\n' "$text" "$(_boxa::stop_again)" >&2
 }
 
 _boxa::stop_note_gone() {
@@ -3140,6 +3170,31 @@ _boxa::stop_note_gone() {
         text+=$'\n'"  (deletes its forge and SSH settings too)"
     fi
     printf '%s\n' "$text" >&2
+}
+
+# True when the Container that is left alone had already ended.
+_boxa::stop_left_ended() {
+    case "$stop_state" in exited|created|dead) return 0 ;; esac
+    return 1
+}
+
+# Name a Container that is no target: its exact name and state, why, and what a
+# person can do. Its name has only the characters that _boxa::stop_list lets pass.
+_boxa::stop_note_left_alone() {
+    local project="${stop_name#boxa-}" other next="stop it yourself: docker stop"
+    if _boxa::stop_left_ended; then
+        next="remove it yourself: docker rm"
+        printf 'NOTE: %s has already ended, its state is %s. It was left alone: %s.\n' \
+            "$stop_name" "$stop_state" "$stop_why" >&2
+    else
+        printf 'LEFT ALONE: %s, its state is %s. Nothing of it was stopped: %s.\n' \
+            "$stop_name" "$stop_state" "$stop_why" >&2
+    fi
+    printf '  Check: docker inspect %s\n  If you know that it can go, %s %s\n' \
+        "$stop_id" "$next" "$stop_id" >&2
+    other="$(boxa::sanitize "$project")"
+    [ -z "$other" ] \
+        || echo "  Do not use its name: for boxa stop, $project means the Project $other, which is another Container." >&2
 }
 
 # Say why a target is left alone from the start: stop_outcome is the one that
@@ -3159,6 +3214,7 @@ _boxa::stop_note_pinned() {
                 "$stop_name has an unlimited stop timeout, so no finite time limit is known for its stop. Only after it has ended can boxa stop remove it." \
                 "Nothing of it was stopped."
             ;;
+        "$BOXA_STOP_LEFT_ALONE") _boxa::stop_note_left_alone ;;
         "$BOXA_STOP_CHANGED") _boxa::stop_note_changed ;;
         "$BOXA_STOP_GONE") _boxa::stop_note_gone ;;
         *) _boxa::stop_note_unverified "Nothing of it was stopped." ;;
@@ -3167,13 +3223,14 @@ _boxa::stop_note_pinned() {
 
 # List Containers, also ended ones, as rows `<name><TAB><full ID>` in
 # _BOXA_STOP_ROWS. Returns 0 only for a successful and well-formed answer, also
-# an empty one. A row with a name that was not asked for, or a name or an ID that
-# comes twice, makes the whole answer unusable. Everything that is no such answer
-# is BOXA_STOP_UNKNOWN or BOXA_STOP_UNVERIFIED, so no caller can take it for
-# "there is none".
+# an empty one. A row that Docker cannot give, a name that was not asked for, or a
+# name or an ID that comes twice makes the whole answer unusable. A name that Boxa
+# does not give to a Project does not: it concerns only its own row, see
+# pin_stop_targets. Everything that is no such answer is BOXA_STOP_UNKNOWN or
+# BOXA_STOP_UNVERIFIED, so no caller can take it for "there is none".
 # Usage: _boxa::stop_list <filter> <regex of the expected names>
 _boxa::stop_list() {
-    local out row name id rc=0 valid=$'^[^[:space:]|]+\t[0-9a-f]{64}$'
+    local out row name id rc=0 valid=$'^[a-zA-Z0-9][a-zA-Z0-9_.-]*\t[0-9a-f]{64}$'
     local -A seen=()
     _BOXA_STOP_ROWS=()
     out="$(docker ps -a --no-trunc --filter "$1" --format '{{.Names}}\t{{.ID}}')" || rc=$?
@@ -3267,6 +3324,43 @@ _boxa::stop_inspect() {
     [ "$name" = "/$stop_name" ] || return "$BOXA_STOP_CHANGED"
     _BOXA_STOP_SEEN_ID="$id" _BOXA_STOP_SEEN_STARTED="$started"
     _BOXA_STOP_SEEN_STATUS="$status" _BOXA_STOP_SEEN_TIMEOUT="$timeout"
+}
+
+# A name that Boxa does not give to a Project, like boxa-a_b, says nothing about
+# who made the Container, and the Project of the sanitized name is another one. So
+# such a Container is a target only when it has all marks that `docker run` below
+# gives to a Boxa, each one with exactly this name: the hostname, the one Project
+# name, the one Project path with a directory of that name, mounted at itself, and
+# the volume of the inner Docker. That is the proof of the emergency stop
+# (_boxa::stop_force_read), and it must be about the ID and the start time that
+# _boxa::stop_inspect just read. Returns 1 with stop_why when anything is missing.
+# The marks cannot change in an existing Container, so they are read only once.
+_boxa::stop_prove_legacy() {
+    local answer='' rc=0 force_reason='' force_look=''
+    local force_id='' force_started='' force_state='' force_path='' force_alias=''
+    local force_container="$stop_name" force_project="${stop_name#boxa-}"
+    stop_why="Boxa does not give such a name to a Project"
+    if [ "$CLEAN_VOLUMES" = true ]; then
+        stop_why+=", and --clean finds the data by that name"
+        return 1
+    fi
+    stop_why+=", and nothing proves that it is a Boxa"
+    [ -n "$force_project" ] || return 1
+    answer="$(docker inspect --type container -f "$_BOXA_STOP_FORCE_TEMPLATE" "$stop_id" 2>/dev/null)" || rc=$?
+    if _boxa::bounded_gap "$rc"; then
+        force_reason="Docker did not answer in time about its marks"
+    elif [ "$rc" -ne 0 ]; then
+        force_reason="Docker answered with an error about its marks"
+    elif _boxa::stop_force_read "$answer" exact \
+        && { [ -z "$force_alias" ] || _boxa::stop_force_prove_alias; }; then
+        if [ "$force_id" = "$stop_id" ] && [ "$force_started" = "$_BOXA_STOP_SEEN_STARTED" ]; then
+            stop_why=''
+            return 0
+        fi
+        force_reason="it was started again meanwhile"
+    fi
+    stop_why+=", because $force_reason"
+    return 1
 }
 
 # True when the last _boxa::stop_inspect saw the same run of the same Container.
@@ -3654,7 +3748,7 @@ _boxa::stop_note_browser() {
         echo "  $text" >&2
         _boxa::stop_report "$stop_id" browser "$word"
     done
-    echo "  Finish it: boxa agent-browser stop ${stop_name#boxa-}" >&2
+    echo "  Finish it: $(_boxa::stop_browser_again "$stop_name")" >&2
 }
 
 # Remind after the result of a stop that its session still waits for a cleanup.
@@ -3663,7 +3757,7 @@ _boxa::stop_note_browser() {
 _boxa::stop_note_browser_left() {
     # The same path as in closeout-agent-browser-on-stop.sh.
     [ -f "${XDG_STATE_HOME:-$HOME/.local/state}/boxa/agent-browser/sessions/$1.json" ] || return 0
-    echo "NOTE: $1 is stopped, but the cleanup of its Agent-browser session on this host is not complete, see above. Finish it: boxa agent-browser stop ${1#boxa-}" >&2
+    echo "NOTE: $1 is stopped, but the cleanup of its Agent-browser session on this host is not complete, see above. Finish it: $(_boxa::stop_browser_again "$1")" >&2
 }
 
 # Prepare a boxa container for shutdown — close allow-for and Agent-browser
@@ -5418,7 +5512,10 @@ _boxa::stop_force_query() {
 # translated form. This reads only text, so it takes exactly that form and sets
 # force_alias. Then the answer alone proves nothing about the path:
 # _boxa::stop_force_prove_alias must agree too.
-# Usage: _boxa::stop_force_read <answer>
+#
+# With `exact` the directory of the Project path must have the name as it is. Only
+# _boxa::stop_prove_legacy asks for that, for a name that boxa::sanitize changes.
+# Usage: _boxa::stop_force_read <answer> [exact]
 _boxa::stop_force_read() {
     local line index last name_marks=0 other_name=0 path_marks=0 path_binds=0 data_binds=0
     local text='([^"\\[:cntrl:]]|\\["\\])*' docker_volume backslash=$'\\' path_project
@@ -5480,7 +5577,11 @@ _boxa::stop_force_read() {
     force_path=${force_path//"$backslash\""/'"'}
     force_path=${force_path//$'\n'/"$backslash"}
     force_reason="its Project path does not belong to the Project $force_project"
-    path_project="$(boxa::names_from_path "$force_path" && printf '%s' "$BOXA_PROJECT_NAME")"
+    if [ "${2:-}" = exact ]; then
+        path_project="${force_path##*/}"
+    else
+        path_project="$(boxa::names_from_path "$force_path" && printf '%s' "$BOXA_PROJECT_NAME")"
+    fi
     [ "$path_project" = "$force_project" ] || return 1
     force_reason="the Project path is not mounted at the same path"
     [ "$path_binds" -eq 1 ] || return 1
@@ -8377,14 +8478,14 @@ if [ "$MODE" = "stop" ]; then
 
     # Print `<name><TAB><full ID>` for every user Container, or for the one
     # with that name. Only an answered list may be empty: without one, or with
-    # anything else than what was asked for, it says so and returns 1. In the list
-    # of all, a name that Boxa cannot have given is such a thing: made into a
-    # valid one, it would be the name of another Project. A valid name does not
-    # prove that Boxa made the Container.
+    # anything else than what was asked for, it says so and returns 1. The list of
+    # all can have names that Boxa does not give to a Project. They stay exactly as
+    # they are: made into a valid one, it would be the name of another Project. A
+    # valid name does not prove that Boxa made the Container.
     # Usage: list_stop_targets [name]
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     list_stop_targets() {
-        local filter="^boxa-" names="^boxa-" rc=0 row name odd=''
+        local filter="^boxa-" names="^boxa-" rc=0
         if [ "$#" -gt 0 ]; then filter="^${1//./\\.}\$" names="^${1//./\\.}\$"; fi
         _boxa::stop_list "name=$filter" "$names" || rc=$?
         if [ "$rc" -eq "$BOXA_STOP_UNKNOWN" ]; then
@@ -8395,31 +8496,20 @@ if [ "$MODE" = "stop" ]; then
             echo "Docker answered with an error or with unusable data, so it is not known which Containers there are. $stop_untouched" >&2
             return 1
         fi
-        if [ "$#" -eq 0 ]; then
-            for row in ${_BOXA_STOP_ROWS[@]+"${_BOXA_STOP_ROWS[@]}"}; do
-                name="${row%%$'\t'*}"
-                boxa::is_project_name "${name#boxa-}" \
-                    || printf -v odd '%s%s%q' "$odd" "${odd:+, }" "$name"
-            done
-        fi
-        if [ -n "$odd" ]; then
-            echo "Docker lists names that Boxa does not give to the Container of a Project: $odd. So the list of all Containers is not used. $stop_untouched" >&2
-            echo "  Check: docker ps -a --filter 'name=$filter'" >&2
-            echo "  Without that list one Project can still be stopped by its name: boxa stop <project>" >&2
-            return 1
-        fi
         [ "${#_BOXA_STOP_ROWS[@]}" -eq 0 ] \
             || printf '%s\n' "${_BOXA_STOP_ROWS[@]}" | filter_user_containers
     }
 
     # Print the target record of every listed Container. The identity is read
     # by the full ID of the listing, in parallel and right after it, so a
-    # Container that takes over a name later is another target.
+    # Container that takes over a name later is another target. In the list of
+    # all, one with a name that Boxa does not give to a Project gets
+    # BOXA_STOP_LEFT_ALONE, unless it is proven to be a Boxa of exactly that name.
     # Usage: pin_stop_targets [name]
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     pin_stop_targets() {
         local listing index fd record
-        local stop_outcome stop_name stop_id stop_started stop_timeout
+        local stop_outcome stop_name stop_id stop_started stop_timeout stop_state stop_why
         local -a rows=() fds=()
         listing=$(list_stop_targets "$@") || return 1
         [ -n "$listing" ] || return 0
@@ -8427,12 +8517,17 @@ if [ "$MODE" = "stop" ]; then
         for index in "${!rows[@]}"; do
             stop_name="${rows[$index]%%$'\t'*}" stop_id="${rows[$index]#*$'\t'}"
             exec {fd}< <(
-                stop_outcome=0
+                stop_outcome=0 stop_state='' stop_why=''
                 _boxa::stop_inspect "$stop_id" || stop_outcome=$?
                 stop_started="$_BOXA_STOP_SEEN_STARTED" stop_timeout="$_BOXA_STOP_SEEN_TIMEOUT"
+                if [ "$#" -eq 0 ] && ! boxa::is_project_name "${stop_name#boxa-}" \
+                    && { [ "$stop_outcome" -eq 0 ] || [ "$CLEAN_VOLUMES" = true ]; } \
+                    && ! _boxa::stop_prove_legacy; then
+                    stop_outcome="$BOXA_STOP_LEFT_ALONE"
+                    stop_state="${_BOXA_STOP_SEEN_STATUS:-unknown}"
                 # Docker would wait without an end, and a limit of our own would
                 # cut that short. One that has ended is only removed.
-                if [ "$stop_timeout" = unlimited ] && ! _boxa::stop_seen_ended; then
+                elif [ "$stop_timeout" = unlimited ] && ! _boxa::stop_seen_ended; then
                     stop_outcome="$BOXA_STOP_NO_GRACE"
                 fi
                 _boxa::stop_target_record
@@ -8445,7 +8540,7 @@ if [ "$MODE" = "stop" ]; then
             exec {fd}<&-
             # An answer that got lost is no answer.
             [ -n "$record" ] \
-                || record="$BOXA_STOP_UNKNOWN|${rows[$index]%%$'\t'*}|${rows[$index]#*$'\t'}||"
+                || record="$BOXA_STOP_UNKNOWN|${rows[$index]%%$'\t'*}|${rows[$index]#*$'\t'}||||"
             printf '%s\n' "$record"
         done
     }
@@ -8465,7 +8560,7 @@ if [ "$MODE" = "stop" ]; then
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     stop_single_container() {
         local message_gap="$2" stop_clean="$CLEAN_VOLUMES" stop_failed=false shared_failed=false
-        local stop_outcome stop_name stop_id stop_started stop_timeout
+        local stop_outcome stop_name stop_id stop_started stop_timeout stop_state stop_why
         _boxa::stop_load_target "$1"
 
         if [ "$stop_outcome" -ne 0 ]; then
@@ -8514,6 +8609,7 @@ if [ "$MODE" = "stop" ]; then
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     stop_expected_container() {
         local rc=0 stop_name="boxa-$STOP_EXPECT_NAME" stop_outcome stop_timeout
+        local stop_state='' stop_why=''
         local stop_id="$STOP_EXPECT_ID" stop_started="$STOP_EXPECT_STARTED"
         _boxa::stop_report "$stop_id" step check
         _boxa::stop_inspect "$stop_name" || rc=$?
@@ -8569,12 +8665,17 @@ if [ "$MODE" = "stop" ]; then
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     stop_every_container() {
         local index rc going_on=false shared_failed=false stop_clean=false stop_failed=false
-        local stop_outcome stop_name stop_id stop_started stop_timeout
-        local stopped_list="" notification_body
+        local stop_outcome stop_name stop_id stop_started stop_timeout stop_state stop_why
+        local stopped_list="" left_list="" notification_body=""
         local -a stop_targets=("$@")
 
         for index in "${!stop_targets[@]}"; do
             _boxa::stop_load_target "${stop_targets[$index]}"
+            if [ "$stop_outcome" -eq "$BOXA_STOP_LEFT_ALONE" ]; then
+                [ "$stop_left_shown" = true ] || _boxa::stop_note_left_alone
+                _boxa::stop_left_ended || left_list+="${left_list:+, }$stop_name"
+                continue
+            fi
             stopped_list+="${stopped_list:+, }${stop_name#boxa-}"
             [ "$stop_outcome" -ne 0 ] || continue
             _boxa::stop_note_pinned
@@ -8602,13 +8703,16 @@ if [ "$MODE" = "stop" ]; then
         _boxa::stop_owner_runs "${stopped_list:-the Containers}" || return 1
         stop_idle_shared_containers || shared_failed=true
 
-        if [ -n "$STOP_REASON" ] && [ "${#stop_targets[@]}" -gt 0 ] \
+        if [ -n "$STOP_REASON" ] && [ -n "$stopped_list$left_list" ] \
             && [ -x "$BOXA_DIR/scripts/deliver-allow-for-notification.sh" ]; then
-            if [ "$stop_failed" = true ]; then
+            if [ -z "$stopped_list" ]; then
+                notification_body="No Box was stopped"
+            elif [ "$stop_failed" = true ]; then
                 notification_body="Boxes $stopped_list processed; shutdown or inner cleanup was incomplete"
             else
                 notification_body="Boxes $stopped_list stopped before shutdown"
             fi
+            [ -z "$left_list" ] || notification_body+="; left alone: $left_list"
             rc=0
             _boxa::bounded_call "$BOXA_STOP_NOTIFY_LIMIT_MS" \
                 "$BOXA_DIR/scripts/deliver-allow-for-notification.sh" --notification \
@@ -8620,9 +8724,11 @@ if [ "$MODE" = "stop" ]; then
         fi
         if [ "$stop_failed" = true ]; then
             echo "ERROR: one or more Containers had shutdown or inner cleanup errors." >&2
-            return 1
         fi
-        [ "$shared_failed" = false ]
+        if [ -n "$left_list" ]; then
+            echo "INCOMPLETE: left alone and not stopped, see above: $left_list" >&2
+        fi
+        [ "$stop_failed" = false ] && [ "$shared_failed" = false ] && [ -z "$left_list" ]
     }
 
     # No picker, no listing and no name of its own choice behind this point.
@@ -8638,6 +8744,7 @@ if [ "$MODE" = "stop" ]; then
     # The order in the main shell: pin the targets, then everything that waits
     # for a person, then the guarded work, which starts with a check that the
     # targets are still the pinned ones.
+    stop_left_shown=false # did the picker already name the ones that are no target
     if [ "$STOP_ALL" = true ]; then
         pin_targets
         _boxa::run_guarded stop_every_container ${stop_records[@]+"${stop_records[@]}"}
@@ -8660,7 +8767,11 @@ if [ "$MODE" = "stop" ]; then
             [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
             if [ -n "$_BOXA_GUARDED_OUT" ]; then
                 echo "Existing Containers:" >&2
-                cut -f1 <<< "$_BOXA_GUARDED_OUT" | sed 's/^/  /' >&2
+                while IFS=$'\t' read -r other _; do
+                    boxa::is_project_name "${other#boxa-}" \
+                        || other+=" (not a name of a Project, --clean cannot be used for it)"
+                    echo "  $other"
+                done <<< "$_BOXA_GUARDED_OUT" >&2
             else
                 echo "There are no boxa Containers." >&2
             fi
@@ -8689,13 +8800,23 @@ if [ "$MODE" = "stop" ]; then
         stop_header="--clean: the data of the Project you choose is deleted too, after you type its name."
     fi
     # The picker shows names. What is stopped is the target that had the chosen
-    # name before the picker opened.
+    # name before the picker opened. One that is no target is named above the list
+    # and cannot be chosen, and it does not matter for the result of a choice.
     pin_targets
     stop_choices=""
     for record in ${stop_records[@]+"${stop_records[@]}"}; do
-        IFS='|' read -r _ name _ <<< "$record"
-        stop_choices+="${stop_choices:+$'\n'}$name"
+        _boxa::stop_load_target "$record"
+        if [ "$stop_outcome" -eq "$BOXA_STOP_LEFT_ALONE" ]; then
+            _boxa::stop_note_left_alone
+            stop_left_shown=true
+            continue
+        fi
+        stop_choices+="${stop_choices:+$'\n'}$stop_name"
     done
+    if [ -z "$stop_choices" ] && [ "$stop_left_shown" = true ]; then
+        echo "There is no other Container to choose. $stop_untouched" >&2
+        exit 1
+    fi
     # Ctrl-C is a cancel like the others and ends with 1.
     trap 'exit 1' INT
     selected=$(pick_container "Stop container: " "$stop_with_all" "$stop_header" \

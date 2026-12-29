@@ -22,7 +22,8 @@ from boxa_pty_support import CANCELS, ROOT, BoxaPtyTestCase  # noqa: E402
 # inner Docker check prints before it fails, and NAME.warning what the helper
 # prints when it succeeds. The steps of the inner cleanup are the calls
 # `exec ... bash -c <script> boxa-stop <nonce> <step> [command]`, and each one
-# that runs acknowledges its end. $STOP_NAME_ONLY replaces all the Containers.
+# that runs acknowledges its end. $STOP_NAME_ONLY replaces all the Containers, and
+# the ones in $STOP_NAME_MARKED have all marks of a Boxa with exactly their name.
 # A `stop` or `rm` in the log of this run, by name or by full ID, counts too.
 DOCKER = r"""#!/bin/bash
 log="$BOXA_PTY_DOCKER_LOG"
@@ -65,6 +66,14 @@ case "${1:-}" in
         case "$*" in
             *.State.StartedAt*'{{json (index .Config "StopTimeout")}}'*)
                 echo "$id /$name 2026-12-28T10:00:00.123456789Z $(state_of "$name") 45" ;;
+            *'{{println "id" .Id}}'*)
+                printf '%s\n' "id $id" "name /$name" "started 2026-12-28T10:00:00.123456789Z" \
+                    "state $(state_of "$name")"
+                project="${name#boxa-}"
+                [[ " ${STOP_NAME_MARKED:-} " == *" $name "* ]] || project=foreign
+                printf '%s\n' "hostname \"$project\"" "env \"BOXA_PROJECT_NAME=$project\"" \
+                    "env \"BOXA_PROJECT_HOST_PATH=/work/$project\"" "bind \"/work/$project:/work/$project\"" \
+                    "bind \"boxa-$project-docker:/home/node/.local/share/docker\"" "auto false" end ;;
             *.State.Status*) state_of "$name" ;;
         esac
         exit 0 ;;
@@ -392,6 +401,48 @@ class StopNamePtyTest(BoxaPtyTestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(self._destructive_calls(), ["stop #boxa-alpha", "rm #boxa-alpha"])
 
+    def _similar_names(self) -> None:
+        self.env["STOP_NAME_ONLY"] = "boxa-a-b boxa-a_b boxa-foo.bar"
+        self.env["STOP_NAME_MARKED"] = "boxa-a_b"
+
+    def test_picker_offers_exact_names_and_a_choice_is_no_bulk_stop(self) -> None:
+        self._similar_names()
+        for answer, stopped in (
+            (b"q\n", None), (b"\x03", None), (b"1\n", "boxa-a-b"), (b"2\n", "boxa-a_b"),
+        ):
+            with self.subTest(answer=answer):
+                code, output = self._boxa(["stop"], answer)
+                above = output.partition("  1) ")[0]
+                self.assertIn("LEFT ALONE: boxa-foo.bar, its state is running.", above)
+                self.assertIn("because its hostname is not foo.bar.", above)
+                self.assertEqual(
+                    re.findall(r"^  [a-z0-9]\) .*$", output, re.M),
+                    ["  1) boxa-a-b", "  2) boxa-a_b", "  a) * Stop all", "  q) Cancel"],
+                )
+                self.assertNotIn("INCOMPLETE", output)
+                self.assertEqual(code, 0 if stopped else 1, output)
+                self.assertEqual(
+                    self._destructive_calls(),
+                    [f"stop #{stopped}", f"rm #{stopped}"] if stopped else [],
+                )
+
+    def test_stop_all_of_the_picker_is_partial_with_an_unproven_name(self) -> None:
+        self._similar_names()
+        code, output = self._boxa(["stop"], b"a\n")
+        self.assertEqual(code, 1, output)
+        self._assert_removed(["a-b", "a_b"])
+        self.assertEqual(output.count("LEFT ALONE: "), 1, output)
+        self.assertIn("INCOMPLETE: left alone and not stopped, see above: boxa-foo.bar\n", output)
+
+    def test_clean_offers_no_name_that_is_not_one_of_a_project(self) -> None:
+        self._similar_names()
+        code, output = self._boxa(["stop", "--clean"], b"q\n")
+        self._assert_nothing_done(code, output)
+        self.assertEqual(
+            re.findall(r"^  [a-z0-9]\) .*$", output, re.M), ["  1) boxa-a-b", "  q) Cancel"]
+        )
+        self.assertEqual(output.count("and --clean finds the data by that name."), 2, output)
+
     def test_allow_for_stop_closes_only_a_chosen_window(self) -> None:
         for args, reason in (
             (["allow-for", "--stop"], ""),
@@ -531,7 +582,7 @@ class StopNamePtyTest(BoxaPtyTestCase):
     def _calls(self) -> list[str]:
         """The calls, with a full ID shown as `#<name>`."""
         calls = super()._calls()
-        for name in ("boxa-alpha", "boxa-beta", "boxa-ended"):
+        for name in self.env.get("STOP_NAME_ONLY", "boxa-alpha boxa-beta boxa-ended").split():
             calls = [c.replace(container_id(name), f"#{name}") for c in calls]
         return calls
 
