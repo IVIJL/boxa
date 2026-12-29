@@ -173,8 +173,16 @@ this check. Several Projects stay with fakes only: no live "Zastavit všechny", 
 - Restart the test Project from a terminal between the preview and the confirmation.
   The Lab must ask for a new preview and stop nothing.
 - Traefik and DNS go on while another Project runs.
-- Start a Job in the test Project while its stop waits. The panel must say
-  "Vynecháno" or "Nedotčeno" and the Project keeps running.
+- A Job that begins after the confirmation and before the check under the lock of
+  the Container. Hold that lock with another operation of the test Project, confirm the
+  stop, start a small Job in the test Project, then let the lock go. The panel must
+  say "Vynecháno, po potvrzení začal Boxa Job" and the Project keeps running, for a
+  stop and for a restart. A Job that starts after the stop was sent is not this case:
+  it ends with the Boxa, and the check cannot see it.
+- A small Job that runs before the preview: the one confirmation names it with the
+  warning that its work ends, and after the confirmation the Boxa stops. No second
+  dialog.
+- The list of Projects makes no `docker exec` for Jobs while it is drawn or refreshed.
 - Drop the connection of a second window during a stop from the first. The second
   window must not report the result of the first as its own.
 - A restart is shown as done only after the Boxa runs again.

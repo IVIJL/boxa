@@ -224,11 +224,22 @@ after all of them. A result that is missing or not certain is never a success, a
 Restart starts after it. Show the course from a record in memory that has only the
 Lab's own texts, numbers, catalog names and verified IDs. Do not query Docker for it.
 
+A Boxa Job can run without a run in T3. A stop, a restart and "Zastavit všechny" ask
+for one in each target when they build the preview, again with the confirmation, and a
+last time under the lock of the Container before the CLI run. The state is part of the
+signed preview. A Job that the person saw and confirmed ends with the Boxa. A Job that
+the preview did not show, or a state that cannot be verified, leaves this Boxa as it
+is. The quit refuses with any Job. The list never asks, and a stop of the Compose stack
+does not either, because the Boxa goes on.
+
 ## Consequences and review boundaries
 
 - Docker has no stop on a condition. A Container that is started again between the
   last check of the CLI and its stop is stopped. The end of a client does not cancel
   a request that the engine already has.
+- The Job check is only yes or no. It does not notice that one running Job was replaced
+  by another without a gap. A Job that starts between the last check and the start of
+  the CLI run is not seen. Job identities are not recorded for this.
 - This is a trusted host application. T3, Git, host-side project scripts,
   shared agent profiles and optional host providers have host capabilities.
   Keep the launcher and its state outside agent-writable workspaces. The

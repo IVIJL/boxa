@@ -91,8 +91,8 @@ These answer the questions above and bind the implementation.
 - [x] Lab passes the ID and the start time of its own reading. A Container replaced between Lab's reading and the call is not stopped.
 - [x] Lab's timeout still ends the CLI and its Docker clients, and Lab reports that the result is not known.
   The real path ran with a limit of 1.5 s against a fake CLI with children. Lab sends TERM to its own run and after 2 s SIGKILL to the processes of the session it created.
-- [ ] `boxa stop` without the new arguments keeps its output and exit status. No live Lab, no real Project stop in the proof.
-  Left open: `tests/stop-all.sh` and the sections of `tests/stop-bounds.sh` that ran pass unchanged, apart from the one line that reads the constant. Lines 1019 to 1594 and 1885 to 2129 of `stop-bounds.sh` did not run: acknowledgements, a missing helper, the deletion of data, routes, the shapes of the identity, a silent engine, the picker on a terminal.
+- [x] `boxa stop` without the new arguments keeps its output and exit status. No live Lab, no real Project stop in the proof.
+  Closed on 2026-12-29 by the wider regression: the whole `tests/stop-bounds.sh`, 1636 of 1636 with the sections that had not run (lines 1019 to 1594 and 1885 to 2129), and `tests/stop-all.sh`, 95 of 95, pass on the final tree. The suites differ from `ce03330` in the one line that reads the constant and in the fake of `stop-all.sh` for the path check of a start (issue 11). Fakes only.
 - [x] The preview before the confirmation carries the full ID and the exact `StartedAt` with its fraction next to the name, the path and the activity, for stop, restart, "Zastavit všechny" and the snapshot of quit. The server is the authority: another ID, or another start of the same ID, before the confirmation needs a new preview. No ID, argv or option from the web is trusted.
 - [x] The CLI verifies the full ID and `StartedAt` against what it pinned before the first change of that target, also before the earlier sweeps. On an error, a missing value, a bad shape or a mismatch there is no stop by name, no picker, no `--all`, `--clean` or `--force`, and no fallback with a mixed version.
 - [x] `stop_box(strict=False)` loses no error. Lab tells apart a confirmed end with a cleanup error, still running, another identity, an unverified result and a success. A missing or malformed result is not a green success.
@@ -252,3 +252,106 @@ Limits that stay after these fixes:
 - Not run: `test_lab.py`, a real browser and two real tabs, a real Job, a real engine.
 
 The status stays `in-progress` until the independent check by Codex.
+
+### Check by Codex on `419cd63`, a stop from the panel did not ask about Boxa Jobs
+
+Codex confirmed the four fixes above on fakes and found that only the quit asked for
+Boxa Jobs (`.scratch/tmp/handoffs/memory-p0-11-10-419cd63.md`). Stop, restart and
+"Zastavit všechny" compared the run in the T3 database alone, and a `boxa-job` can run
+without one. In its reproduction all three sent a stop with a live Job and `has_job`
+was called zero times. It does not claim a loss of work on a real engine. The owner
+approved the wider protection. Coded by native Opus 5.6 high.
+
+- Preview: each item of stop, restart and "Zastavit všechny" has `job`, true, false
+  or null for a state that cannot be verified, next to `working`. The existing bounded
+  probe `lab_activity.has_job` on the full ID, three at once. No Job names, no command
+  contents, no daemon, no periodic question. The list asks nothing, a stop of the
+  Compose stack neither, because the Boxa goes on.
+- Dialog: a live Job is named in the one confirmation, "V Boxě běží Boxa Job.
+  Zastavením skončí i jeho práce." The person can confirm, there is no second dialog.
+  For an unknown state: "Stav Boxa Jobs nelze ověřit. Boxa se zastaví, jen když kontrola
+  po potvrzení žádný Job nenajde."
+- Before the confirmation: the state is in the signed items, so a change voids the
+  token with the existing refusal of a stale preview.
+- After the confirmation: the worker asks again inside the lock of the Container, after
+  the identity check and before the CLI run. No Job, or a Job that the preview named:
+  the stop goes on. A Job that the preview did not name: "Vynecháno, po potvrzení začal
+  Boxa Job." (after an unknown preview "Vynecháno, v Boxě běží Boxa Job."). A state that
+  cannot be verified: "Stav Boxa Jobs nelze ověřit. Boxa zůstala beze změny.", also for
+  a confirmed Job, and the request ends as an error. "Zastavit všechny" finishes the
+  other targets, a restart does not start a Boxa that was not stopped.
+- The serial loop of `stop_many` makes no Job probe for these actions, the check is a
+  callable that only `stop_box` runs under the lock. The quit is unchanged and still
+  refuses with any Job, also a known one.
+- The summary of an operation groups skipped Boxas by their reason, so a Job is not
+  called a change of the activity.
+- Limits, also in `docs/t3.md` and ADR 0039: yes or no does not notice that one running
+  Job was replaced by another without a gap, and a Job that starts between the last
+  check and `Popen` is not seen. No record of Job identities.
+- H4c in `host-checks.md` now starts the Job after the confirmation and before the
+  check under the lock, not after the stop was sent.
+
+Cases in `test_controls.py`, each for the three actions:
+`test_a_job_that_begins_while_a_stop_waits_for_its_lock_prevents_it` (the reproduction
+of Codex, with exactly three `has_job` calls per target),
+`test_a_job_in_the_preview_that_was_confirmed_does_not_prevent_the_stop`,
+`test_an_unknown_job_state_after_the_confirmation_prevents_the_stop`,
+`test_an_unknown_job_state_in_the_preview_needs_a_clear_check_later`,
+`test_a_change_of_the_job_state_voids_the_confirmation`,
+`test_job_checks_of_two_targets_run_at_the_same_time`,
+`test_the_list_and_a_stop_of_a_stack_never_ask_about_jobs`. One block in
+`test_picker.cjs` for true, null, false and a missing field, one assertion in
+`test_exit_lab.py`. A control run of the coding agent without the worker check failed.
+
+### The wider regression of 2026-12-29, on the final tree
+
+One run, approved by the owner with a new budget of 720 s for all automatic checks.
+Fakes only, one-off offline `golang:1.22` containers without a `docker` binary, a
+socket, a network or a mount, user 65534. Python 3.11, `jq` and Node 22 with their own
+loader, the SSH tools and a pty were checked first. Two isolated groups ran side by
+side, each suite once.
+
+| Suite | Result | Time |
+| --- | --- | --- |
+| `tests/stop-bounds.sh`, whole | 1636 of 1636 | 110.3 s |
+| `tests/stop-all.sh` | 94 of 95, then 95 of 95 after the fix of its fake | 8.5 s, 9.0 s |
+| `tests/test_stop_expected.py` | 11 | 6.1 s |
+| `tests/test_stop_name_pty.py` | 26 | 41.3 s |
+| `tests/test_stop_force_pty.py` | 32 | 22.5 s |
+| `tests/test_project_lock.py`, whole | 32 | 73.1 s |
+| `scripts/t3-host-lab/test_lab.py` | 26 | 0.4 s |
+| `tests/project-lock.sh` | 49 | 1.7 s |
+| `tests/test_t3.py` | 11 | 3.1 s |
+| `tests/remove.sh` | 143 | 14.0 s |
+| `tests/test_remove_pty.py` | 20 | 38.1 s |
+| `tests/naming.sh` | 97 | 0.2 s |
+| `tests/ssh.sh` | 219 | 8.3 s |
+
+Not run again, because the coding agent ran them whole on the final state of the Lab
+files: `test_controls.py` 24, `test_exit_lab.py` 13, `test_stopping.py` 17 and
+`test_picker.cjs`. No suite reported a skip, no suite hit its limit.
+
+The first and only failure: `tests/stop-all.sh`, "attach to a running Container exits
+successfully". The fake `docker` of that suite did not answer the path check of a
+start from `da38702` (issue 11), so the start refused as designed. An error of the
+test, not of the change and not of the environment. Fixed in the fake, the suite ran
+once more alone.
+
+Time: 410 s of 720 s. The targeted part took 69 s of its 120 s (the tools 9 s, the
+agent of 11 9 s, `shellcheck -x docker-run.sh` 46 s, the agent of 10 6 s), the two
+groups 140 s and 190 s, about 190 s on the clock, the repeat of `stop-all.sh` 9 s.
+
+Criteria that stay open, by the evidence that exists:
+
+- The second tab and the lost connection: proven on the server and on a DOM fixture.
+  No real browser and no two real tabs ran.
+- The 480 s with simulated time: the constant is compared and the expiry ran on the
+  real path with a short limit. No simulated clock of 480 s.
+- Installation and update: read only, and a test imports the panel from a copied tree.
+  No real update ran, the Lab must be restarted after one.
+
+Not verified by anything in this batch: a real engine, a real `docker exec` of the Job
+probe, a real Boxa Job, the running Lab, the e2e of the T3 client, more than two
+targets for the limit of three probes (it comes from `stopping.each`), macOS, H4c.
+
+The status stays `in-progress` until the final check by Codex.

@@ -64,6 +64,7 @@ class Shutdown(unittest.TestCase):
         return {"confirm":self.shutdown.request({})["confirm"]}
 
     def test_confirm_then_exit_in_order(self):
+        self.assertEqual([item["job"] for item in self.shutdown.request({})["items"]],[False,False])
         token = self.plan()
         self.assertEqual(self.log,[])
         result = self.shutdown.request(token)

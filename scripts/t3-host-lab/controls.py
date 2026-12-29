@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import subprocess as sp
 
+import lab_activity
 import projects
 import routing as r
 import stacks
@@ -68,6 +69,28 @@ def active_projects():
         return None
 
 
+def job_state(cid):
+    """Does a Boxa Job run in this Container? None when that cannot be verified."""
+    try:
+        return lab_activity.has_job(cid)
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError):
+        return None
+
+
+def check_job(cid, confirmed):
+    """Refuse a stop that would end a Job which the person did not confirm.
+    `confirmed` is the state in the preview.
+
+    Yes or no does not show that one running Job was replaced by another without
+    a gap. A Job that begins between this check and `Popen` is not seen."""
+    job = job_state(cid)
+    if job is None:
+        raise stopping.Problem(stopping.UNTOUCHED, "Stav Boxa Jobs nelze ověřit. Boxa zůstala beze změny.")
+    if job and confirmed is not True:
+        raise stopping.Problem(stopping.SKIPPED, "Vynecháno, v Boxě běží Boxa Job." if confirmed is None
+                               else "Vynecháno, po potvrzení začal Boxa Job.")
+
+
 def current(root, expected):
     """Match the human-confirmed container ID, project mount and Boxa identity."""
     name, cid = expected[:2]
@@ -101,14 +124,17 @@ def worktree_overview(root):
         raise ControlError("Přehled worktrees se nepodařilo načíst. Ověř Git v Boxě.") from None
 
 
-def stop_box(root, expected, gate, *, strict=False):
+def stop_box(root, expected, gate, *, strict=False, last=None):
     """Stop exactly the confirmed start of a Boxa. Returns how it ended, and
     raises when it did not end or that is not certain. With `strict` a cleanup
-    error raises too."""
+    error raises too. `last` is a slow check that belongs only here, under the
+    lock, and not in the serial loop of `stop_many`. It raises to refuse."""
     with t3.lock(expected[0]):
         current(root, expected)
         # Work can have begun while this waited for the lock.
         gate.check(root, expected)
+        if last:
+            last()
         # The CLI checks the ID and the start again and keeps its inner shutdown
         # and volume handling. It never falls back to a name or a picker.
         state, text = stopping.stop(*expected, gate.start)
@@ -239,6 +265,9 @@ class Manager:
         # activity that the user saw. A later operation voids it. The number in
         # front names the operation, so only this preview can claim its record.
         items = [preview(root, live[root], activity(root)) for root in roots]
+        if action != "stackStop":  # the Boxa and its Jobs go on there
+            for item, job in zip(items, stopping.each(job_state, [live[root][1] for root in roots])):
+                item["job"] = job
         snapshot = [action, stopping.RECORD.id, items, [live[root] for root in roots]]
         def confirmation(operation):
             return operation + "." + t3_web.sign(self.secret, "controls:" + json.dumps([operation, *snapshot]))
@@ -256,7 +285,10 @@ class Manager:
             self.stacks.stop(current(chosen, live[chosen]), chosen)
             return {}
 
-        seen = {root: item["working"] for root, item in zip(roots, items)}
+        seen = dict(zip(roots, items))
+        def stop(root, expected, gate):
+            return stop_box(root, expected, gate, last=lambda: check_job(expected[1], seen[root]["job"]))
+
         def start(states):
             if states[chosen] != stopping.STOPPED:
                 stopping.RECORD.note(unstarted)
@@ -265,7 +297,7 @@ class Manager:
                 return projects.open_project(body["id"], manage_only=True, on_start=self.stacks.auto)
 
         unstarted = "Boxa se znovu nespustila." if action == "restart" else ""
-        return stopping.stop_many(action, [(root, live[root]) for root in roots], stop_box,
-                                  lambda root, _: activity(root) == seen[root], operation=operation,
+        return stopping.stop_many(action, [(root, live[root]) for root in roots], stop,
+                                  lambda root, _: activity(root) == seen[root]["working"], operation=operation,
                                   failure=unstarted,
                                   then=start if action == "restart" else lambda _: {"stopped": len(roots)})

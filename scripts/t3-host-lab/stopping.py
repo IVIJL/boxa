@@ -379,9 +379,6 @@ def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, f
         # Here and not in the main thread, which can be busy with a slow check.
         settle(target, *result)
 
-    def names(*wanted):
-        return ", ".join(root.name for root, _ in targets if states[root] in wanted)
-
     RECORD.begin(action, targets, operation)
     try:
         with ThreadPoolExecutor(max_workers=AT_ONCE, thread_name_prefix="stop") as pool:
@@ -410,8 +407,13 @@ def stop_many(action, targets, stop_one, admit, *, halt=False, operation=None, f
         if failed:
             parts.append("Zastavení nebo úklid se nezdařil u " + ", ".join(root.name for root in failed) + ". "
                          + (texts[failed[0]] if len(failed) == 1 else "Ověř stav."))
-        if names(SKIPPED):
-            parts.append("Vynecháno kvůli změně aktivity · " + names(SKIPPED) + ".")
+        skipped = {}
+        for root, _ in targets:
+            if states[root] == SKIPPED:
+                skipped.setdefault(texts[root], []).append(root.name)
+        for text, left in skipped.items():
+            reason = "Vynecháno kvůli změně aktivity" if text == TEXTS[SKIPPED] else text.rstrip(".")
+            parts.append(reason + " · " + ", ".join(left) + ".")
         untouched = [root.name for root, _ in targets if states[root] == UNTOUCHED and root not in failed]
         if untouched:
             parts.append("Nedotčené Boxy · " + ", ".join(untouched) + ".")

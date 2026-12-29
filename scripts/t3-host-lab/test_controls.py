@@ -4,17 +4,20 @@ from pathlib import Path
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch, call, ANY
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 import controls
+import lab_activity
 import wake
 import projects
 import stacks
 import stopping
 import t3
+import wsl_terminal
 
 
 class Controls(unittest.TestCase):
@@ -29,8 +32,14 @@ class Controls(unittest.TestCase):
         (self.b / "docker/compose.yml").touch()
         self.id = "a"*64
         self.catalog = {self.id:self.a, "b"*64:self.b}
-        self.live = {self.a:("boxa-my-app","first","t1"), self.b:("boxa-second","second","t2")}
+        self.live = {self.a:("boxa-my-app","1"*64,"t1"), self.b:("boxa-second","2"*64,"t2")}
         self.busy = set()
+        self.jobs, self.job_errors = set(), {}   # by Container ID
+        def has_job(cid):
+            if cid in self.job_errors:
+                raise self.job_errors[cid]
+            return cid in self.jobs
+        self.has_job = self.enterContext(patch.object(lab_activity, "has_job", side_effect=has_job))
         self.m = controls.Manager(b"control")
         self.addCleanup(self.m.stacks.pool.shutdown)
         self.enterContext(patch.object(stacks, "CONFIG", home / "compose-auto.json"))
@@ -141,11 +150,11 @@ class Controls(unittest.TestCase):
             preview=self.action("stopAll")
             self.assertEqual(preview["unmanaged"],1)
             self.assertEqual(len(preview["items"]),2)
-            self.assertEqual(preview["items"][0],{"name":"my app","path":str(self.a),"container":"first",
-                             "started":"t1","working":False})
+            self.assertEqual(preview["items"][0],{"name":"my app","path":str(self.a),"container":"1"*64,
+                             "started":"t1","working":False,"job":False})
             stop.assert_not_called()
             # Another Container, and a new start of the same one.
-            for changed in [("boxa-my-app","replacement","t1"),("boxa-my-app","first","t9")]:
+            for changed in [("boxa-my-app","3"*64,"t1"),("boxa-my-app","1"*64,"t9")]:
                 self.live[self.a]=changed
                 with self.assertRaises(controls.ControlError):
                     self.action("stopAll",confirm=preview["confirm"])
@@ -159,7 +168,7 @@ class Controls(unittest.TestCase):
             self.assertTrue(any(x["working"] for x in preview["items"]))
             self.assertEqual(self.action("stopAll",confirm=preview["confirm"]),{"stopped":2})
             # They run at the same time, so the order is open.
-            self.assertCountEqual(stop.call_args_list,[call(p,self.live[p],ANY) for p in (self.a,self.b)])
+            self.assertCountEqual(stop.call_args_list,[call(p,self.live[p],ANY,last=ANY) for p in (self.a,self.b)])
             self.shared.assert_called_once_with()
             with self.assertRaises(controls.ControlError):
                 self.action("stopAll",confirm=preview["confirm"])
@@ -173,7 +182,7 @@ class Controls(unittest.TestCase):
                 patch.object(controls,"active_projects",side_effect=lambda:next(states)):
             with self.assertRaisesRegex(controls.ControlError,"Vynecháno.*second"):
                 self.action("stopAll",confirm=preview["confirm"])
-        stopped.assert_called_once_with(self.a,self.live[self.a],ANY)
+        stopped.assert_called_once_with(self.a,self.live[self.a],ANY,last=ANY)
 
     def test_a_change_of_activity_while_a_stop_waits_for_its_lock_skips_it(self):
         @contextlib.contextmanager
@@ -195,6 +204,153 @@ class Controls(unittest.TestCase):
                 states=[row["state"] for row in stopping.RECORD.view()["operation"]["rows"]]
                 self.assertEqual(states,[stopping.SKIPPED]+[stopping.STOPPED]*len(stopped))
             launch.assert_not_called()
+
+    @contextlib.contextmanager
+    def stops(self, at_lock=lambda: None):
+        """Real `stop_box` with a fake CLI run. `at_lock` runs when my app gets its
+        lock. Gives the stops that began, each with whether a Job was live."""
+        sent=[]
+        @contextlib.contextmanager
+        def lock(name):
+            if name == "boxa-my-app":
+                at_lock()
+            yield
+        def stop(name, cid, started, start):
+            with start():
+                sent.append((name,cid in self.jobs))
+            return stopping.STOPPED,""
+        with patch.object(t3,"lock",lock), patch.object(controls,"current"), \
+                patch.object(stopping,"stop",side_effect=stop), \
+                patch.object(projects,"open_project",return_value={"opened":True}) as self.launch:
+            yield sent
+
+    def each_action(self):
+        for action in ("stop","restart","stopAll"):
+            self.jobs.clear()
+            self.job_errors.clear()
+            self.has_job.reset_mock()
+            yield action,{} if action == "stopAll" else {"id":self.id}
+
+    def rows(self):
+        return [(row["state"],row["text"]) for row in stopping.RECORD.view()["operation"]["rows"]]
+
+    def test_a_job_that_begins_while_a_stop_waits_for_its_lock_prevents_it(self):
+        cid=self.live[self.a][1]
+        with self.stops(lambda: self.jobs.add(cid)) as sent:
+            for action,fields in self.each_action():
+                with self.subTest(action):
+                    sent.clear()
+                    preview=self.action(action,**fields)
+                    self.assertIs(preview["items"][0]["job"],False)
+                    with self.assertRaises(controls.ControlError) as error:
+                        self.action(action,confirm=preview["confirm"],**fields)
+                    bulk=action == "stopAll"
+                    self.assertEqual(sent,[("boxa-second",False)] if bulk else [])
+                    self.assertEqual(str(error.exception),"Vynecháno, po potvrzení začal Boxa Job · my app."
+                                     + (" Boxa se znovu nespustila." if action == "restart" else ""))
+                    self.assertEqual(self.rows()[0],(stopping.SKIPPED,"Vynecháno, po potvrzení začal Boxa Job."))
+                    self.assertEqual([state for state,_ in self.rows()[1:]],[stopping.STOPPED]*bulk)
+                    # Preview, confirmation and worker, once each for every target.
+                    self.assertCountEqual([entry.args[0] for entry in self.has_job.call_args_list],
+                                          [cid]*3+[self.live[self.b][1]]*3*bulk)
+                    self.launch.assert_not_called()
+
+    def test_a_job_in_the_preview_that_was_confirmed_does_not_prevent_the_stop(self):
+        with self.stops() as sent:
+            for action,fields in self.each_action():
+                with self.subTest(action):
+                    sent.clear()
+                    self.jobs.add(self.live[self.a][1])
+                    preview=self.action(action,**fields)
+                    self.assertEqual([item["job"] for item in preview["items"]],[True,False][:len(preview["items"])])
+                    result=self.action(action,confirm=preview["confirm"],**fields)
+                    self.assertIn(("boxa-my-app",True),sent)
+                    self.assertEqual(len(sent),len(preview["items"]))
+                    self.assertEqual(result,{"opened":True} if action == "restart" else {"stopped":len(sent)})
+            self.launch.assert_called_once()
+
+    def test_an_unknown_job_state_after_the_confirmation_prevents_the_stop(self):
+        cid,text=self.live[self.a][1],"Stav Boxa Jobs nelze ověřit. Boxa zůstala beze změny."
+        for error in (OSError("secret"),ValueError("secret"),RuntimeError("secret"),sp.TimeoutExpired("secret",3)):
+            with self.stops(lambda: self.job_errors.update({cid:error})) as sent:
+                for action,fields in self.each_action():
+                    with self.subTest(action):
+                        sent.clear()
+                        self.jobs.add(cid)   # also when a Job was confirmed
+                        preview=self.action(action,**fields)
+                        with self.assertRaisesRegex(controls.ControlError,"nezdařil u my app. "+text) as raised:
+                            self.action(action,confirm=preview["confirm"],**fields)
+                        self.assertNotIn("second",str(raised.exception))
+                        self.assertEqual(sent,[("boxa-second",False)] if action == "stopAll" else [])
+                        self.assertEqual(self.rows()[0],(stopping.UNTOUCHED,text))
+                        self.assertFalse(stopping.RECORD.view()["operation"]["ok"])
+                        self.launch.assert_not_called()
+
+    def test_an_unknown_job_state_in_the_preview_needs_a_clear_check_later(self):
+        cid=self.live[self.a][1]
+        for job in (False,True):
+            def verified():
+                self.job_errors.clear()
+                self.jobs.update({cid} if job else ())
+            with self.stops(verified) as sent:
+                for action,fields in self.each_action():
+                    with self.subTest(action):
+                        sent.clear()
+                        self.job_errors[cid]=RuntimeError()
+                        preview=self.action(action,**fields)
+                        self.assertIsNone(preview["items"][0]["job"])
+                        if job:
+                            with self.assertRaisesRegex(controls.ControlError,"^Vynecháno, v Boxě běží Boxa Job · my"):
+                                self.action(action,confirm=preview["confirm"],**fields)
+                        else:
+                            self.action(action,confirm=preview["confirm"],**fields)
+                        self.assertEqual(("boxa-my-app",False) in sent,not job)
+                self.assertEqual(self.launch.call_count,0 if job else 1)
+
+    def test_a_change_of_the_job_state_voids_the_confirmation(self):
+        cid=self.live[self.a][1]
+        def set_state(state):
+            self.jobs.clear()
+            self.job_errors.clear()
+            if state is None:
+                self.job_errors[cid]=RuntimeError()
+            elif state:
+                self.jobs.add(cid)
+        with self.stops() as sent:
+            for action,fields in self.each_action():
+                with self.subTest(action):
+                    for before,after in ((False,True),(True,False),(False,None),(None,True)):
+                        set_state(before)
+                        token=self.action(action,**fields)["confirm"]
+                        set_state(after)
+                        with self.assertRaisesRegex(controls.ControlError,"potvrď znovu"):
+                            self.action(action,confirm=token,**fields)
+            self.assertEqual(sent,[])
+            self.launch.assert_not_called()
+
+    def test_job_checks_of_two_targets_run_at_the_same_time(self):
+        # Preview, confirmation and workers. One after another would break the barrier.
+        meet=threading.Barrier(2,timeout=5)
+        def has_job(_):
+            meet.wait()
+            return False
+        self.has_job.side_effect=has_job
+        with self.stops() as sent:
+            self.action("stopAll",confirm=self.action("stopAll")["confirm"])
+        self.assertEqual((len(sent),self.has_job.call_count),(2,6))
+
+    def test_the_list_and_a_stop_of_a_stack_never_ask_about_jobs(self):
+        with patch.object(controls.r,"registered",return_value=[]), patch.object(controls.r,"roots",return_value={}), \
+                patch.object(controls.r,"protected",return_value=False), \
+                patch.object(wsl_terminal,"desktop",return_value=None), \
+                patch.object(self.m.stacks,"status",return_value="on"):
+            self.assertEqual(len(self.m.listing()["projects"]),2)
+        with patch.object(controls,"current"), patch.object(self.m.stacks,"stop") as stop:
+            preview=self.action("stackStop",id=self.id)
+            self.assertNotIn("job",preview["items"][0])
+            self.action("stackStop",id=self.id,confirm=preview["confirm"])
+            stop.assert_called_once()
+        self.has_job.assert_not_called()
 
     def test_a_preview_names_its_own_operation(self):
         first,second=self.action("stopAll"),self.action("stopAll")
@@ -246,7 +402,7 @@ class Controls(unittest.TestCase):
                 patch.object(projects,"open_project") as launch:
             preview=self.action("restart",id=self.id)
             self.action("restart",id=self.id,confirm=preview["confirm"])
-            stop.assert_called_once_with(self.a,self.live[self.a],ANY)
+            stop.assert_called_once_with(self.a,self.live[self.a],ANY,last=ANY)
             launch.assert_called_once_with(self.id,manage_only=True,on_start=self.m.stacks.auto)
             stop.side_effect=[OSError(),None]
             with self.assertRaisesRegex(controls.ControlError,"my app"):
@@ -302,7 +458,7 @@ class Controls(unittest.TestCase):
             # An exit status of 0 alone is no success.
             with self.assertRaises(stopping.Problem):
                 controls.stop_box(self.a,self.live[self.a],gate)
-            self.assertEqual(run.call_args.args[0],["my-app","--expect-id","first","--expect-started","t1"])
+            self.assertEqual(run.call_args.args[0],["my-app","--expect-id","1"*64,"--expect-started","t1"])
 
     def test_reject_paths_and_commands(self):
         for endpoint,payload in [("/auto",{"id":self.id,"enabled":1}),

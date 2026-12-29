@@ -126,7 +126,7 @@ class Shutdown:
             operation = secrets.token_hex(8)
             self.pending = (token, snapshot, time.monotonic() + 120, stopping.RECORD.id, operation)
             return {"confirm": token, "operation": operation, "items": [
-                controls.preview(root, live[root], False) for root in targets]}
+                controls.preview(root, live[root], False) | {"job": False} for root in targets]}
         if (not previous or not hmac.compare_digest(previous[0].encode(), body["confirm"].encode())
                 or previous[1] != snapshot or time.monotonic() > previous[2]
                 # Any other operation since the preview voids it, whatever its result.

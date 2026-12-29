@@ -36,6 +36,7 @@ async function test() {
   let operation = null, record = 0;
   const course = [];
   let preview = "mine";  // each one has its own ID
+  let job = {};
   let dest, quitSuccess = false, closes = 0;
   const context = {
     setTimeout, URLSearchParams, history:{replaceState(){}},location:{hash:"#launch=sample",replace:url=>dest=url},
@@ -63,7 +64,7 @@ async function test() {
           {name:"signage",path:"/test/signage",id:"a",running:true,added:true,wezterm:true,compose:"compose.yaml",stack:"on"},
           {name:"futureplayer",path:"/test/futureplayer",id:"b",running:false,added:false,compose:"docker/compose.yml"}
         ],unmanaged:0,operation}:url==="/control" && !body.confirm && !["start","up","wezterm"].includes(body.action)?
-        {confirm:"ticket",operation:preview,items:[{name:"signage",path:"/test/signage",working:true,
+        {confirm:"ticket",operation:preview,items:[{name:"signage",path:"/test/signage",working:true,...job,
           container:"c".repeat(64),started:"2026-12-29T08:00:00.123456789Z"}]}:
         {environment:"env",thread:"thread",stopped:1}};
     }
@@ -123,6 +124,18 @@ async function test() {
   assert.deepEqual(calls.at(-2).body,{action:"stopAll",confirm:"ticket"});
   const shown = tree(elements.get("targets")).map(x=>x.textContent);
   assert.ok(shown.includes("Kontejner "+"c".repeat(64)) && shown.includes("Spuštěno 2026-12-29T08:00:00.123456789Z"));
+  // Only a live Job and an unknown state are named, in the same dialog.
+  for (const [state,text] of [[{},null],[{job:false},null],
+    [{job:true},"V Boxě běží Boxa Job. Zastavením skončí i jeho práce."],
+    [{job:null},"Stav Boxa Jobs nelze ověřit. Boxa se zastaví, jen když kontrola po potvrzení žádný Job nenajde."]]) {
+    job = state;
+    const request = button("Zastavit Boxu").onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(tree(elements.get("targets")).map(x=>x.textContent).filter(x=>/Job/.test(x)),text ? [text] : []);
+    elements.get("cancel").onclick();
+    await request;
+  }
+  job = {};
   // A lost answer: follow the record and never send the stop again.
   const trouble = {name:"signage",container:"c".repeat(64),state:"unverified",text:"Neověřeno.",long:"",
     check:"docker inspect c",seconds:481};

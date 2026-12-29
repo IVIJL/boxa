@@ -281,6 +281,9 @@ function ask(action, data) {
       el("span","path","Spuštěno " + item.started));
     if (item.working !== false)
       li.append(el("span","warning",item.working ? "V T3 právě běží úloha." : "Aktivitu T3 nelze ověřit."));
+    if (item.job || item.job === null)
+      li.append(el("span","warning",item.job ? "V Boxě běží Boxa Job. Zastavením skončí i jeho práce." :
+        "Stav Boxa Jobs nelze ověřit. Boxa se zastaví, jen když kontrola po potvrzení žádný Job nenajde."));
     $("targets").append(li);
   }
   return new Promise(resolve => {
