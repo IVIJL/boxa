@@ -1,6 +1,6 @@
 # Host validation of memory-pressure changes
 
-2026-12-28 · Planned, not run · [P0](P0.md) · [Baseline already captured](evidence-wsl.md)
+2026-12-28 · Planned, not run · [P0](P0.md) · [Baseline already captured](evidence-wsl.md) · [Run on 4de4096](host-checks-result.md) · [Run on cd287fa](host-checks-cd287fa.md)
 
 This is a later release gate, separate from the first coding batch. It is
 not a command to run host tests now. The host operator must approve the
@@ -115,6 +115,13 @@ template should give. These steps are what the fakes cannot show:
 - Not on a live Project and not under real memory pressure. A blocked engine and
   a late answer stay with doubles.
 
+Run in part on 2026-12-29 on `cd287fa`, see [the result](host-checks-cd287fa.md). The
+refusals with zero Docker calls and the three objects made by hand passed. The read of
+a real Container did not: Docker Desktop in WSL2 shows the Project path with a
+translated source, so the command refused every valid Project before the prompt. That
+is the finding that the first step names. [Issue 06](issues/06-manual-emergency-stop.md)
+is open again for it. The confirmation, the stop and everything after it are not run.
+
 ### H4b. A start against a deletion (issue 11)
 
 Planned, not run. `tests/test_project_lock.py` proves the refusals with a fake
@@ -156,11 +163,15 @@ Run on 2026-12-29 on `4de4096`, see [the result](host-checks-result.md). One fin
 fixed afterwards and proven with fakes: a new caller entered the Container that a
 confirmed `stop --clean` was shutting down.
 
-**Repeat of that finding only.** Planned, not run. Separate approval by the owner, on
-the revision with the fix, one disposable Project as above, nothing else of H4b.
+**Repeat of that finding only.** Run on 2026-12-29 on `cd287fa`, passed, see
+[the result](host-checks-cd287fa.md). The steps as they were planned, for a later
+repeat: separate approval by the owner, on the revision with the fix, one disposable
+Project as above, nothing else of H4b.
 
 - One Inner Compose service without network that marks TERM, waits 13 s and marks its
-  end, with 24 s of grace. Start `boxa stop <test project> --clean` by name and confirm.
+  end, with 24 s of grace. Start `boxa stop <test project> --clean` by name. A named
+  `stop <project> --clean` is the request itself and acts at once, it does not wait
+  for the name to be typed. Only the list at the end of the command asks for it.
 - After the TERM mark and before the end mark, with the outer Container running and
   the lock held by the living clean: `boxa <test directory>` and `boxa <test name>` in a
   second pty, and `projects.regular_container(root, wake=True)` of the candidate Lab in

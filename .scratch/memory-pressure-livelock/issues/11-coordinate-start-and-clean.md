@@ -1,6 +1,6 @@
 # 11 — Coordinate the start of a Container with `stop --clean`
 
-Status: in-progress
+Status: done
 
 ## Parent
 
@@ -74,9 +74,10 @@ These answer the three questions above and bind the implementation.
 
 - [x] A start of a Project during the data deletion of `stop --clean` for the same Project does not end with a Container that misses a volume, a route or an HTTPS file. Proven with fakes that hold the deletion.
   Until 2026-12-29 open, because HTTPS is off in the fakes of the repo and no certificate was created in a proof. Closed by two things outside the suite: a one-off run of Codex on `4de4096` with HTTPS on and a held `volume rm` (refused start, complete repeat with a new certificate, key 0600 and the websecure route), and H4b on the host with a certificate of a private mkcert CA after the repeat through Lab. The repo still has no case with HTTPS on.
-- [ ] A new shell, `boxa t3` or Lab does not enter a running Container while a living `stop --clean` or `remove` holds the lock of its data. An attach without a deletion, during a start and next to a dead owner works as before.
+- [x] A new shell, `boxa t3` or Lab does not enter a running Container while a living `stop --clean` or `remove` holds the lock of its data. An attach without a deletion, during a start and next to a dead owner works as before.
   Added on 2026-12-29 after H4b. Proven with fakes at a barrier before the outer stop. The repeat on the host is planned in `host-checks.md` and not run.
   Open again on 2026-12-29: the check by Codex on `60ea96c` entered through the list when the following `docker ps` failed or said nothing. Fixed, the three answers of Docker are a case in the repo now. Left open until Codex has checked the fix.
+  Closed on 2026-12-29: Codex checked the fix on `cd287fa` with fakes, and the repeat of H4b on the host refused the new CLI by directory and by name and the candidate Lab function during a living clean, see [the result](../host-checks-cd287fa.md). The scope is an entry while the deletion already holds the lock, not a deletion that starts after the look.
 - [x] `stop --clean` deletes no data of a Project whose start has begun, and says so with a non-zero exit.
 - [x] A start or a stop of another Project is not delayed.
 - [x] A `boxa` process that was killed while it held the lock does not block the next start or stop.
@@ -84,8 +85,9 @@ These answer the three questions above and bind the implementation.
   The existing suites pass unchanged. A comparison of 30 scenarios against `ce03330` by the coding agent showed the same output, exit status and changing Docker calls. That comparison is not a test in the repo. One visible difference only when a question is shown: it comes before the "Memory limit" line.
 - [x] `boxa remove` of a Project whose start has begun deletes nothing and exits non-zero, by name, by path and from the picker, with and without `--purge`. A start during `remove` is refused the same way.
   Proven by name and by path, a start during `remove` is refused, and after the fixes of 2026-12-29 a choice in the picker that was made before or during another command is refused. There is no `--purge` flag, the choice of all paths stands for it.
-- [ ] The refused operation has no side effect: no Docker call that changes anything, no file removed, no route or registry entry changed. The message names the Project, the reason and the manual retry.
+- [x] The refused operation has no side effect: no Docker call that changes anything, no file removed, no route or registry entry changed. The message names the Project, the reason and the manual retry.
   Open again on 2026-12-29: the check by Codex on `60ea96c` showed that the refused entry still changed the Memory limit of the Container being deleted, through the limit check at the start of every command. Fixed, with a case in the repo. Left open until Codex has checked the fix.
+  Closed on 2026-12-29: Codex checked the fix on `cd287fa` with fakes, in both directions of the limit and with `boxa mem set` and `unset`. The side effects are meant for the protected Container. The ordinary limit change of another Project and the read-only `exec` of `boxa ls` for the MEM column stay.
 - [x] Two starts of one Project at the same time end with one Container.
 - [x] Two names or paths that map to the same data take the same lock, two Projects with different data do not. Proven with a same last name in two paths and with the alias of `resolve_removal_target`.
 - [x] The lock is free before the interactive shell is `exec`ed and during a blocked choice in a picker. The target chosen before the lock is verified again after it.
@@ -451,3 +453,57 @@ verified: a real engine, a real Lab, macOS, anything on the host.
 
 Both criteria that this check opened again stay open, and the status stays
 `in-progress`, until Codex has checked this fix.
+
+## Check by Codex on `cd287fa` and the repeat of H4b on the host, the issue is done
+
+2026-12-29. Codex accepted both fixes of `cd287fa` and found no further reason to
+change code in this scope. The owner approved the closure. This is not a release
+approval.
+
+The check with fakes, in one-off offline containers on the commit, with scenarios of
+its own that start from the barrier and the fake of `tests/test_project_lock.py`. They
+overlap with the cases of the repo and are not a second independent suite.
+
+- **A.** The list opened a shell before the clean. During the inner cleanup of a
+  living clean the probe after the choice got an answer, an error and an empty
+  answer: each time exit 1, no shell, no Docker call, the probe was not sent, the lock
+  and the mark were unchanged. After the owner was gone the list opened the shell.
+- **B.** Two Projects, 2 GiB configured against 4 GiB and 1 GiB reported. The entry by
+  directory and by name ended with 1 in both directions, without a shell, an `exec` or
+  an `update` on the deleted Project, and the other Project got its update each time.
+  `boxa ls` updated only the other one, named the first on stderr and sent it one
+  read-only `exec` for MEM. `boxa mem set` and `boxa mem unset` during the clean ended
+  with 0, left the limit of the deleted Project alone and changed the other one.
+- With the owner group ended and its entry left behind, both were updated again. With
+  mode 000 on the lock directory of the first Project only the first was skipped. With
+  000 on the whole lock directory both were skipped, `boxa ls` named them, and the
+  entry into the first was refused. With the modes restored both were updated.
+- `tests/project-list.sh` with `BOXA_TEST_NOEXEC_DIR=/dev/shm` 229 of 229 without a
+  skip, four cases of `tests/test_project_lock.py` 4 of 4, 14.33 s. Two runs of its own
+  scenarios, 2.18 s and 2.11 s.
+
+The repeat of the finding of H4b on WSL, see
+[host-checks-cd287fa.md](../host-checks-cd287fa.md). One disposable Project, an Inner
+Compose service that marks TERM, waits 13 s and marks its end. With the outer
+Container running and the living clean holding the lock:
+
+| Attempt during the clean | Time | Result |
+| --- | --- | --- |
+| New CLI by directory in a second pty | 0.400 s | exit 1, the deletion named, the manual retry, no shell |
+| New CLI by name from another directory | 0.404 s | exit 1, the same refusal, no shell |
+| `projects.regular_container(root, wake=True)` of the candidate Lab in another process | 0.261 s | the Czech refusal, no ready ID, no identity exec |
+
+No exec, update, start or removal by these callers, the lock entries and the mark were
+the same before and after. The clean ended with 0 in 17.286 s and removed all six
+volumes, the routes, the TLS files and the Container. The repeated wake through Lab
+took 11.652 s, with all six volumes, a new certificate, the key at 0600 and both
+routes. An ordinary attach took 1.322 s. Controls: a shell during a held start, and
+three attaches each on `4de4096` and on `cd287fa` with the same median of 1.284 s.
+
+One error of the test preparation is on record there: the driver waited for a prompt
+that a named `stop <project> --clean` does not show, and its first trial is excluded.
+The plan in `host-checks.md` said "and confirm" and is corrected.
+
+Not covered, as before: a deletion that takes the lock after the look, shells that
+were open before, `docker exec` without boxa. No real model, message, browser or live
+Lab. Not run on this revision: the other steps of H4b, macOS, native Linux.

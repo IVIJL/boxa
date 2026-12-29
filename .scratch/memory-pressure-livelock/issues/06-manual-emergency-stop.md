@@ -1,6 +1,6 @@
 # 06 — Offer an explicit emergency stop for one verified Project
 
-Status: done
+Status: in-progress
 
 ## Parent
 
@@ -16,7 +16,8 @@ button in this issue.
 
 ## Acceptance criteria
 
-- [x] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
+- [ ] Resolve one exact managed Project and display what will be interrupted, including agents, terminals, services and unsaved writes. Require a deliberate interactive confirmation naming that Project. Reject implicit names, unknown or ambiguous targets, --all, --clean, batch reasons, no TTY, EOF and cancellation with zero stop calls.
+  Open again on 2026-12-29: H5 on Docker Desktop in WSL2 refused a valid Project six times before the prompt, see [the result](../host-checks-cd287fa.md) and the comment below. The refusals of this criterion passed on the host.
 - [x] Bypass unrelated sweeps, Inner discovery and exec before they can block. Require a fresh verified outer ID and start generation, recheck after confirmation, and target by ID. Fail closed on replacement, restart, unknown state or identity mismatch. Document the remaining race if the engine cannot atomically check the generation.
 - [x] Use one bounded [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) with short explicit grace and an independent total client deadline including verification. Exclude the user's time at the prompt. No blind kill or retry on timeout. A blocked daemon returns an actionable, unverified outcome.
 - [x] Preserve the stopped outer object and volumes. No rm, prune or implicit restart. Report skipped closeout, including Compose, network windows, Agent-browser and OOM capture. Explain how to inspect, reconcile and resume safely before ordinary cleanup.
@@ -124,3 +125,45 @@ Still open before a release, not part of this issue any more:
 - H4a, H5 and H5a in the [host checks](../host-checks.md). Missing: Docker Desktop on the host, the real form of the binds and of the named volume, that the volume stays and the Project starts again after the stop, macOS, and the behaviour at a real stall.
 - The short window between the second check and the stop stays, as documented.
 - The clash of a Project name with a command in the general help, the port 80 message, the listing of exited Containers, `README.md` and `docs/networking.md` needs its own triage before a release. The parser and the other commands were not changed in this batch.
+
+## H5 on `cd287fa`: Docker Desktop in WSL2 refuses every valid Project, a release blocker
+
+2026-12-29. Codex ran H5 and parts of H5a on WSL with one disposable Project, see
+[host-checks-cd287fa.md](../host-checks-cd287fa.md). The owner reopened this issue for
+this one finding. The other issues and the trials stay as they are.
+
+On Docker Desktop (client and engine 29.10.1, Ubuntu 24.04 in WSL2)
+`boxa stop <project> --force` refused a real Boxa six times before the prompt, three
+made by the CLI and three by the candidate Lab function, each in about 0.18 s after
+one query by name:
+
+```text
+UNVERIFIED: boxa-boxa-p0-check is not verified as the Container of the Project boxa-p0-check: the Project path is not mounted at the same path.
+  No stop was sent.
+```
+
+`_boxa::stop_force_read` counts only the literal `bind "<path>:<path>"`. Docker Desktop
+reports its own translated source, the destination was the expected path:
+
+```text
+bind "/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/Ubuntu-24.04/<64-lowercase-hex>:<absolute-project-path>"
+```
+
+Every other mark agreed: the ID, the name, the start, the state, the hostname, both
+variables, `auto false`, `end` and the named volume of the inner Docker. H5a had
+foreseen this as a finding and not as a reason to loosen the check.
+
+Passed on the host: the refusals with zero Docker calls (a path, no name inside the
+directory, `--clean`, `--all`, no terminal, the identity file inside a Container), and
+three objects with the test name made by hand (no marks, never started, `--rm`), each
+refused after one query.
+
+No evidence from the host yet: the cancel and the typed confirmation on a verified
+Project, the stop itself and its time, the kept Container and volumes, the skipped
+closeout, the Inner services afterwards and the start of the same ID.
+
+Observed by Codex for a possible fix, read only: the counterpart
+`/mnt/wsl/docker-desktop-bind-mounts/Ubuntu-24.04/<same component>` was a mount point
+in `/proc/self/mountinfo` of the calling distribution, its root field was the Project
+path, it was a directory and no link, and it had the device and inode of the Project
+directory. The pattern of the path alone proves nothing.
