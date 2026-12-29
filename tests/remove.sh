@@ -83,13 +83,13 @@ case "${1:-}" in
 esac
 STUB
 
-# Runs what boxa-agent would run, as the caller. A real `find` of another user
-# prints its result and then fails when it may not enter the directory it
-# started in.
+# Runs what boxa-agent would run, as the caller, and only when it is told never
+# to ask for a password. A real `find` of another user prints its result and then
+# fails when it may not enter the directory it started in.
 cat > "$_TMPROOT/bin/sudo" <<'STUB'
 #!/bin/bash
-[ "$1 $2" = "-u boxa-agent" ] || exit 0
-shift 2
+[ "$1 $2 $3" = "-n -u boxa-agent" ] || { echo "sudo would ask" >&2; exit 1; }
+shift 3
 "$@" || exit
 if [ "$1" = find ] && [ -n "$(find . -prune ! -perm -001)" ]; then
     echo "find: Failed to restore initial working directory: $PWD: Permission denied" >&2

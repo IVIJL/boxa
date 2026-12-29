@@ -483,3 +483,39 @@ Proven only with a fake `docker`, in `tests/test_stop_expected.py` and
 `scripts/t3-host-lab/test_stopping.py`. Not verified: a real engine, a real browser, a
 running Lab, and how long a stop takes there. That is host check H4c of the memory
 pressure plan.
+
+## Eighth amendment (2026-12-29): no password in a stop or a removal
+
+`boxa stop` and `boxa remove` asked for the `sudo` password before the guarded work, a
+removal even when the Project had no Agent-browser logs. Neither asks any more, also
+not on a terminal. They use `sudo -n` for the single actions and go on without it.
+
+- **The stop of the Container does not depend on the cleanup of the browser session.**
+  The closeout keeps its limit. After its result line `boxa stop` says again that the
+  cleanup is not complete, and names `boxa agent-browser stop <project>`. ADR 0010 has
+  the details.
+- **`boxa remove` tells three things apart:** no logs of the Project, logs that were
+  not deleted, and an archive that could not be read. Only the first one is "no
+  agent-browser archives". A readable archive is listed without `sudo`. The exit status
+  is unchanged: remaining logs do not make a removal fail.
+
+The report of the seventh amendment has one more line, for each kind that is left:
+
+| Rest of the line | Meaning |
+| --- | --- |
+| `browser processes` | a browser, relay or proxy of the session still runs |
+| `browser display-grant` | `boxa-agent` still has access to the X display |
+| `browser firewall-rule` | the rule for the browser port is still there |
+| `browser files` | log or profile files are left |
+| `browser files-unknown` | they could not be checked |
+| `browser unknown` | the closeout did not say what is left |
+
+These lines come before the result and do not change it: `stopped` stays `stopped`. T3
+Lab keeps them as `warnings` of the Project. A record with anything else than files does
+not expire by time.
+
+This replaces every sentence of the documentation and of the amendments above by which
+`boxa stop` or `boxa remove` can wait for a `sudo` password. A start still can.
+
+Proven only with stand-ins, in `tests/test_noninteractive_cleanup.py` and
+`scripts/t3-host-lab/test_stopping.py`. Not verified: a real `sudo`, `ufw` and browser.

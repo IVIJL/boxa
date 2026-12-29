@@ -209,6 +209,31 @@ else
 fi
 export _AGENT_SUDO_STR
 
+# `boxa stop` closes a session with `stop --non-interactive`: a password must
+# never hold up the stop of a Container, not even on a real terminal. Every
+# `sudo` of this process, also the one in the arrays above, then runs with `-n`,
+# so an action that is permitted now works and any other one fails at once. All
+# other callers keep the interactive `sudo`.
+_AGENT_NONINTERACTIVE=0
+_sudo_never_asks() {
+    _AGENT_NONINTERACTIVE=1
+    sudo() {
+        type -P sudo >/dev/null || return 1
+        command sudo -n "$@"
+    }
+}
+
+# What a non-interactive stop could not clean up is its exit status: this base
+# plus one bit for each kind. Keep in sync with _boxa::stop_note_browser in
+# docker-run.sh.
+_STOP_LEFT_BASE=64
+_STOP_LEFT_PROCESSES=1
+_STOP_LEFT_DISPLAY=2
+_STOP_LEFT_FIREWALL=4
+_STOP_LEFT_FILES=8
+_STOP_LEFT_FILES_UNKNOWN=16
+_STOP_LEFT_UNKNOWN=32
+
 # Signal an agent-side PID (signal flags first, PID last — mirrors kill's
 # own argv shape). Normally a plain `"${_AGENT_RUN[@]}" kill`; on macOS a
 # session started by a PRE-migration broker still has boxa-agent-owned
@@ -1456,7 +1481,9 @@ _open_host_ufw_slot() {
 _close_host_ufw_slot() {
     local relay_ip="$1" cdp_port="$2" subnet="$3"
     [ -n "$relay_ip" ] && [ -n "$cdp_port" ] && [ -n "$subnet" ] || return 0
-    command -v ufw >/dev/null 2>&1 || return 0
+    # The start of this session used ufw. A caller with a shorter PATH, such as
+    # T3 Lab, may only not find it, so `boxa stop` does not take that for closed.
+    command -v ufw >/dev/null 2>&1 || return "$_AGENT_NONINTERACTIVE"
     # CLOSE/DELETE chokepoint: a state-derived (developer-writable) selector
     # reaches root's `ufw delete` here. If it does not strictly validate we
     # must NOT delete — a tampered/corrupt selector could otherwise match and
@@ -1608,6 +1635,27 @@ _mark_state_file_ufw_retry_only() {
     fi
 }
 
+# Note in a retained state file what a non-interactive stop left behind, for
+# `status` and the next stop, and drop the ufw slot that it did release, so that
+# no later stop reports that rule again. Best-effort like the marking above.
+# Usage: _mark_state_file_incomplete <file> <kinds> <ufw slot is released: true|false>
+_mark_state_file_incomplete() {
+    local file="$1" kinds="$2" released="$3" tmp
+    [ -f "$file" ] || return 0
+    if command -v jq >/dev/null 2>&1; then
+        tmp="$(jq --arg kinds "$kinds" --argjson released "$released" \
+            '.cleanup_left = $kinds | if $released then .ufw_slot_subnet = null else . end' \
+            "$file" 2>/dev/null)" || return 0
+        [ -z "$tmp" ] || printf '%s\n' "$tmp" > "$file" 2>/dev/null || true
+        return 0
+    fi
+    sed -i -E -e '/"cleanup_left"[[:space:]]*:/d' \
+        -e '0,/^\{/s/^\{/{\n  "cleanup_left": "'"$kinds"'",/' "$file" 2>/dev/null || true
+    [ "$released" = false ] \
+        || sed -i -E 's/("ufw_slot_subnet"[[:space:]]*:[[:space:]]*)"[^"]*"/\1null/' \
+            "$file" 2>/dev/null || true
+}
+
 # Fallback hint shown ONLY when the automatic scoped slot could not be
 # created (ufw active but the `ufw allow` failed, e.g. sudo refused or the
 # subnet could not be derived). Replaces the previous always-on broad
@@ -1682,6 +1730,19 @@ _is_managed_path() {
         esac
     fi
     return 0
+}
+
+# Print present, absent or unknown for a path in the agent-owned trees, which
+# the developer cannot look into. A refused `sudo` looks like a "no" of `test`,
+# so an absence needs a yes of its own.
+_agent_path_state() {
+    if "${_AGENT_FS[@]}" test -e "$1" 2>/dev/null; then
+        echo present
+    elif "${_AGENT_FS[@]}" test ! -e "$1" 2>/dev/null; then
+        echo absent
+    else
+        echo unknown
+    fi
 }
 
 # Remove the per-session profile and download dirs. Used by `cmd_start`'s
@@ -2800,6 +2861,11 @@ _revoke_agent_x_display_access() {
     [ -n "$granted_display" ] && [ "$granted_display" != "null" ] || return 0
 
     if ! command -v xhost >/dev/null 2>&1; then
+        if [ "$_AGENT_NONINTERACTIVE" = 1 ] \
+            && [ -e "$(_xhost_ownership_marker_path "$granted_display")" ]; then
+            _warn "agent-browser: xhost not found; the X display access of boxa-agent on ${granted_display} was not revoked."
+            return 2
+        fi
         _warn "agent-browser: xhost not found at teardown; cannot revoke boxa-agent X display access on ${granted_display} (it was never grantable). Skipping."
         return 0
     fi
@@ -5205,7 +5271,12 @@ _prune_archive_for() {
     # calls (cached creds), and a sudo failure here is downgraded to a
     # warning rather than aborting session start.
     local listing
-    if ! listing=$("${_AGENT_RUN[@]}" \
+    local -a lister=("${_AGENT_RUN[@]}")
+    if [ "$_AGENT_NONINTERACTIVE" = 1 ] \
+        && [ -r "$AGENT_NETLOG_ARCHIVE_DIR" ] && [ -x "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
+        lister=(env)
+    fi
+    if ! listing=$("${lister[@]}" \
         find "$AGENT_NETLOG_ARCHIVE_DIR" -maxdepth 1 -type f \
              -name "${container}-*.proxy.log" 2>/dev/null); then
         _warn "agent-browser: could not enumerate archive for prune — retention skipped this session"
@@ -5810,7 +5881,14 @@ PY
 
 # --- subcommand: stop --------------------------------------------------------
 
+# `--non-interactive` is for closeout-agent-browser-on-stop.sh only, see
+# _sudo_never_asks. It returns 0 only when nothing is left, else a status with
+# the kinds of what is left (_STOP_LEFT_*), and keeps the state file then.
 cmd_stop() {
+    if [ "${1:-}" = --non-interactive ]; then
+        _sudo_never_asks
+        shift
+    fi
     local container
     container="$(_require_container_arg "${1:-}")"
 
@@ -5876,6 +5954,7 @@ cmd_stop() {
         if [ -n "$stop_starting_pid" ] && [ "$stop_starting_pid" != "null" ] \
             && _starting_pid_is_live "$stop_starting_pid" "$stop_starting_pid_starttime"; then
             _warn "agent-browser: a start is in progress for ${container} (starting PID ${stop_starting_pid} is live); not stopping a launching session — retry once it has started, or it will be cleaned up automatically if the start fails."
+            [ "$_AGENT_NONINTERACTIVE" = 0 ] || return "$((_STOP_LEFT_BASE + _STOP_LEFT_UNKNOWN))"
             return 0
         fi
     fi
@@ -5894,6 +5973,14 @@ cmd_stop() {
     session_created_at="$(_state_get "$state_file" created_at || true)"
     host_allow_ip="$(_state_get "$state_file" host_allow_ip || true)"
     ufw_slot_subnet="$(_state_get "$state_file" ufw_slot_subnet || true)"
+
+    # An earlier `boxa stop` can have archived the logs and left only something
+    # else. A second summary without them would replace the good one.
+    local archived_before=false
+    case "$(_state_get "$state_file" cleanup_left || true)" in
+        ""|null|*files*) ;;
+        *) archived_before=true ;;
+    esac
 
     # Captured-on-success paths threaded into the post-archive summary
     # call below. Empty when the corresponding archive did not happen
@@ -5972,15 +6059,19 @@ PY
         # boxa-agent owns the process; the invoking user generally can't
         # signal directly. Use sudo to send SIGTERM, then a SIGKILL fallback
         # if Chrome doesn't exit promptly. kill exit-code is ignored — the
-        # liveness re-check below is the authoritative answer.
-        _agent_kill "$chrome_pid" 2>/dev/null || true
-        local term_wait
+        # liveness re-check below is the authoritative answer. Only a
+        # non-interactive stop does not wait after a signal that was refused.
+        local term_wait chrome_signalled=true
+        _agent_kill "$chrome_pid" 2>/dev/null || chrome_signalled=false
+        [ "$_AGENT_NONINTERACTIVE" = 1 ] || chrome_signalled=true
         for term_wait in 1 2 3 4 5 6 7 8 9 10; do
             : "$term_wait"
+            [ "$chrome_signalled" = true ] || break
             _pid_matches_marker "$chrome_pid" "$chrome_marker" || break
             sleep 0.3
         done
-        if _pid_matches_marker "$chrome_pid" "$chrome_marker"; then
+        if [ "$chrome_signalled" = true ] \
+            && _pid_matches_marker "$chrome_pid" "$chrome_marker"; then
             _warn "Chrome did not exit on SIGTERM, sending SIGKILL."
             _agent_kill -9 "$chrome_pid" 2>/dev/null || true
         fi
@@ -5999,6 +6090,31 @@ PY
         && _pid_matches_marker "$proxy_pid" "$proxy_marker"; then
         _log "Stopping Agent-browser proxy PID ${proxy_pid}..."
         _agent_kill "$proxy_pid" 2>/dev/null || true
+    fi
+
+    # What a non-interactive stop leaves behind. The other callers do not look.
+    # Without `clean_files` the logs and the profile stay as they are for a later
+    # stop: a process still uses them, or it is not known what is there.
+    local left_processes=false left_files="" clean_files=true
+    if [ "$_AGENT_NONINTERACTIVE" = 1 ]; then
+        local end_wait
+        for end_wait in 1 2 3 4 5; do
+            left_processes=false
+            if _pid_matches_marker "$chrome_pid" "$chrome_marker" \
+                || _pid_matches_marker "$relay_pid" "$relay_marker" \
+                || _pid_matches_marker "$proxy_pid" "$proxy_marker"; then
+                left_processes=true
+            fi
+            if [ "$left_processes" = false ] || [ "$end_wait" = 5 ]; then break; fi
+            sleep 0.1
+        done
+        [ "$left_processes" = false ] || clean_files=false
+        if _is_managed_path "$profile_dir" "$AGENT_PROFILES_DIR" "${container}-"; then
+            case "$(_agent_path_state "$profile_dir")" in
+                present) [ "$clean_files" = true ] || left_files=files ;;
+                unknown) clean_files=false left_files=files-unknown ;;
+            esac
+        fi
     fi
 
     if _container_running "$container_ref" \
@@ -6066,7 +6182,8 @@ PY
         && _is_managed_path "$netlog_path" "$profile_dir"; then
         netlog_is_managed=true
     fi
-    if [ "$netlog_is_managed" = true ] && "${_AGENT_FS[@]}" test -f "$netlog_path"; then
+    if [ "$clean_files" = true ] && [ "$netlog_is_managed" = true ] \
+        && "${_AGENT_FS[@]}" test -f "$netlog_path"; then
         if [ ! -d "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
             boxa::sudo_022 mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
             _chown_agent_state "$AGENT_NETLOG_ARCHIVE_DIR"
@@ -6108,7 +6225,8 @@ PY
         && _is_managed_path "$proxy_log_path" "$profile_dir"; then
         proxy_log_is_managed=true
     fi
-    if [ "$proxy_log_is_managed" = true ] && "${_AGENT_FS[@]}" test -f "$proxy_log_path"; then
+    if [ "$clean_files" = true ] && [ "$proxy_log_is_managed" = true ] \
+        && "${_AGENT_FS[@]}" test -f "$proxy_log_path"; then
         if [ ! -d "$AGENT_NETLOG_ARCHIVE_DIR" ]; then
             boxa::sudo_022 mkdir -p "$AGENT_NETLOG_ARCHIVE_DIR"
             _chown_agent_state "$AGENT_NETLOG_ARCHIVE_DIR"
@@ -6143,7 +6261,11 @@ PY
     # still gets a summary noting that no logs were captured. Summary
     # failure is non-fatal; the broker's stop path keeps going so a
     # malformed netlog or a missing Python cannot block teardown.
-    if [ -f "$AGENT_SUMMARIZE_BIN" ] && _agent_python; then
+    if [ "$clean_files" = false ]; then
+        _warn "The logs and the profile of the session were left as they are."
+    elif [ "$archived_before" = true ]; then
+        :
+    elif [ -f "$AGENT_SUMMARIZE_BIN" ] && _agent_python; then
         local summary_ts_suffix summary_path session_ended_at
         summary_ts_suffix=""
         if [ -n "$profile_dir" ] && [ "$profile_dir" != "null" ]; then
@@ -6197,28 +6319,59 @@ PY
     # canonical enforcement point: without this call a container that
     # already had `keep` archived sessions would briefly hold `keep + 1`
     # until the next start. Failure is non-fatal — teardown continues.
-    _prune_archive_for "$container" "$AGENT_ARCHIVE_KEEP_PER_CONTAINER"
+    [ "$clean_files" = false ] \
+        || _prune_archive_for "$container" "$AGENT_ARCHIVE_KEEP_PER_CONTAINER"
 
     # Remove the ephemeral profile and download dirs — they are session-
     # scoped per ADR 0010 § Actor 1, and any forensic value has already
     # been captured by the archived netlog above. Each path is validated
     # against its managed parent AND the `${container}-` session prefix
     # so a tampered state JSON cannot redirect rm at a sibling session.
-    if [ -n "$profile_dir" ] && [ "$profile_dir" != "null" ] \
+    if [ "$clean_files" = false ]; then
+        :
+    elif [ -n "$profile_dir" ] && [ "$profile_dir" != "null" ] \
         && _is_managed_path "$profile_dir" "$AGENT_PROFILES_DIR" "${container}-" \
         && "${_AGENT_FS[@]}" test -d "$profile_dir"; then
-        "${_AGENT_FS[@]}" rm -rf -- "$profile_dir" || _warn "Failed to remove profile dir ${profile_dir}."
-        _log "Removed profile dir ${profile_dir}."
+        if "${_AGENT_FS[@]}" rm -rf -- "$profile_dir"; then
+            _log "Removed profile dir ${profile_dir}."
+        else
+            _warn "Failed to remove profile dir ${profile_dir}."
+        fi
+    elif [ "$_AGENT_NONINTERACTIVE" = 1 ] \
+        && _is_managed_path "$profile_dir" "$AGENT_PROFILES_DIR" "${container}-"; then
+        :
     elif [ -n "$profile_dir" ] && [ "$profile_dir" != "null" ]; then
         _warn "State profile_dir '${profile_dir}' is outside the managed parent or session; skipping rm."
     fi
-    if [ -n "$download_dir" ] && [ "$download_dir" != "null" ] \
+    if [ "$clean_files" = false ]; then
+        :
+    elif [ -n "$download_dir" ] && [ "$download_dir" != "null" ] \
         && _is_managed_path "$download_dir" "$AGENT_DOWNLOADS_DIR" "${container}-" \
         && "${_AGENT_FS[@]}" test -d "$download_dir"; then
-        "${_AGENT_FS[@]}" rm -rf -- "$download_dir" || _warn "Failed to remove download dir ${download_dir}."
-        _log "Removed download dir ${download_dir}."
+        if "${_AGENT_FS[@]}" rm -rf -- "$download_dir"; then
+            _log "Removed download dir ${download_dir}."
+        else
+            _warn "Failed to remove download dir ${download_dir}."
+        fi
+    elif [ "$_AGENT_NONINTERACTIVE" = 1 ] \
+        && _is_managed_path "$download_dir" "$AGENT_DOWNLOADS_DIR" "${container}-"; then
+        :
     elif [ -n "$download_dir" ] && [ "$download_dir" != "null" ]; then
         _warn "State download_dir '${download_dir}' is outside the managed parent or session; skipping rm."
+    fi
+
+    if [ "$_AGENT_NONINTERACTIVE" = 1 ] && [ "$clean_files" = true ]; then
+        local dir_states=""
+        if _is_managed_path "$profile_dir" "$AGENT_PROFILES_DIR" "${container}-"; then
+            dir_states="$(_agent_path_state "$profile_dir")"
+        fi
+        if _is_managed_path "$download_dir" "$AGENT_DOWNLOADS_DIR" "${container}-"; then
+            dir_states+=" $(_agent_path_state "$download_dir")"
+        fi
+        case "$dir_states" in
+            *present*) left_files=files ;;
+            *unknown*) left_files=files-unknown ;;
+        esac
     fi
 
     # Pre-mark the file Chrome-torn-down / non-consumer when a broker-owned ufw
@@ -6228,7 +6381,9 @@ PY
     # retained file (and any other session's revoke check) would still count it as
     # a live consumer and wrongly keep the shared grant alive. (When the X revoke
     # later fails, the same marking is applied below for the X-retain case too.)
-    if [ "$ufw_slot_release_failed" = true ]; then
+    # Not while a process still runs: the marking drops the PIDs that a later
+    # stop needs, and a running Chrome still uses the display.
+    if [ "$ufw_slot_release_failed" = true ] && [ "$left_processes" = false ]; then
         _mark_state_file_ufw_retry_only "$state_file"
     fi
 
@@ -6270,8 +6425,36 @@ PY
     # (Chrome is torn down) so it does not pin the grant for OTHER sessions' revoke
     # decisions while awaiting its own retry — apply the same non-consumer marking
     # the ufw branch used above (idempotent if already marked). On success of both,
-    # the file is removed as before.
-    if [ "$ufw_slot_release_failed" = true ] || [ "$x_revoke_failed" = true ]; then
+    # the file is removed as before. A non-interactive stop keeps it also for a
+    # process or files that it could not clean up, and names all that is left.
+    local left_status=0 left_kinds=""
+    if [ "$_AGENT_NONINTERACTIVE" = 1 ]; then
+        if [ "$left_processes" = true ]; then
+            left_status=$((left_status | _STOP_LEFT_PROCESSES)) left_kinds+=", processes"
+        fi
+        if [ "$x_revoke_failed" = true ]; then
+            left_status=$((left_status | _STOP_LEFT_DISPLAY)) left_kinds+=", display access"
+        fi
+        if [ "$ufw_slot_release_failed" = true ]; then
+            left_status=$((left_status | _STOP_LEFT_FIREWALL)) left_kinds+=", firewall rule"
+        fi
+        case "$left_files" in
+            files)
+                left_status=$((left_status | _STOP_LEFT_FILES)) left_kinds+=", log and profile files" ;;
+            files-unknown)
+                left_status=$((left_status | _STOP_LEFT_FILES_UNKNOWN))
+                left_kinds+=", log and profile files not checked" ;;
+        esac
+        left_kinds="${left_kinds#, }"
+        [ "$left_status" -eq 0 ] || left_status=$((left_status + _STOP_LEFT_BASE))
+    fi
+    if [ "$left_status" -ne 0 ]; then
+        [ "$left_processes" = true ] || _mark_state_file_ufw_retry_only "$state_file"
+        local ufw_released=true
+        [ "$ufw_slot_release_failed" = false ] || ufw_released=false
+        _mark_state_file_incomplete "$state_file" "$left_kinds" "$ufw_released"
+        _warn "Retaining state file ${state_file} for the rest of the cleanup (${left_kinds})."
+    elif [ "$ufw_slot_release_failed" = true ] || [ "$x_revoke_failed" = true ]; then
         if [ "$x_revoke_failed" = true ]; then
             _mark_state_file_ufw_retry_only "$state_file"
         fi
@@ -6294,7 +6477,8 @@ PY
     # — the canonical record is on disk under the archive dir.
     local session_ts
     session_ts="$(_session_ts_from_profile_dir "$profile_dir" "$container" || true)"
-    if [ -n "$session_ts" ]; then
+    # A session that still runs or keeps its logs is not closed yet.
+    if [ -n "$session_ts" ] && [ "$clean_files" = true ] && [ "$archived_before" = false ]; then
         if [ "$was_window_active" = true ]; then
             local window_hint=""
             [ -n "$archived_proxy_log_path" ] && window_hint="$archived_proxy_log_path"
@@ -6310,6 +6494,7 @@ PY
         _emit_pending_event "agent-browser-session-close" "$container" "$session_ts" \
             "explicit-stop" "$duration_secs" "$session_hint"
     fi
+    return "$left_status"
 }
 
 # --- URL auto-open helpers ---------------------------------------------------
@@ -7060,6 +7245,12 @@ EOF
   Profile dir:               ${profile_dir:-?}
   State file:                ${state_file}
 EOF
+    local cleanup_left
+    cleanup_left="$(_state_get "$state_file" cleanup_left || true)"
+    if [ -n "$cleanup_left" ] && [ "$cleanup_left" != "null" ]; then
+        printf '  Cleanup:                   not complete after boxa stop (%s)\n' "$cleanup_left"
+        printf '                             Finish it: boxa agent-browser stop %s\n' "${container#boxa-}"
+    fi
 
     # Network window (slice 05). Only printed when the state file
     # records an active window — silent otherwise to keep `status` short

@@ -131,9 +131,9 @@ Every step of `boxa stop` has its own limit, so a frozen Container or a silent
 Docker cannot block it forever. There is no total limit. Each limit has another
 0.5 s to end the Docker client. The constants are in `lib/deadline.sh`.
 
-The time that a person takes has no limit. This is the picker, the typed name for
-`--clean` and the `sudo` password. The target is chosen before that and checked
-again after it.
+The time that a person takes has no limit. This is the picker and the typed name for
+`--clean`. The target is chosen before that and checked again after it. `boxa stop`
+never asks for a password.
 
 | Step | Limit |
 | --- | --- |
@@ -210,7 +210,7 @@ or removed and no data is deleted. The message has a command to check it.
 
 `boxa stop` reads the name and the full ID of the Containers in its first listing
 and the start time of each right after it. This is the target. It is chosen
-before the picker, the typed name and the `sudo` password. `--all` and "Stop all"
+before the picker and the typed name. `--all` and "Stop all"
 work only on the Containers of that listing. One that is created later is not
 stopped.
 
@@ -337,7 +337,7 @@ lock:
   anew, with empty volumes.
 - A start can ask for a password of `sudo` or of an SSH key while it holds the lock.
   Other operations on that Project are refused until then. `boxa remove` and
-  `boxa stop --clean` ask for the `sudo` password before they take it.
+  `boxa stop` never ask for a password.
 
 The locks are in `~/.local/state/boxa/project-locks`, in one directory for each
 name. No Container mounts it, unless you open your home directory as a Project. An
@@ -438,13 +438,29 @@ two seconds later, SIGKILL to what is left of that run. In all these cases
 work that Docker already got may still finish: the inner cleanup can go on in the
 Container.
 
-The closeout helpers have no terminal input. If a Container to stop has an
-Agent-browser session and `sudo` needs a password for its closeout, `boxa stop`
-asks for it on the terminal, without a time limit. It asks after the target is
-chosen and before anything is stopped. A session file that was left behind by a
-Container that does not exist is no reason to ask. macOS needs no `sudo` here.
-Without a terminal or without the password the stop goes on and only that
-closeout fails.
+### Cleanup on the host without a password
+
+`boxa stop` closes the Agent-browser session of the Container with the permissions
+that are there: your own ones and what `sudo -n` allows now, for example after
+`sudo -v` in the same terminal. It never waits for a password, and the Container
+stops whether that cleanup is complete or not. Without a session there is no such
+work. macOS needs no `sudo` here.
+
+What stays on the host is named, each kind on its own: a process of the session, the
+access of `boxa-agent` to your X display, the firewall rule for the browser port, log
+and profile files, or files that could not be checked. The state file of the session
+stays then. `boxa agent-browser status <project>` shows it, and this command, which
+may ask for the password, finishes the work:
+
+```bash
+boxa agent-browser stop <project>
+```
+
+`boxa remove` also deletes the Agent-browser logs of the Project in
+`/var/log/boxa/agent-browser`. If you can read that directory, `sudo` is
+used only when the Project has logs there. Logs that could not be deleted, and a
+directory that could not be read, get a warning. To delete them, run
+`sudo -v && boxa remove <project>`.
 
 ## Emergency stop
 

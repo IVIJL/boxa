@@ -69,6 +69,12 @@ boxa agent-browser allow-for 15 my-app       # 15-minute window in 'my-app'
 boxa agent-browser allow-for --stop my-app   # close the window early
 ```
 
+`boxa agent-browser start` and `stop` can ask for your `sudo` password. `boxa stop`
+closes the session too, but never asks. What it may not clean up without a password
+stays, and `boxa agent-browser status` shows it. Finish it with
+`boxa agent-browser stop my-app`, also when the Container is gone. See
+[cleanup on the host without a password](docker-in-docker.md#cleanup-on-the-host-without-a-password).
+
 ## Default-deny and growing the allowlist
 
 The Agent-browser proxy reads its allowlist from

@@ -1,6 +1,6 @@
 # 02 — Stop verified Projects when a legacy name appears in the list
 
-Status: ready-for-agent
+Status: in-progress
 
 ## Parent
 

@@ -878,6 +878,34 @@ the command sends the user on a state-file-and-process scavenger hunt.
 Offering them the live alternatives turns the typo into a one-keystroke
 correction without compromising the explicit-token principle.
 
+## Amendment (2026-12-29): the closeout of `boxa stop` never asks for a password
+
+`boxa stop` asked for the `sudo` password before the closeout of a session. An absent
+person held up the stop of the Container. Now
+`closeout-agent-browser-on-stop.sh` calls the internal form
+`agent-browser-broker.sh stop --non-interactive <container>`:
+
+- **Every `sudo` of that process runs with `-n`.** Nothing probes for a ticket: each
+  action is tried and works or fails on its own. `sudo` rules, the ownership of files
+  and all checks of a PID, path or rule stay as they are.
+- **The exit status names what is left:** 0 for nothing, else 64 plus 1 processes,
+  2 X display access, 4 firewall rule, 8 files, 16 files that could not be checked,
+  32 not known. A refused `test` is not taken for an absent file.
+- **The state file is retained for each of these kinds,** with the kinds in
+  `cleanup_left`. While a process of the session runs, its PIDs stay in the record,
+  and its logs and profile are not touched. A later stop does only the rest and keeps
+  the summary that is already there. `status` shows the kinds.
+- **No new automatic retry.** The named next action is the explicit
+  `boxa agent-browser stop`. It and all other commands ask as before, and the next
+  `start` still sweeps a stale session first.
+
+This supersedes, only for `boxa stop`, the rule that the state file is retained for a
+failed `ufw delete` or a failed X revoke alone. It also supersedes there that a missing
+`ufw` or a missing `xhost` with an ownership marker counts as nothing to do.
+
+Proven only with stand-ins for Docker, `sudo`, `ufw` and `xhost`, in
+`tests/test_noninteractive_cleanup.py`.
+
 ## Considered options
 
 **Chrome inside the boxa container (DinD).** Tempting because the

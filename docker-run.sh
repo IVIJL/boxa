@@ -1442,10 +1442,14 @@ _boxa::remove_project_https_artifacts() {
 # Remove agent-browser session archives (.netlog.json + .proxy.log +
 # .summary.md) that belong to this project's container. Files live under
 # /var/log/boxa/agent-browser/ and are owned by the boxa-agent user
-# (ADR 0010), so deletion goes through `sudo -u boxa-agent rm` — same
-# identity the broker uses when archiving on `agent-browser stop`. Silent
-# no-op when the dir is missing or the project never ran an agent-browser
-# session.
+# (ADR 0010), so deletion goes through `sudo -n -u boxa-agent rm` — same
+# identity the broker uses when archiving on `agent-browser stop`. It never
+# asks for a password: what is not permitted right now stays, with a warning.
+# Without archives of this project in a readable dir nothing privileged runs.
+#
+# Prints what it removed on stdout. Returns 0 when nothing is left, 2 when it
+# is not known whether there are archives, 3 when some were not deleted, and 1
+# when the main process is gone.
 #
 # The archive filename shape is `boxa-<project>-<ISO_TS>.<ext>` where
 # `<ISO_TS>` matches `[0-9]{8}T[0-9]{6}Z`. A naive `boxa-<project>-*.<ext>`
@@ -1459,33 +1463,38 @@ _boxa::remove_project_agent_browser_archives() {
     local project="$1"
     [ -n "$project" ] || return 0
     local archive_dir="/var/log/boxa/agent-browser"
-    [ -d "$archive_dir" ] || return 0
+    # Missing, unless it is only out of sight in a directory closed to us.
+    if [ ! -d "$archive_dir" ]; then
+        [ -d "${archive_dir%/*}" ] && [ ! -x "${archive_dir%/*}" ] || return 0
+    fi
     local container="boxa-${project}"
 
-    # Enumerate as boxa-agent. The archive dir is 0750 boxa-agent
-    # (ADR 0010), so a host shell without an active boxa-agent group
-    # membership cannot list it directly — `boxa remove` immediately
-    # after install / before `newgrp` would otherwise see an empty glob
-    # and silently leave this project's archives behind. Sudo for the
-    # listing parallels the sudo for deletion below; if enumeration fails
-    # we surface a warning rather than masking the cleanup gap.
-    # It runs in /: `find` fails when it cannot return to the directory it
-    # started in, and boxa-agent may not enter the caller's.
+    # The archive dir is 0750 boxa-agent (ADR 0010). A member of that group
+    # lists it directly. A host shell without an active membership cannot —
+    # `boxa remove` immediately after install / before `newgrp` would see an
+    # empty glob and silently leave this project's archives behind — so it
+    # lists as boxa-agent. If that fails, the state of the archives is
+    # unknown and we say so.
+    # The listing runs in /: `find` fails when it cannot return to the
+    # directory it started in, and boxa-agent may not enter the caller's.
     #
     # macOS: the archive tree is developer-owned (the broker's _AGENT_RUN
     # block — agent-side processes run as the developer there), so both the
     # listing and the deletion run unprefixed; `env` keeps the array
     # non-empty for bash-3.2 `set -u`.
-    local -a agent_run=(sudo -u boxa-agent)
+    local -a agent_run=(sudo -n -u boxa-agent)
     [ "$(uname -s 2>/dev/null || echo Unknown)" = "Darwin" ] && agent_run=(env)
-    local listing
-    if ! listing=$(cd / && "${agent_run[@]}" \
+    local -a lister=("${agent_run[@]}")
+    if [ -r "$archive_dir" ] && [ -x "$archive_dir" ]; then lister=(env); fi
+    local listing again="To delete only them, allow sudo first and run it again: sudo -v && boxa remove $project"
+    if ! listing=$(cd / && "${lister[@]}" \
         find "$archive_dir" -maxdepth 1 -type f \
              \( -name "${container}-*.netlog.json" \
              -o -name "${container}-*.proxy.log" \
              -o -name "${container}-*.summary.md" \) 2>/dev/null); then
-        echo "  WARN: could not enumerate $archive_dir — agent-browser logs for this project may remain" >&2
-        return 0
+        echo "  WARN: $archive_dir could not be read without a password, so it is not known whether agent-browser logs of $container remain there." >&2
+        echo "    $again" >&2
+        return 2
     fi
 
     local -a victims=()
@@ -1518,7 +1527,9 @@ _boxa::remove_project_agent_browser_archives() {
     if "${agent_run[@]}" rm -f -- "${victims[@]}" 2>/dev/null; then
         echo "  Removed ${#victims[@]} agent-browser archive file(s)"
     else
-        echo "  WARN: failed to remove some agent-browser archive files in $archive_dir" >&2
+        echo "  WARN: agent-browser logs of $container remain in $archive_dir. sudo did not permit their deletion without a password, or it failed. Files found: ${#victims[@]}" >&2
+        echo "    $again" >&2
+        return 3
     fi
 }
 
@@ -3049,6 +3060,8 @@ _boxa::stop_phase() {
 #
 #   boxa-stop 1 <full ID> step <check|prepare|inner|outer|remove>
 #   boxa-stop 1 <full ID> long <longest time in s> <grace of the Inner containers in s>
+#   boxa-stop 1 <full ID> browser <processes|display-grant|firewall-rule|files|files-unknown|unknown>
+#                                              left of its Agent-browser session, one line for each
 #   boxa-stop 1 <full ID> result <word>        the last line, exactly once
 #   boxa-stop 1 shared <ok|unclear>            only for `stop --shared-if-idle`
 #
@@ -3613,34 +3626,44 @@ run_inner_shutdown() {
     _boxa::stop_show_inner_errors
 }
 
-# Ask for the sudo password that the Agent-browser closeout will need. The
-# closeout runs in a guarded background group without terminal input, where sudo
-# cannot ask, so call this from the main shell before the guarded work, and only
-# with targets that a person or an argument has chosen. Asks only when one of
-# them exists, has a session and sudo has no ticket. A refusal is not an error:
-# the closeout is best-effort.
-# Usage: prime_browser_closeout_sudo [target record]...
-prime_browser_closeout_sudo() {
-    local record found='' stop_outcome stop_name stop_id stop_started stop_timeout
-    # The same path as in closeout-agent-browser-on-stop.sh.
-    local sessions_dir="${XDG_STATE_HOME:-$HOME/.local/state}/boxa/agent-browser/sessions"
-    [ -x "$BOXA_DIR/scripts/closeout-agent-browser-on-stop.sh" ] || return 0
-    for record in "$@"; do
-        _boxa::stop_load_target "$record"
-        if [ "$stop_outcome" -eq 0 ] && [ -f "$sessions_dir/$stop_name.json" ]; then
-            found=1
-        fi
+# Say what the Agent-browser closeout left on this host, and tell T3 Lab. The
+# stop goes on: none of it is in the Container. The kinds are the exit status of
+# closeout-agent-browser-on-stop.sh, in sync with _STOP_LEFT_* in
+# agent-browser-broker.sh. Any other failure means that it is not known.
+# Usage: _boxa::stop_note_browser <status of the closeout>
+_boxa::stop_note_browser() {
+    local rc="$1" left=32 index word text
+    local -a kinds=(
+        "processes|Still running: a process of the session (browser, relay or proxy)."
+        "display-grant|Still open: the access of boxa-agent to your X display."
+        "firewall-rule|Still open: the host firewall rule for the browser port."
+        "files|Left: log and profile files of the session."
+        "files-unknown|Not checked without a password: log and profile files of the session."
+        "unknown|Not known: what is left of the session."
+    )
+    [ "$rc" -ne 0 ] || return 0
+    if [ "$rc" -gt 64 ] && [ "$rc" -le 96 ]; then left=$((rc - 64)); fi
+    if _boxa::bounded_gap "$rc"; then
+        echo "NOTE: closing the Agent-browser session of $stop_name did not finish within $((BOXA_STOP_BROWSER_LIMIT_MS / 1000)) s. Parts of it may still run on the host." >&2
+    else
+        echo "NOTE: the Agent-browser session of $stop_name is not fully cleaned up on this host. The stop goes on." >&2
+    fi
+    for index in "${!kinds[@]}"; do
+        [ "$((left & (1 << index)))" -ne 0 ] || continue
+        word="${kinds[$index]%%|*}" text="${kinds[$index]#*|}"
+        echo "  $text" >&2
+        _boxa::stop_report "$stop_id" browser "$word"
     done
-    [ -n "$found" ] || return 0
-    # Keep in sync with _AGENT_RUN and _AGENT_FS in agent-browser-broker.sh: on
-    # macOS the broker stops a session without sudo.
-    [ "$(uname -s 2>/dev/null || echo Unknown)" != "Darwin" ] || return 0
-    command -v sudo >/dev/null 2>&1 || return 0
-    # sudo asks on the controlling terminal, whatever stdin is.
-    { : </dev/tty >/dev/tty; } 2>/dev/null || return 0
-    ! sudo -n true 2>/dev/null || return 0
-    echo "Closing the Agent-browser session needs sudo, you may be asked for your password." >&2
-    sudo -v || true
+    echo "  Finish it: boxa agent-browser stop ${stop_name#boxa-}" >&2
+}
+
+# Remind after the result of a stop that its session still waits for a cleanup.
+# The closeout keeps the state file exactly then.
+# Usage: _boxa::stop_note_browser_left <Container name>
+_boxa::stop_note_browser_left() {
+    # The same path as in closeout-agent-browser-on-stop.sh.
+    [ -f "${XDG_STATE_HOME:-$HOME/.local/state}/boxa/agent-browser/sessions/$1.json" ] || return 0
+    echo "NOTE: $1 is stopped, but the cleanup of its Agent-browser session on this host is not complete, see above. Finish it: boxa agent-browser stop ${1#boxa-}" >&2
 }
 
 # Prepare a boxa container for shutdown — close allow-for and Agent-browser
@@ -3650,8 +3673,8 @@ prepare_container_for_stop() {
     local inner_errors='' inner_step='' inner_undone='' inner_rc=0 rc=0
     local untouched="The inner cleanup was not started. The Container was not stopped or removed."
 
-    # The first check also covers the time that a person took at the picker, the
-    # typed confirmation or the sudo password.
+    # The first check also covers the time that a person took at the picker or the
+    # typed confirmation.
     _boxa::stop_recheck "$untouched" || return "$?"
     _boxa::stop_report "$stop_id" step prepare
 
@@ -3685,7 +3708,8 @@ prepare_container_for_stop() {
     # Close any live Agent-browser session BEFORE docker stop — the broker
     # signals the in-container bridge socat via `docker exec`, which needs
     # the container still alive. Silent no-op when no session JSON exists.
-    # Best-effort: a failed or silent teardown must not block container shutdown.
+    # Best-effort: a failed or silent teardown must not block container shutdown,
+    # and it never asks for a password. What it leaves is said and reported.
     # The session file has only the name, so the name is checked right before,
     # and the broker gets the full ID for what it does in the Container.
     if [ -x "$BOXA_DIR/scripts/closeout-agent-browser-on-stop.sh" ]; then
@@ -3694,9 +3718,7 @@ prepare_container_for_stop() {
         BOXA_AGENT_BROWSER_CONTAINER_ID="$stop_id" \
             _boxa::bounded_stream "$BOXA_STOP_BROWSER_LIMIT_MS" /dev/null \
             "$BOXA_DIR/scripts/closeout-agent-browser-on-stop.sh" "$stop_name" || rc=$?
-        if _boxa::bounded_gap "$rc"; then
-            echo "NOTE: closing the Agent-browser session of $stop_name did not finish within $((BOXA_STOP_BROWSER_LIMIT_MS / 1000)) s. Parts of it may still run on the host." >&2
-        fi
+        _boxa::stop_note_browser "$rc"
     fi
 
     # An ended Container has no inner Docker to clean up. Its state is read only
@@ -8472,8 +8494,10 @@ if [ "$MODE" = "stop" ]; then
         _boxa::stop_owner_runs "$stop_name" || return 1
         if [ "$stop_outcome" -eq 0 ] && [ "$stop_clean" = true ]; then
             echo "Stopped + data removed:${message_gap}${stop_name}"
+            _boxa::stop_note_browser_left "$stop_name"
         elif [ "$stop_outcome" -eq 0 ] || [ "$stop_outcome" -eq "$BOXA_STOP_DATA_LEFT" ]; then
             echo "Stopped:${message_gap}${stop_name}"
+            _boxa::stop_note_browser_left "$stop_name"
         fi
 
         _boxa::stop_report_result
@@ -8570,7 +8594,9 @@ if [ "$MODE" = "stop" ]; then
             [ "$stop_outcome" -eq 0 ] || continue
             _boxa::stop_phase remove_outer_container
             _boxa::stop_owner_runs "${stopped_list:-the Containers}" || return 1
-            [ "$stop_outcome" -ne 0 ] || echo "Stopped:$stop_name"
+            [ "$stop_outcome" -eq 0 ] || continue
+            echo "Stopped:$stop_name"
+            _boxa::stop_note_browser_left "$stop_name"
         done
 
         _boxa::stop_owner_runs "${stopped_list:-the Containers}" || return 1
@@ -8614,7 +8640,6 @@ if [ "$MODE" = "stop" ]; then
     # targets are still the pinned ones.
     if [ "$STOP_ALL" = true ]; then
         pin_targets
-        prime_browser_closeout_sudo ${stop_records[@]+"${stop_records[@]}"}
         _boxa::run_guarded stop_every_container ${stop_records[@]+"${stop_records[@]}"}
         exit "$_BOXA_GUARDED_RC"
     fi
@@ -8625,7 +8650,6 @@ if [ "$MODE" = "stop" ]; then
         name="$BOXA_CONTAINER_NAME"
         pin_targets "$name"
         if [ "${#stop_records[@]}" -gt 0 ]; then
-            prime_browser_closeout_sudo "${stop_records[0]}"
             _boxa::run_guarded stop_single_container "${stop_records[0]}" ""
             exit "$_BOXA_GUARDED_RC"
         fi
@@ -8678,7 +8702,6 @@ if [ "$MODE" = "stop" ]; then
         "$stop_choices") || exit 1
     if [ "$selected" = "* Stop all" ]; then
         trap - INT
-        prime_browser_closeout_sudo "${stop_records[@]}"
         _boxa::run_guarded stop_every_container "${stop_records[@]}"
     else
         proj="${selected#boxa-}"
@@ -8697,7 +8720,6 @@ if [ "$MODE" = "stop" ]; then
             IFS='|' read -r _ name _ <<< "$record"
             [ "$name" != "$selected" ] || chosen="$record"
         done
-        prime_browser_closeout_sudo "$chosen"
         _boxa::run_guarded stop_single_container "$chosen" " "
     fi
     exit "$_BOXA_GUARDED_RC"
@@ -8806,8 +8828,9 @@ if [ "$MODE" = "remove" ]; then
     # shellcheck disable=SC2317 # Called by name through a guarded run.
     remove_project_artifacts() {
         local proj="$1" suffix vol volumes reason volume_count=0 archive_output
-        local volume_failed=false
+        local volume_failed=false archive_rc
         _BOXA_REMOVE_ARTIFACT_FOUND=false
+        _BOXA_REMOVE_LOGS_UNKNOWN=false
         if ! volumes="$(docker volume ls -q --filter "name=boxa-")"; then
             echo "  ERROR: Docker did not list the volumes. No data of the Project was deleted." >&2
             return 1
@@ -8848,13 +8871,18 @@ if [ "$MODE" = "remove" ]; then
         fi
         _boxa::remove_project_https_artifacts "$proj" || true
         removal_goes_on || return 1
-        archive_output="$(_boxa::remove_project_agent_browser_archives "$proj")" || true
+        archive_rc=0
+        archive_output="$(_boxa::remove_project_agent_browser_archives "$proj")" || archive_rc=$?
         if [ -n "$archive_output" ]; then
             _BOXA_REMOVE_ARTIFACT_FOUND=true
             printf '%s\n' "$archive_output"
-        else
-            echo "  Note: no agent-browser archives."
         fi
+        # Anything else than 0 has said on stderr what is left or not known.
+        case "$archive_rc" in
+            0) [ -n "$archive_output" ] || echo "  Note: no agent-browser archives." ;;
+            2) _BOXA_REMOVE_LOGS_UNKNOWN=true ;;
+            3) _BOXA_REMOVE_ARTIFACT_FOUND=true ;;
+        esac
     }
 
     # Find projects that have per-project volumes. Both the match and the
@@ -9218,23 +9246,9 @@ if [ "$MODE" = "remove" ]; then
     remove_guarded() {
         # shellcheck disable=SC2317 # Called through _boxa::run_guarded.
         removal_work() { "$@" || return; }
-        prime_archive_sudo
         _boxa::run_guarded removal_work "$@"
         [ "$_BOXA_GUARDED_RC" -eq 0 ] || exit 1
         exit 0
-    }
-
-    # sudo cannot ask for its password in the guarded work, so ask before it when
-    # the agent-browser logs will need one. A refusal leaves only the logs there.
-    prime_archive_sudo() {
-        [ -d /var/log/boxa/agent-browser ] || return 0
-        # On macOS the logs belong to the user.
-        [ "$(uname -s 2>/dev/null || echo Unknown)" != Darwin ] || return 0
-        command -v sudo >/dev/null 2>&1 || return 0
-        { : </dev/tty >/dev/tty; } 2>/dev/null || return 0
-        ! sudo -n -u boxa-agent true 2>/dev/null || return 0
-        echo "Deleting the agent-browser logs needs sudo, you may be asked for your password." >&2
-        sudo -v || true
     }
 
     # The removal under the lock. What was found or confirmed before it can have
@@ -9300,6 +9314,10 @@ if [ "$MODE" = "remove" ]; then
             done
         fi
         if [ "$found" = false ]; then
+            if [ "$_BOXA_REMOVE_LOGS_UNKNOWN" = true ]; then
+                echo "nothing to remove for $requested, except agent-browser logs that could not be checked" >&2
+                return 2
+            fi
             echo "nothing to remove for $requested" >&2
             return 2
         fi

@@ -50,6 +50,28 @@ class Cli(unittest.TestCase):
             with self.subTest(bad):
                 self.assertIsNone(self.cli(bad)[0])
 
+    def test_what_is_left_of_the_browser_session_is_a_typed_warning(self):
+        def run(body):
+            with patch.object(stopping, "RECORD", stopping.Record()) as record:
+                record.begin("stop", [(Path("/p/app"), ("boxa-app", ID, START))])
+                result = self.cli(body)
+                record.finish(True)
+                with patch.object(stopping, "KEEP", -1):
+                    kept = record.view()["operation"] is not None
+                return result, record.view()["operation"]["rows"][0]["warnings"], kept
+        self.assertEqual(run("r step prepare; r result stopped"), (("stopped", 0), [], False))
+        self.assertEqual(run("echo '/secret path' >&2; r browser processes; r browser firewall-rule; "
+                             "r browser processes; r step outer; r result stopped"),
+                         (("stopped", 0), ["processes", "firewall-rule"], True))
+        # Old files are no open access, so their warning ends with the operation.
+        for word, kept in (("display-grant", True), ("unknown", True), ("files", False), ("files-unknown", False)):
+            self.assertEqual(run(f"r browser {word}; r result stopped"), (("stopped", 0), [word], kept))
+        for bad in ("r browser", "r browser /secret", "r browser files x", "r browser files,processes"):
+            with self.subTest(bad):
+                (word, _), warnings, _ = run(bad + "; r result stopped")
+                self.assertEqual((word, warnings), (None, []))
+        self.assertIsNone(run("r result stopped; r browser files")[0][0])
+
     def test_the_end_of_the_cli_counts_and_not_the_end_of_the_pipe(self):
         start = time.monotonic()
         self.assertEqual(self.cli("r result stopped; sleep 3 & exit 0"), ("stopped", 0))

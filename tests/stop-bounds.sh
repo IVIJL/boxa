@@ -259,15 +259,11 @@ esac
 finish 0
 FAKE
 
-# A ticket is the file `ticket`. Without one `sudo -v` reads the password from
-# the terminal, which only the foreground process group can do.
+# `boxa stop` itself never calls sudo. What its Agent-browser closeout does with
+# it is in tests/test_noninteractive_cleanup.py.
 make_fake "$FAKE_BIN/sudo" <<'FAKE'
 echo "sudo $*" >> "$BOXA_FAKE/calls"
-[ ! -f "$BOXA_FAKE/ticket" ] || exit 0
-[ "$*" = -v ] || exit 1
-read -r password < /dev/tty || exit 1
-[ "$password" = secret ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }
-: > "$BOXA_FAKE/ticket"
+exit 1
 FAKE
 
 # `setsid` swallows the detached sweeps of the CLI.
@@ -344,7 +340,6 @@ ORIGINAL_PATH="$PATH"
 REAL_CHMOD="$(type -P chmod)"
 SCRIPT_BIN="$(type -P script || true)"
 PERL_BIN="$(type -P perl || true)"
-SETSID_BIN="$(type -P setsid || true)"
 for tool in awk basename bash cat chmod cksum cp cut date dirname env find grep head \
     id ln mkdir mktemp mv readlink realpath rm sed sleep sort stat tail touch tr uname wc; do
     tool_path="$(type -P "$tool")" || setup_failed "$tool is not in PATH"
@@ -1994,137 +1989,8 @@ if [ -n "$SCRIPT_BIN" ]; then
     assert_lacks "picker with a silent engine: it does not open" "q) Cancel" "$OUT"
     run_on_terminal '1\n' app
     assert_eq "named on a terminal with a silent engine: no picker" "1 0" "$RC $(count 'q) Cancel' "$OUT")"
-
-    # --- The sudo password for the Agent-browser closeout ---
-
-    # session <container>: state of a live Agent-browser session.
-    session() {
-        mkdir -p "$HOME/.local/state/boxa/agent-browser/sessions"
-        echo '{}' > "$HOME/.local/state/boxa/agent-browser/sessions/$1.json"
-    }
-    sudo_line="Closing the Agent-browser session needs sudo, you may be asked for your password."
-    stopped="helper #1; stop #1; rm #1"
-    asked="sudo -n true; sudo -v"
-
-    reset_case
-    session boxa-app
-    run_on_terminal 'secret\n' app
-    assert_eq "sudo: asked once, before the first action" "0 $asked; $stopped" "$RC $(actions)"
-    assert_eq "sudo: one line says why" 1 "$(count "^$sudo_line\$" "$OUT")"
-    assert_eq "sudo: the password was read, the closeout has a ticket" yes \
-        "$([ ! -f "$F/ticket" ] || echo yes)"
-    assert_eq "sudo: asked before the closeout" "sudo -v
-closeout-agent-browser-on-stop boxa-app" "$(grep '^sudo -v\|^closeout-agent' <<< "$CALLS")"
-
-    assert_eq "sudo: asked only after the target was identified" "inspect
-sudo -n" "$(sed -n 's/^\(inspect\) .*StartedAt.*/\1/p;s/^\(sudo -n\) .*/\1/p' <<< "$CALLS" | head -n 2)"
-
-    # A session file of a Container that does not exist, or that Docker did not
-    # verify, is no reason to ask for a password.
-    while IFS='|' read -r label args keys expected; do
-        reset_case
-        [ "$label" != unverified ] || hook inspect <<< '[ "$nth" != 1 ] || finish 1'
-        session boxa-nosuch
-        [ "$label" != unverified ] || session boxa-app
-        # shellcheck disable=SC2086 # Several arguments or none.
-        run_on_terminal "$keys" $args
-        assert_eq "sudo with a leftover session file, $label: not called" "$expected" "$RC:$(actions)"
-        assert_lacks "sudo with a leftover session file, $label: no line" "$sudo_line" "$OUT"
-    done <<EOT
-picker after an unknown name|nosuch|q\\n|1:
-unknown name, clean|nosuch --clean||1:
-all|--all||0:$stopped
-picker|  |1\\n|0:$stopped
-unverified|app||1:
-EOT
-
-    reset_case
-    session boxa-app
-    prompt_text="$sudo_line" at_prompt="$replace_app"
-    run_on_terminal 'secret\n' app
-    prompt_text=''
-    assert_eq "replaced while sudo waits: it is left alone" "1 $asked #9 running" \
-        "$RC $(actions) $(state_of boxa-app)"
-    assert_lacks "replaced while sudo waits: its session is not closed" "closeout-agent-browser" "$CALLS"
-
-    reset_case
-    session boxa-app
-    run_on_terminal 'wrong\n' app
-    assert_eq "sudo refused: the stop goes on" "0 $asked; $stopped" "$RC $(actions)"
-    assert_contains "sudo refused: the closeout is still tried" "closeout-agent-browser-on-stop boxa-app" "$CALLS"
-
-    reset_case
-    session boxa-app
-    : > "$F/ticket"
-    run_on_terminal '' app
-    assert_eq "sudo with a ticket: not asked" "0 sudo -n true; $stopped" "$RC $(actions)"
-    assert_lacks "sudo with a ticket: no line" "$sudo_line" "$OUT"
-
-    reset_case
-    run_on_terminal '' app
-    assert_eq "sudo without a session: not called" "0 $stopped" "$RC $(actions)"
-
-    reset_case
-    session boxa-beta
-    run_on_terminal '' app
-    assert_eq "sudo with a session of another Container: not called" "0 $stopped" "$RC $(actions)"
-
-    reset_case
-    session boxa-app
-    mv "$FAKE_BIN/sudo" "$_TMPROOT/sudo.off"
-    run_on_terminal '' app
-    mv "$_TMPROOT/sudo.off" "$FAKE_BIN/sudo"
-    assert_eq "host without sudo: the stop goes on, no line" "0 $stopped 0" \
-        "$RC $(actions) $(count "$sudo_line" "$OUT")"
-
-    reset_case
-    session boxa-app
-    mv "$FAKE_BIN/uname" "$_TMPROOT/uname.off"
-    make_fake "$FAKE_BIN/uname" <<< 'echo Darwin'
-    run_on_terminal '' app
-    mv "$_TMPROOT/uname.off" "$FAKE_BIN/uname"
-    assert_eq "sudo on macOS: not called" "0 $stopped" "$RC $(actions)"
-
-    # Any session counts when everything is stopped.
-    for args in --all ""; do
-        reset_case
-        add 2 boxa-beta
-        session boxa-beta
-        keys='secret\n'
-        [ -n "$args" ] || keys="a\\n$keys"
-        # shellcheck disable=SC2086 # An empty mode is no argument.
-        run_on_terminal "$keys" $args
-        assert_eq "sudo, ${args:-picker, all}: asked once, first" "0 $asked; helper ; helper " \
-            "$RC $(actions | sed 's/#[1-3]//g;s/; stop.*//')"
-    done
-
-    reset_case
-    add 2 boxa-beta
-    session boxa-beta
-    run_on_terminal '2\nsecret\n'
-    assert_eq "sudo, picker: asked for the chosen one" "0 $asked; helper #2; stop #2; rm #2" "$RC $(actions)"
-    reset_case
-    add 2 boxa-beta
-    session boxa-beta
-    run_on_terminal '1\n'
-    assert_eq "sudo, picker: not called for a chosen one without a session" "0 $stopped" "$RC $(actions)"
-
-    # A session of its own has no controlling terminal, also when a person runs
-    # this suite on one.
-    if [ -n "$SETSID_BIN" ]; then
-        reset_case
-        session boxa-app
-        with_terminal=("${virtual_env[@]}")
-        virtual_env=("$SETSID_BIN" -w "${virtual_env[@]}")
-        run_stop app
-        virtual_env=("${with_terminal[@]}")
-        assert_eq "sudo without a terminal: not called" "0 $stopped" "$RC $(actions)"
-        assert_eq "sudo without a terminal: no line" "" "$ERR"
-    else
-        printf 'SKIP  sudo without a terminal: this host has no setsid(1)\n'
-    fi
 else
-    printf 'SKIP  picker and sudo: this host has no script(1)\n'
+    printf 'SKIP  picker: this host has no script(1)\n'
 fi
 
 # --- The real bounded calls ---------------------------------------------------

@@ -49,7 +49,8 @@ ALLOW_FOR_PENDING_DIR="/var/log/boxa/allow-for/pending"
 # Agent-browser toast pending dir + archive / profile roots (ADR 0010 +
 # slice 08). The pending dir is host-user-owned (XDG state), so no sudo
 # is needed for sweep. Archive + profile roots are boxa-agent-owned;
-# we only stat through them (`sudo test`) to reconstruct trusted click
+# we only stat through them (`sudo -n test`, this script runs in the
+# background and never asks for a password) to reconstruct trusted click
 # targets — no reads of attacker-controlled content.
 AGENT_BROWSER_PENDING_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/boxa/agent-browser/pending"
 # Archive + profile roots are env-overridable solely for the
@@ -340,10 +341,10 @@ _validate_agent_browser_session() {
     _validate_agent_browser_common "$pending" "$body_norm" || return 1
     local trusted="${AGENT_BROWSER_ARCHIVE_DIR}/${P_CONTAINER}-${P_SESSION_TS}.summary.md"
     # The archive dir is boxa-agent-owned 0750 — the developer reads
-    # via group membership; `sudo test` covers the case where the
+    # via group membership; `sudo -n test` covers the case where the
     # developer is not yet in that group and the existence check would
     # otherwise false-negative.
-    if [ ! -f "$trusted" ] && ! sudo test -f "$trusted" 2>/dev/null; then
+    if [ ! -f "$trusted" ] && ! sudo -n test -f "$trusted" 2>/dev/null; then
         _warn "rejecting pending: summary missing for session-close: $trusted"
         return 1
     fi
@@ -361,11 +362,11 @@ _validate_agent_browser_window() {
     # neither comes from JSON content.
     local archive_path="${AGENT_BROWSER_ARCHIVE_DIR}/${P_CONTAINER}-${P_SESSION_TS}.proxy.log"
     local live_path="${AGENT_BROWSER_PROFILES_DIR}/${P_CONTAINER}-${P_SESSION_TS}/proxy.log"
-    if [ -f "$archive_path" ] || sudo test -f "$archive_path" 2>/dev/null; then
+    if [ -f "$archive_path" ] || sudo -n test -f "$archive_path" 2>/dev/null; then
         P_LOG_PATH="$archive_path"
         return 0
     fi
-    if [ -f "$live_path" ] || sudo test -f "$live_path" 2>/dev/null; then
+    if [ -f "$live_path" ] || sudo -n test -f "$live_path" 2>/dev/null; then
         P_LOG_PATH="$live_path"
         return 0
     fi

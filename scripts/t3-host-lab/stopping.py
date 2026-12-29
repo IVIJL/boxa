@@ -45,8 +45,12 @@ TEXTS = {
 REASONS = {"refused": "Docker zastavení odmítl. Boxa stále běží.",
            "no-grace": "Boxa nemá konečný limit pro zastavení. Stále běží.",
            "no-helper": "Úklid uvnitř Boxy se nepodařilo spustit. Boxa stále běží."}
+# What a stop left of the Agent-browser session on the host, for `warnings` of a
+# row. Only old files can wait: everything else is an open access or may be one.
+FILES_ONLY = {"files", "files-unknown"}
 LINE = re.compile(r"boxa-stop 1 ([0-9a-f]{64}) (?:step (check|prepare|inner|outer|remove)"
                   r"|long ([0-9]{1,9}) ([0-9]{1,9})"
+                  r"|browser (processes|display-grant|firewall-rule|files|files-unknown|unknown)"
                   r"|result (stopped|stopped-errors|gone|changed|unknown|unverified|refused|no-grace|no-helper))")
 
 
@@ -81,7 +85,7 @@ class Record:
             self.id = operation or secrets.token_hex(8)
             self.data = {"action": action, "done": None, "ok": False, "note": "", "rows": {
                 name: {"name": root.name, "container": cid, "state": "queued", "text": "Čeká.",
-                       "long": "", "check": "", "from": None, "seconds": None}
+                       "long": "", "check": "", "warnings": [], "from": None, "seconds": None}
                 for root, (name, cid, _) in targets}}
         self._update(change)
 
@@ -116,7 +120,9 @@ class Record:
     def view(self):
         with self.changed:
             now, data = time.monotonic(), self.data
-            if not data or (data["done"] is not None and now - data["done"] > KEEP):
+            # An open access does not disappear from the record by itself.
+            if not data or (data["done"] is not None and now - data["done"] > KEEP
+                            and all(FILES_ONLY.issuperset(row["warnings"]) for row in data["rows"].values())):
                 return {"version": self.version, "operation": None}
             rows = []
             for row in data["rows"].values():
@@ -228,7 +234,7 @@ def _run(args, line, limit, start=nullcontext):
 def run_cli(name, cid, started, limit=None, start=nullcontext):
     """One verified stop. Returns the word of the result line and the exit
     status. The word is None without exactly one valid result as the last line."""
-    word, valid = None, True
+    word, valid, warnings = None, True, []
 
     def line(text):
         nonlocal word, valid
@@ -240,8 +246,12 @@ def run_cli(name, cid, started, limit=None, start=nullcontext):
         elif match[3]:
             RECORD.row(name, long=f"Zastavení může trvat až {int(match[3])} s, z toho vnitřní služby až "
                        f"{int(match[4])} s. T3 Lab čeká nejvýš {LIMIT} s.")
+        elif match[5]:
+            if match[5] not in warnings:
+                warnings.append(match[5])
+                RECORD.row(name, warnings=list(warnings))
         else:
-            word = match[5]
+            word = match[6]
 
     status = _run([name.removeprefix("boxa-"), "--expect-id", cid, "--expect-started", started],
                   line, LIMIT if limit is None else limit, start)

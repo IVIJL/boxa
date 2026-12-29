@@ -16,12 +16,12 @@ as today.
 
 ## Acceptance criteria
 
-- [ ] Cover `prime_browser_closeout_sudo`, `prime_archive_sudo`, their callers
+- [x] Cover `prime_browser_closeout_sudo`, `prime_archive_sudo`, their callers
   and downstream commands. No interactive credential checks on the stop or
   remove path, including a real controlling terminal and all helpers. No
   session means no browser closeout work. No requirement to run a generic
   privileged probe to discover whether a specific action is permitted.
-- [ ] For an active session use the existing bounded closeout and only
+- [x] For an active session use the existing bounded closeout and only
   currently available authority. Never suppress a successful cleanup.
   Preserve exact session and archive ownership checks. For an empty readable
   archive or no matches, skip privileged enumeration and deletion. An
@@ -53,4 +53,49 @@ None.
 
 ## Comments
 
-Record proof and remaining risks here.
+### 2026-12-29, implementation (not committed)
+
+Proof with the offline runner, ceiling 65 s, 64.9 s used:
+
+- `01-focus` (`19150b0+5f25bf4723cd`, 34.3 s): red, only errors of the new test itself
+  (its cleanup, a pattern that matched the new NOTE, a slow `sudo` stand-in). Green in
+  it: no `sudo`, live session with permission, stale session, start in progress, macOS.
+- `01-fix` (`19150b0+f5e30e09bf00`, 11.3 s): 8 cases of
+  `tests/test_noninteractive_cleanup.py` and all 18 of `test_stopping.py` green.
+- `01-again` (same source, 7.0 s): the last 3 cases green. So all 16 cases passed once,
+  none skipped.
+- `01-shellcheck` (9.0 s): clean for both helper scripts, `tests/remove.sh` and
+  `tests/stop-bounds.sh`. One SC2015 in `agent-browser-broker.sh`, fixed after it.
+  `docker-run.sh` did not finish in the time.
+
+Not proven yet:
+
+- `shellcheck -x` of `docker-run.sh`, and of the broker after the fix of SC2015. That
+  fix (one loop condition) is newer than every test run.
+- Not run after the change: `tests/remove.sh`, `tests/test_remove_pty.py`,
+  `tests/stop-bounds.sh`, `tests/stop-all.sh`, `tests/test_stop_expected.py`,
+  `tests/test_project_lock.py`, `tests/agent-browser-broker.sh`. The last one is not in
+  the final list of the plan but covers the changed broker. The fourth criterion stays
+  open for them.
+- A real `sudo`, `ufw`, X display, browser and host.
+
+The third criterion stays open for one point: "visible until acknowledged". The Lab
+record keeps an open access past its normal end, but the next stop replaces it and
+there is no acknowledgement. That needs 04.
+
+Risks: an explicit `boxa agent-browser stop` with a wrong password still drops the state
+file, as before. The next `boxa agent-browser start` is refused while a process of the
+old session runs. `boxa remove` still ends with 0 when logs are left.
+
+### 2026-12-29, check by the orchestrator before the commit
+
+- The coding agent was native Opus 5.6 (`claude-opus-5-6` in its transcript, no
+  background call).
+- `01-sc-broker` (8.3 s): `shellcheck -x` is clean for `scripts/agent-browser-broker.sh`
+  after the fix of SC2015, for `scripts/closeout-agent-browser-on-stop.sh` and for
+  `scripts/deliver-allow-for-notification.sh`.
+- `01-sc-cli` (50.4 s): `shellcheck -x docker-run.sh` did not end within 50 s and was
+  cut off, so the file has no lint result yet. One more attempt with the default
+  analysis does not fit the budget of the batch.
+- The status stays `in-progress`. The old suites named above and the third and fourth
+  criterion are decided by the final regression and by 04.

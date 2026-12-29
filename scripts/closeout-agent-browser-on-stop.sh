@@ -21,15 +21,18 @@ set -euo pipefail
 #     ${XDG_STATE_HOME:-$HOME/.local/state}/boxa/agent-browser/sessions/<container>.json
 #     → exit 0 silently. `boxa stop` against a container without an active
 #     session must be a no-op for the agent-browser side (no extra stdout).
-#   - State present → delegate to `agent-browser-broker.sh stop <container>`.
+#   - State present → delegate to
+#     `agent-browser-broker.sh stop --non-interactive <container>`, which never
+#     asks for a password and uses `sudo` only as far as it is permitted now.
 #     The broker owns Chrome kill, host-relay kill, in-container bridge kill,
 #     state-file removal, and (when later slices land) netlog archival /
 #     profile cleanup / summary emission. This script never duplicates that
 #     logic — single source of truth for session teardown.
 #
 # Best-effort: a failed broker stop must not block `docker stop`. The caller
-# treats this script's exit code as advisory; we still propagate it so manual
-# invocations get a useful signal.
+# reads from this script's exit code what is left on the host and goes on. 0
+# means that nothing is left, 65 to 96 name the kinds (_STOP_LEFT_* in the
+# broker), and any other code means that it is not known.
 # =============================================================================
 
 if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then
@@ -55,4 +58,4 @@ if [ ! -x "$BROKER" ]; then
     exit 1
 fi
 
-exec "$BROKER" stop "$CONTAINER"
+exec "$BROKER" stop --non-interactive "$CONTAINER"
