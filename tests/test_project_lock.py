@@ -34,6 +34,7 @@ TIMEOUT = 25
 # `reached` and waits for a line in the FIFO `go`. With `barrier-after` it does so
 # when its answer is ready, and gives that answer when it goes on. `probe` holds an
 # exit status: the next question whether `boxa-app` runs ends with it and no answer.
+# `list-fails` makes the next list of the running Containers of Projects an error.
 # `limits` is what Docker says about the Memory limits of every Container.
 DOCKER = r"""#!/bin/bash
 S="$LOCK_STATE"
@@ -56,6 +57,9 @@ fi
 if [ "$call" = 'ps --filter name=^boxa-app$ --format {{.ID}}' ] \
         && mv "$S/probe" "$S/probe.used" 2>/dev/null; then
     exit "$(cat "$S/probe.used")"
+fi
+if [ "$call" = 'ps --filter name=^boxa- --format {{.Names}}' ] && rm "$S/list-fails" 2>/dev/null; then
+    exit 1
 fi
 find_target() {
     local file arg
@@ -1025,6 +1029,38 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")
         output = self._go_on(start, code=None)
         self.assertIn("is not verified as the one started for the install, so it was not stopped", output)
         self.assertIn("boxa-app", self._names("containers"))
+
+    def test_an_mcp_install_leaves_a_container_started_before_its_lock_alone(self) -> None:
+        project = self._project("app")
+        fails = os.path.join(self.state, "list-fails")
+        for name in ("an answer", "an error"):
+            with self.subTest(name):
+                self._container("boxa-app", "exited", project)
+                # The Container was not in the list of the running ones. Somebody
+                # else starts it before the install asks again under its lock.
+                install = self._held(r"^ps -a --filter name=.boxa- --format ",
+                                     ["mcp", "install", "tool", "--global"])
+                self._container("boxa-app", "running", project)
+                other = self._read("containers/boxa-app")
+                if name == "an error":
+                    self._write(fails, "")
+                calls = len(self._calls())
+                output = self._go_on(install, code=None)
+                self.assertFalse(os.path.exists(fails), output)
+                self.assertEqual(self._changes(calls), [], output)
+                self.assertEqual(self._read("containers/boxa-app"), other, output)
+                self.assertTrue(self._read("containers/boxa_traefik").split("\n")[0].endswith(" running"))
+                self.assertNotIn("Stopping container", output)
+                self.assertEqual(self._locks("app"), [])
+                refusal = "Could not read whether container 'boxa-app' is running. Nothing was started or installed.\n"
+                if name == "an error":
+                    self.assertEqual(install.returncode, 1, output)
+                    self.assertIn(refusal, output)
+                    self.assertNotIn("mcp.cli: ", output)
+                else:
+                    # The install itself was reached, it does not know the server.
+                    self.assertIn("mcp.cli: ", output)
+                    self.assertNotIn(refusal, output)
 
     def test_the_end_of_an_mcp_install_leaves_a_later_container_alone(self) -> None:
         project = self._project("app")

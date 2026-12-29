@@ -507,3 +507,31 @@ The plan in `host-checks.md` said "and confirm" and is corrected.
 Not covered, as before: a deletion that takes the lock after the look, shells that
 were open before, `docker exec` without boxa. No real model, message, browser or live
 Lab. Not run on this revision: the other steps of H4b, macOS, native Linux.
+
+## Final review of the feature on `8e253d4`, a failed query under the lock of an MCP install
+
+2026-12-29. The one closing review by Codex over `3c4e46d..8e253d4`, 41 commits, found
+one defect, in this issue. `boxa mcp install` into a stopped Container takes the lock
+and asks again whether the Container runs. A `docker ps` that failed gave an empty list
+and counted as "not running". When another caller had started the Container before the
+lock was free, `docker start` succeeded on the running Container, the install took that
+start for its own, and its end stopped and removed a Container that somebody else
+started. Codex reproduced it with a fake in 2.965 s, the control with an answered query
+left the Container alone.
+
+Fixed: under the lock only an answer of Docker allows the start. A failed query
+releases the lock, says "Could not read whether container '<name>' is running. Nothing
+was started or installed." and ends with 1. The same `docker ps` call as before, no new
+call, limit, flag or variable. `_stop_install_container` and the lock did not change.
+
+| Run, fakes in an offline container | Result | Time |
+| --- | --- | --- |
+| The new case `test_an_mcp_install_leaves_a_container_started_before_its_lock_alone` on the unchanged script | the error variant failed: `start boxa-app` and the stop were sent. The control passed | 4.5 s |
+| The new case and the two older MCP cases of `tests/test_project_lock.py` | 3 of 3 | 12.9 s |
+| `shellcheck -x scripts/mcp-cli.sh` | clean | 4.1 s |
+
+Not changed and still so: the queries before the lock treat a failed `docker ps` as an
+empty list. They start and stop nothing, only their message can be wrong. A plain
+`docker start` by hand between the query and the start of the install takes no lock of
+boxa and still counts as started by the install. The other 30 cases of the file did
+not run again. Nothing ran on a host. The status stays `done`.

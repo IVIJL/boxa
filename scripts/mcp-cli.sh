@@ -1890,15 +1890,22 @@ cmd_install() {
     #
     # The start holds the lock of the Project, the install itself does not: a
     # running Container keeps its volumes, and `boxa remove` refuses it.
-    local started_as=""
+    local started_as="" running_now
     if [ "$target_state" = "stopped" ]; then
         if ! boxa::project_lock_acquire mcp "${container#boxa-}"; then
             boxa::project_lock_explain "Nothing was started or installed." \
                 boxa mcp install "${install_args[@]}"
             return 1
         fi
-        # Another command can have started it before the lock was free.
-        if ! _running_boxa_containers | grep -qx "$container"; then
+        # Another command can have started it before the lock was free. A failed
+        # answer is not "stopped": the Container would count as started here, and
+        # the end of the install would stop it under its real owner.
+        if ! running_now="$(docker ps --filter "name=^boxa-" --format '{{.Names}}' 2>/dev/null)"; then
+            boxa::project_lock_release
+            echo "Could not read whether container '$container' is running. Nothing was started or installed." >&2
+            return 1
+        fi
+        if ! grep -qx "$container" <<< "$running_now"; then
             echo "Starting container '$container' for the install..." >&2
             if ! docker start "$container" >/dev/null 2>&1; then
                 boxa::project_lock_release
